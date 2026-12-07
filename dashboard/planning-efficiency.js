@@ -11,9 +11,9 @@
  * Görsel kurallar (dataviz): sayılar her zaman yazılı; renk tek başına anlam taşımaz (▼ düşük, ▲ planlananın üstü işaretleri); matriste tek ton (vurgu rengi),
  * koyu = yüksek; çubuklar tek renk, değere göre ton değiştirmez.
  */
-import { escapeHtml } from './format.js';
+import { escapeHtml, matchesSearch } from './format.js';
 import { api } from './lib-common.js';
-import { cellText, fmtNum, fmtDec, dateText, dateTimeText, chip, put, truncCell, RANGE_PRESETS } from './planning-common.js';
+import { cellText, fmtNum, fmtDec, dateText, dateTimeText, chip, put, truncCell, RANGE_PRESETS, dateKey } from './planning-common.js';
 import { lineChart, barChart } from './charts.js';
 
 const pct = (v) => (v == null ? '<span class="is-null">—</span>' : `${fmtDec(v * 100, 1)}%`);
@@ -22,6 +22,9 @@ const kgText = (v) => (v == null ? '<span class="is-null">—</span>' : fmtDec(v
 const dayText = (key) => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit' }); };
 const EFF_LOW = 0.8;
 const EFF_OVER = 1.05;
+// "Tum zamanlar": yalniz bu ekrana ozel, RANGE_PRESETS'e (Hammadde/Numune de kullanir) EKLENMEZ — sunucunun kendi
+// 400 gunluk siniriyla (planning.js#dayRange) AYNI: daha eskisi zaten sorgulanamaz.
+const EFF_PRESETS = [...RANGE_PRESETS, { key: 'tumzaman', label: 'Tüm zamanlar', range: (n) => [dateKey(new Date(n.getFullYear(), n.getMonth(), n.getDate() - 399)), dateKey(n)] }];
 
 /** Verimlilik hücresi: sayı + işaret (▼ düşük / ▲ planlananın üstü) + tek renkli çubuk. */
 function effCell(v) {
@@ -30,24 +33,35 @@ function effCell(v) {
   return `<span class="eff-cell"><span class="eff-num">${fmtDec(v * 100, 1)}%</span>${mark}<span class="eff-bar${v > EFF_OVER ? ' is-over' : ''}"><i style="width:${Math.min(100, v * 100)}%"></i></span></span>`;
 }
 
+/** Termin durumu: "gecti" (kirmizi, termin tarihi coktan gecmis - eta olmasa bile) "riskli"den (turuncu, henuz gecmedi ama mevcut hizla +1 gun asilacak) daha agir, ikisi birbirini dislar. */
+const terminChip = (r) => (r.overdue ? chip('bad', '✕', 'termini geçmiş') : chip('warn', '◔', 'termin riski'));
+
+/** Ek işlem düzeltmesi (2026-12-03): bu ürünün TÜM segmentlerinde planlanan süre/2 ile hesaplandı (ürün kartındaki "ek işlem" işareti + absürt verimlilik). Sessiz kalmasın diye görünür. */
+const extraProcessChip = () => chip('info', '½', 'ek işlem: verimlilik absürt yüksek çıktığı için planlanan süre/2 ile hesaplandı');
+
 /** @param {HTMLElement} host */
 export async function renderEfficiency(host) {
   const now = new Date();
-  const st = { view: 'ozet', preset: 'ay', from: RANGE_PRESETS[1].range(now)[0], to: RANGE_PRESETS[1].range(now)[1], machine: '', eff: null, down: null, machines: [], seq: 0 };
+  const st = { view: 'ozet', preset: 'ay', from: RANGE_PRESETS[1].range(now)[0], to: RANGE_PRESETS[1].range(now)[1], machine: '', stockCode: '', urunFilter: '', eff: null, down: null, machines: [], seq: 0 };
   host.innerHTML =
     '<div class="seg pl-tabs" role="group" aria-label="Verimlilik görünümleri" data-role="views">' +
-    '<button type="button" data-view="ozet">Özet</button><button type="button" data-view="matris">Matris</button>' +
+    '<button type="button" data-view="ozet">Özet</button><button type="button" data-view="urun">Ürün</button><button type="button" data-view="matris">Matris</button>' +
     '<button type="button" data-view="gunluk">Günlük kartlar</button><button type="button" data-view="durus">Duruşlar</button></div>' +
     '<div data-role="controls"></div><div data-role="body"></div>';
   const $ = (r) => host.querySelector(`[data-role="${r}"]`);
   try { st.machines = (await api('/api/planning/summary')).machines; } catch { /* tezgah süzgeci olmadan da çalışır */ }
 
-  const qs = () => new URLSearchParams({ from: st.from, to: st.to, ...(st.machine ? { machine: st.machine } : {}) }).toString();
+  // "urun" gorunumunde stockCode de sorguya eklenir: backend totals/matrix/days/machines/segments/atRisk'i O URUNE
+  // filtreler, "products" (secici icin) HER ZAMAN tum urunleri dondurur (bkz. planning.js efficiencyReport).
+  const qs = () => new URLSearchParams({
+    from: st.from, to: st.to, ...(st.machine ? { machine: st.machine } : {}), ...(st.view === 'urun' && st.stockCode ? { stockCode: st.stockCode } : {}),
+  }).toString();
   const csv = (kind, view, label) => `<a class="icon-btn" href="/api/planning/${kind}.csv?${qs()}&view=${view}" download>${label}</a>`;
 
   function controls() {
     const links = {
       ozet: csv('efficiency', 'tezgah', 'CSV · tezgah') + csv('efficiency', 'urun', 'CSV · ürün'),
+      urun: st.stockCode ? csv('efficiency', 'gunluk', 'CSV · günlük (bu ürün)') : '',
       matris: csv('efficiency', 'matris', 'CSV · matris (uzun biçim)'),
       gunluk: csv('efficiency', 'gunluk', 'CSV · günlük kartlar'),
       durus: csv('downtime-report', 'durus', 'CSV · duruşlar') + csv('downtime-report', 'durus-kod-gun', 'CSV · kod × gün'),
@@ -59,7 +73,7 @@ export async function renderEfficiency(host) {
     }
     $('controls').innerHTML =
       '<div class="pl-bar">' +
-      '<div class="seg" role="group" aria-label="Tarih aralığı">' + RANGE_PRESETS.map((p) => `<button type="button" data-preset="${p.key}" class="${st.preset === p.key ? 'is-on' : ''}">${p.label}</button>`).join('') + '</div>' +
+      '<div class="seg" role="group" aria-label="Tarih aralığı">' + EFF_PRESETS.map((p) => `<button type="button" data-preset="${p.key}" class="${st.preset === p.key ? 'is-on' : ''}">${p.label}</button>`).join('') + '</div>' +
       `<label class="fld-inline">Başlangıç <input type="date" data-role="from" value="${escapeHtml(st.from)}"></label>` +
       `<label class="fld-inline">Bitiş <input type="date" data-role="to" value="${escapeHtml(st.to)}"></label>` +
       `<label class="fld-inline">Tezgah <select data-role="machine"><option value="">Tümü</option>${st.machines.map((m) => `<option value="${escapeHtml(m.id)}"${st.machine === m.id ? ' selected' : ''}>${escapeHtml(m.id)}</option>`).join('')}</select></label>` +
@@ -84,7 +98,7 @@ export async function renderEfficiency(host) {
       warnings(d.warnings) +
       (d.atRisk.length
         ? '<h4 class="sub">Termin riski olan iş emirleri</h4><div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>İş emri</th><th>Tezgah</th><th>Ürün</th><th class="num">Kalan</th><th>Termin</th><th>Tahmini bitiş</th></tr></thead><tbody>' +
-          d.atRisk.map((r) => `<tr><td class="mono"><b>${escapeHtml(r.no)}</b></td><td class="mono">${escapeHtml(r.machineId)}</td><td class="prod-cell"><span class="mono">${escapeHtml(r.stockCode)}</span> <span class="prod-name"${truncCell(r.productName)}>${cellText(r.productName)}</span></td><td class="num">${fmtNum(r.remaining)}</td><td>${dateText(r.dueDate)}</td><td>${escapeHtml(dateTimeText(r.etaMs))} ${chip('bad', '▲', 'termin riski')}</td></tr>`).join('') + '</tbody></table></div>'
+          d.atRisk.map((r) => `<tr><td class="mono"><b>${escapeHtml(r.no)}</b></td><td class="mono">${escapeHtml(r.machineId)}</td><td class="prod-cell"><span class="mono">${escapeHtml(r.stockCode)}</span> <span class="prod-name"${truncCell(r.productName)}>${cellText(r.productName)}</span></td><td class="num">${fmtNum(r.remaining)}</td><td>${dateText(r.dueDate)}</td><td>${r.etaMs != null ? escapeHtml(dateTimeText(r.etaMs)) : '<span class="is-null">—</span>'} ${terminChip(r)}</td></tr>`).join('') + '</tbody></table></div>'
         : '') +
       (d.days.length === 0 && d.machines.every((m) => m.efficiency == null) ? '' :
         '<div class="charts">' +
@@ -99,10 +113,14 @@ export async function renderEfficiency(host) {
         '<p class="hint">Gerçekleşen = ayrılan süre ÷ adet (duruş ve yükleme kaybı dahil); ölçülen çevrim kontrolcü sayacıdır. Verimlilik %105\'in üstündeyse planlanan süre fazla temkinli olabilir: öneri çıkar (otomatik değişmez).</p>' +
         (d.products.filter((p) => p.efficiency != null).length === 0 ? '' :
           `<figure class="chart"><figcaption>Ürün bazında verimlilik<span class="unit">adede göre ilk ${Math.min(10, d.products.filter((p) => p.efficiency != null).length)}</span></figcaption><div class="chart-host" data-role="products"></div></figure>`) +
+        (d.products.length > 1 ? `<div class="pl-bar"><input type="search" class="pl-search" data-role="urun-filter" value="${escapeHtml(st.urunFilter)}" placeholder="Stok kodu ya da ürün adı ara…" aria-label="Ürün bazında tabloda ara" autocomplete="off"></div>` : '') +
         '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Ürün</th><th class="num">Ayrılan (sa)</th><th class="num">Adet</th><th class="num">Planlanan (sn)</th><th class="num">Ölçülen çevrim (sn)</th><th class="num">Gerçekleşen (sn)</th><th>Verimlilik</th><th class="num">A</th><th class="num">P</th><th></th></tr></thead><tbody>' +
-        d.products.map((p) => `<tr><td class="prod-cell"><span class="mono"><b>${escapeHtml(p.stockCode)}</b></span> <span class="prod-name"${truncCell(p.productName)}>${cellText(p.productName)}</span></td><td class="num">${hours(p.allottedSec)}</td><td class="num">${fmtNum(p.qty)}</td><td class="num">${p.plannedSec == null ? cellText(null) : fmtDec(p.plannedSec, 1)}</td>` +
-          `<td class="num">${p.measuredCycleSec == null ? cellText(null) : fmtDec(p.measuredCycleSec, 1)}</td><td class="num">${p.realizedSec == null ? cellText(null) : fmtDec(p.realizedSec, 1)}</td><td>${effCell(p.efficiency)}</td><td class="num">${pct(p.availability)}</td><td class="num">${pct(p.performance)}</td>` +
-          `<td class="nowrap">${p.suggestion ? `<button type="button" class="icon-btn icon-btn-sm" data-act="suggest" data-code="${escapeHtml(p.stockCode)}" data-sec="${p.suggestion.plannedSec}">Planlanan süreyi ${fmtDec(p.suggestion.plannedSec, 1)} sn yap…</button>` : ''}</td></tr>`).join('') + '</tbody></table></div>') +
+        d.products.map((p) => {
+          const key = `${p.stockCode} ${p.productName ?? ''}`;
+          return `<tr data-fkey="${escapeHtml(key)}"${st.urunFilter && !matchesSearch(key, st.urunFilter) ? ' hidden' : ''}><td class="prod-cell"><span class="mono"><b>${escapeHtml(p.stockCode)}</b></span> <span class="prod-name"${truncCell(p.productName)}>${cellText(p.productName)}</span></td><td class="num">${hours(p.allottedSec)}</td><td class="num">${fmtNum(p.qty)}</td><td class="num">${p.plannedSec == null ? cellText(null) : fmtDec(p.plannedSec, 1)}${p.extraProcessCorrected ? ` ${extraProcessChip()}` : ''}</td>` +
+            `<td class="num">${p.measuredCycleSec == null ? cellText(null) : fmtDec(p.measuredCycleSec, 1)}</td><td class="num">${p.realizedSec == null ? cellText(null) : fmtDec(p.realizedSec, 1)}</td><td>${effCell(p.efficiency)}</td><td class="num">${pct(p.availability)}</td><td class="num">${pct(p.performance)}</td>` +
+            `<td class="nowrap">${p.suggestion ? `<button type="button" class="icon-btn icon-btn-sm" data-act="suggest" data-code="${escapeHtml(p.stockCode)}" data-sec="${p.suggestion.plannedSec}">Planlanan süreyi ${fmtDec(p.suggestion.plannedSec, 1)} sn yap…</button>` : ''}</td></tr>`;
+        }).join('') + '</tbody></table></div>') +
       '<h4 class="sub">Gün bazında (tüm tezgahlar)</h4>' +
       (d.days.length === 0 ? '<p class="empty">Bu aralıkta üretim yok.</p>' :
         '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Üretim günü</th><th class="num">Adet</th><th>Gündüz</th><th>Gece</th><th>Gün</th></tr></thead><tbody>' +
@@ -132,6 +150,61 @@ export async function renderEfficiency(host) {
         .map((p) => ({ label: p.stockCode, value: p.efficiency * 100, title: `${p.stockCode} ${p.productName ?? ''}: %${fmtDec(p.efficiency * 100, 1)} · ${fmtNum(p.qty)} adet` }));
       barChart(productsHost, { items, unit: '%', markLow: EFF_LOW * 100, markHigh: EFF_OVER * 100, ariaLabel: 'Ürün bazında verimlilik' });
     }
+  }
+
+  /* --------------------------------------------------------------- urun (tek urun, secilen tarih araliginda) */
+  /**
+   * Ürün seçici — "products" HER ZAMAN tüm ürünler (backend'de filtrelenmez; yüzlerce ürün olabileceği için düz
+   * `<select>` yerine arama kutusu + `<datalist>`: yazarken kod/ad eşleşenler önerilir, seçim `st.stockCode`'a
+   * yazılır (kod olmayan, henüz seçilmemiş bir metin `onchange`'de gönderilmez — bkz. host.onchange).
+   */
+  function productPicker() {
+    const products = st.eff?.products ?? [];
+    const current = products.find((p) => p.stockCode === st.stockCode);
+    return '<label class="fld-inline">Ürün ' +
+      `<input type="search" list="eff-product-list" data-role="stock-code" value="${escapeHtml(st.stockCode)}" placeholder="Stok kodu ya da ürün adı ara…" aria-label="Ürün ara" autocomplete="off">` +
+      `<datalist id="eff-product-list">${products.map((p) => `<option value="${escapeHtml(p.stockCode)}">${escapeHtml(p.stockCode)} ${escapeHtml(p.productName ?? '')}</option>`).join('')}</datalist>` +
+      '</label>' + (current?.productName ? ` <small class="hint">${escapeHtml(current.productName)}</small>` : '');
+  }
+
+  function urun() {
+    const picker = `<p class="pl-bar">${productPicker()}</p>`;
+    if (!st.stockCode) return picker + '<p class="empty">Başlangıç/bitiş tarihini ve bir ürün seçin — o ürünün bu aralıktaki verimliliği gün gün ve tezgah bazında gösterilir.</p>';
+    const d = st.eff;
+    const t = d.totals;
+    if (t.qty === 0 && d.segments.length === 0) {
+      return picker + `<p class="empty"><b class="mono">${escapeHtml(d.stockCode)}</b> ${escapeHtml(d.productName ?? '')} için seçili aralıkta üretim yok.</p>`;
+    }
+    const buUrun = d.products.find((p) => p.stockCode === d.stockCode);
+    return picker +
+      `<p class="hint"><b class="mono">${escapeHtml(d.stockCode)}</b> ${escapeHtml(d.productName ?? '')}${buUrun?.extraProcessCorrected ? ` ${extraProcessChip()}` : ''}</p>` +
+      '<div class="pl-kpis">' +
+      tile('Verimlilik', pct(t.efficiency), `${fmtNum(t.orders)} iş emri · ${hours(t.allottedSec)} sa ayrılan`, true) + tile('Kullanılabilirlik (A)', pct(t.availability), t.coverage != null ? `veri kapsamı ${pct(t.coverage)}` : '') + tile('Performans (P)', pct(t.performance)) +
+      tile('Adet', fmtNum(t.qty), t.avgDailyQty != null ? `günlük ort. ${fmtNum(t.avgDailyQty)} · ${t.days} gün` : '') + tile('Brüt / net', `${kgText(t.grossKg)} / ${kgText(t.netKg)} kg`) + tile('Beklenen talaş', `${kgText(t.scrapKg)} kg`) + '</div>' +
+      warnings(d.warnings) +
+      (d.atRisk.length
+        ? '<h4 class="sub">Termin riski olan iş emirleri (bu ürün)</h4><div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>İş emri</th><th>Tezgah</th><th class="num">Kalan</th><th>Termin</th><th>Tahmini bitiş</th></tr></thead><tbody>' +
+          d.atRisk.map((r) => `<tr><td class="mono"><b>${escapeHtml(r.no)}</b></td><td class="mono">${escapeHtml(r.machineId)}</td><td class="num">${fmtNum(r.remaining)}</td><td>${dateText(r.dueDate)}</td><td>${r.etaMs != null ? escapeHtml(dateTimeText(r.etaMs)) : '<span class="is-null">—</span>'} ${terminChip(r)}</td></tr>`).join('') + '</tbody></table></div>'
+        : '') +
+      (d.days.length === 0 ? '' :
+        '<div class="charts"><figure class="chart"><figcaption>Günlük verimlilik<span class="unit">seçili aralık, bu ürün</span></figcaption><div class="chart-host" data-role="utrend"></div></figure></div>') +
+      '<h4 class="sub">Tezgah bazında (bu ürün)</h4>' +
+      (d.machines.every((m) => m.qty === 0) ? '<p class="empty">Bu üründe üretim yapan tezgah yok.</p>' :
+        '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Tezgah</th><th class="num">Ayrılan (sa)</th><th class="num">Adet</th><th>Verimlilik</th><th class="num">A</th><th class="num">P</th></tr></thead><tbody>' +
+        d.machines.filter((m) => m.qty > 0).map((m) => `<tr><td class="mono"><b>${escapeHtml(m.machineId)}</b></td><td class="num">${hours(m.allottedSec)}</td><td class="num">${fmtNum(m.qty)}</td><td>${effCell(m.efficiency)}</td><td class="num">${pct(m.availability)}</td><td class="num">${pct(m.performance)}</td></tr>`).join('') + '</tbody></table></div>') +
+      '<h4 class="sub">Gün bazında</h4>' +
+      (d.days.length === 0 ? '<p class="empty">Bu aralıkta üretim yok.</p>' :
+        '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Üretim günü</th><th class="num">Adet</th><th>Gündüz</th><th>Gece</th><th>Gün</th></tr></thead><tbody>' +
+        d.days.map((x) => `<tr><td>${escapeHtml(dayText(x.date))}</td><td class="num">${fmtNum(x.qty)}</td><td>${effCell(x.shifts.gunduz?.efficiency)}</td><td>${effCell(x.shifts.gece?.efficiency)}</td><td>${effCell(x.efficiency)}</td></tr>`).join('') + '</tbody></table></div>') +
+      '<h4 class="sub">Tezgah × gün × vardiya (bu ürün)</h4>' + matris();
+  }
+
+  /** "Ürün" sekmesindeki günlük trend grafiği; urun() string döndürdüğü ve mount sonrası çağrıldığı için ayrı. */
+  function drawUrunChart(d) {
+    const trendHost = $('utrend');
+    if (!trendHost) return;
+    const points = d.days.map((x) => ({ ts: dayToMs(x.date), value: x.efficiency == null ? null : x.efficiency * 100 }));
+    lineChart(trendHost, { points, unit: '%', label: 'Günlük verimlilik', xLabel: msToDayLabel });
   }
 
   /* -------------------------------------------------------------- matris */
@@ -240,8 +313,9 @@ export async function renderEfficiency(host) {
         const d = await api(`/api/planning/efficiency?${qs()}`);
         if (my !== st.seq) return;
         st.eff = d;
-        $('body').innerHTML = st.view === 'matris' ? matris() : st.view === 'gunluk' ? gunluk() : ozet();
+        $('body').innerHTML = st.view === 'matris' ? matris() : st.view === 'gunluk' ? gunluk() : st.view === 'urun' ? urun() : ozet();
         if (st.view === 'ozet') drawOzetCharts(d);
+        else if (st.view === 'urun') drawUrunChart(d);
       }
     } catch (err) {
       if (my === st.seq) $('body').innerHTML = `<p class="notice notice-sim">Rapor alınamadı: ${escapeHtml(err.message)}</p>`;
@@ -253,7 +327,7 @@ export async function renderEfficiency(host) {
     if (view) { st.view = view; await load(); return; }
     const preset = ev.target.closest('[data-preset]')?.dataset.preset;
     if (preset) {
-      const p = RANGE_PRESETS.find((x) => x.key === preset);
+      const p = EFF_PRESETS.find((x) => x.key === preset);
       [st.from, st.to] = p.range(new Date());
       st.preset = preset;
       await load();
@@ -276,6 +350,18 @@ export async function renderEfficiency(host) {
       st.preset = '';
       if (st.from && st.to) await load();
     } else if (role === 'machine') { st.machine = ev.target.value; await load(); }
+    else if (role === 'stock-code') {
+      const val = ev.target.value;
+      // Arama kutusu + datalist: secimden gelen (ya da bos) bir deger kabul edilir; henuz bir urune karsilik
+      // gelmeyen yazilmakta olan metin GONDERILMEZ (yanlis bir kodla bos sorgu atilmasin).
+      if (val === '' || (st.eff?.products ?? []).some((p) => p.stockCode === val)) { st.stockCode = val; await load(); }
+    }
+  };
+  // Urun bazinda tablosunu zaten yuklu satirlar uzerinde suzer (sunucuya gitmez, yeniden cizim gerekmez).
+  host.oninput = (ev) => {
+    if (ev.target.dataset?.role !== 'urun-filter') return;
+    st.urunFilter = ev.target.value;
+    for (const tr of host.querySelectorAll('[data-fkey]')) tr.hidden = !matchesSearch(tr.dataset.fkey, st.urunFilter);
   };
 
   await load();

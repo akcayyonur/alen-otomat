@@ -50,11 +50,13 @@ test('viewer: giris yapmis HERKESE acik temel izleme (ekran yetkisine bagli degi
 });
 
 test('yapisal: SCREEN_ROUTES yalniz gecerli ekran id\'lerini kullanir; writable:false ekranda ASLA write rotasi yok', () => {
-  for (const [, , screen, level] of SCREEN_ROUTES) {
-    const s = screenById(screen);
-    assert.ok(s, `bilinmeyen ekran: ${screen}`);
-    assert.ok(level === 'read' || level === 'write', `${screen}: gecersiz seviye ${level}`);
-    if (level === 'write') assert.ok(s.writable, `${screen} writable:false ama bir 'write' rotasi var`);
+  for (const [, , screenOrList, level] of SCREEN_ROUTES) {
+    assert.ok(level === 'read' || level === 'write', `${screenOrList}: gecersiz seviye ${level}`);
+    for (const screen of Array.isArray(screenOrList) ? screenOrList : [screenOrList]) {
+      const s = screenById(screen);
+      assert.ok(s, `bilinmeyen ekran: ${screen}`);
+      if (level === 'write') assert.ok(s.writable, `${screen} writable:false ama bir 'write' rotasi var`);
+    }
   }
   // isemirleri ve olcuraporlari HER ZAMAN salt okunur: shared/screens.js'te de writable:false olmali
   assert.equal(screenById('isemirleri').writable, false);
@@ -63,19 +65,21 @@ test('yapisal: SCREEN_ROUTES yalniz gecerli ekran id\'lerini kullanir; writable:
   assert.ok(SCREEN_IDS.includes('telemetri') && SCREEN_IDS.includes('fiyat'));
 });
 
-test('ekran: tezgah basi (fabrika PC\'si) - baslat/bitir/tezgah duzelt, durus, kasa/kart, olcu kontrolu', () => {
+test('ekran: tezgah basi (fabrika PC\'si) - baslat/bitir/duraklat/devam ettir/tezgah duzelt, durus, kasa/kart, olcu kontrolu', () => {
   for (const [m, p] of [
     ['POST', '/api/planning/work-orders/2026001055/start'], ['POST', '/api/planning/work-orders/2026001055/finish'],
+    ['POST', '/api/planning/work-orders/2026001055/pause'], ['POST', '/api/planning/work-orders/2026001055/resume'],
     ['POST', '/api/planning/shop/downtime-reasons'], ['DELETE', '/api/planning/shop/downtime-reasons/17'],
     ['POST', '/api/planning/work-orders/2026001055/crates'], ['POST', '/api/planning/work-orders/2026001055/cards'],
     ['POST', '/api/planning/work-orders/2026001055/fields'], ['PUT', '/api/planning/work-orders/2026001055/measure-plan'],
     ['POST', '/api/planning/work-orders/2026001055/measurements'],
-    ['POST', '/api/planning/crates/7/close'], ['POST', '/api/planning/crates/7/void'],
+    ['POST', '/api/planning/crates/7/close'], ['POST', '/api/planning/crates/7/void'], ['POST', '/api/planning/crates/7/issue'],
+    ['POST', '/api/planning/work-orders/2026001055/second-pass'], ['POST', '/api/planning/second-pass/7/finish'], ['POST', '/api/planning/second-pass/7/cancel'],
   ]) S(m, p, 'tezgahbasi', 'write');
   for (const [m, p] of [
     ['GET', '/api/planning/downtime-codes'], ['GET', '/api/planning/shop/overview'], ['GET', '/api/planning/shop/stops'],
     ['GET', '/api/planning/crates'], ['GET', '/api/planning/crates/7'], ['GET', '/api/planning/crates/7/sheet'],
-    ['GET', '/api/planning/work-orders/2026001055/measurements'],
+    ['GET', '/api/planning/work-orders/2026001055/measurements'], ['GET', '/api/planning/second-pass/7'],
   ]) S(m, p, 'tezgahbasi', 'read');
   // benzer ama farkli: admin (kayitsiz)
   for (const [m, p] of [
@@ -86,7 +90,10 @@ test('ekran: tezgah basi (fabrika PC\'si) - baslat/bitir/tezgah duzelt, durus, k
 });
 
 test('ekran: paketleme formu (EYS.FR.007)', () => {
-  for (const [m, p] of [['GET', '/api/planning/packing/sheet'], ['GET', '/api/planning/packing/suggest'], ['GET', '/api/planning/product-files/9']]) {
+  for (const [m, p] of [
+    ['GET', '/api/planning/packing/sheet'], ['GET', '/api/planning/packing/suggest'],
+    ['GET', '/api/planning/packing/product-search'],
+  ]) {
     S(m, p, 'paketleme', 'read');
   }
   for (const [m, p] of [
@@ -94,6 +101,10 @@ test('ekran: paketleme formu (EYS.FR.007)', () => {
     ['DELETE', '/api/planning/packing/rows/5'], ['POST', '/api/planning/crates/7/pack'],
   ]) S(m, p, 'paketleme', 'write');
   assert.equal(K('DELETE', '/api/planning/product-files/9'), 'admin', 'klasor eslestirme/dosya kaldirma yonetici');
+});
+
+test('ekran: product-files/:id UC AYRI ekranin PAYLASTIGI kaynak - herhangi birinde okuma yetkisi yeterli (2026-11-30, "Operatör" rolunde gercek 403 bulundu)', () => {
+  assert.deepEqual(K('GET', '/api/planning/product-files/9'), { screen: ['urunler', 'teknikresim', 'paketleme'], level: 'read' });
 });
 
 test('ekran: is emirleri - HER ZAMAN salt okunur, hic yazma rotasi yok', () => {
@@ -120,24 +131,39 @@ test('ekran: siparis fisi (atolye malzeme/takim talebi) - olustur/duzenle/durum 
   assert.equal(K('DELETE', '/api/planning/supply-requests/5'), 'admin');
 });
 
-test('ekran: GKK rapor no / ilk onay raporu - okuma herkese, usta numara ALABILIR; duzelt/sil/taban yonetici', () => {
+test('ekran: GKK rapor no - okuma herkese, usta numara alir/duzeltir/siler (2026-12-03); numara tabani yonetici', () => {
   S('GET', '/api/planning/gkk', 'gkk', 'read');
   S('POST', '/api/planning/gkk', 'gkk', 'write');
+  S('PUT', '/api/planning/gkk/5', 'gkk', 'write');
+  S('DELETE', '/api/planning/gkk/5', 'gkk', 'write');
+  // GET /api/planning/gkk/:id (tekil) backend'de hic yok (yalniz liste GET'i var, dashboard satiri zaten yuklu
+  // listeden okur) - bu yuzden kayitsiz, varsayilan admin kalir.
+  assert.equal(K('GET', '/api/planning/gkk/5'), 'admin');
+  assert.equal(K('PUT', '/api/planning/gkk/sequence'), 'admin');
+});
+
+test('ekran: ilk onay raporu - okuma herkese, usta numara ALABILIR; duzelt/sil/taban yonetici', () => {
   S('GET', '/api/planning/first-approvals', 'ilkonay', 'read');
   S('POST', '/api/planning/first-approvals', 'ilkonay', 'write');
   for (const [m, p] of [
-    ['PUT', '/api/planning/gkk/5'], ['DELETE', '/api/planning/gkk/5'], ['PUT', '/api/planning/gkk/sequence'], ['GET', '/api/planning/gkk/5'],
     ['PUT', '/api/planning/first-approvals/5'], ['DELETE', '/api/planning/first-approvals/5'], ['PUT', '/api/planning/first-approvals/sequence'], ['GET', '/api/planning/first-approvals/5'],
   ]) assert.equal(K(m, p), 'admin', `${m} ${p}`);
 });
 
-test('ekran: GKK kalite raporu PDF\'leri (hammaddeye gore) - dosya okuma herkese; klasor ayari/esleme/kaldirma yonetici', () => {
+test('ekran: GKK kalite raporu PDF\'leri (rapor numarasina gore) - okuma herkese; ekleme (klasorden ve elle) + klasor ayari/esleme "gkk" yazanlara acik (2026-11-25/12-03, kalite rolu); kaldirma yonetici', () => {
   S('GET', '/api/planning/gkk/5/files', 'gkk', 'read');
+  S('POST', '/api/planning/gkk/5/files', 'gkk', 'write');
   S('GET', '/api/planning/gkk-files/5', 'gkk', 'read');
-  for (const [m, p] of [
-    ['GET', '/api/planning/gkk-folder'], ['PUT', '/api/planning/gkk-folder/dir'], ['POST', '/api/planning/gkk-folder/match'],
-    ['DELETE', '/api/planning/gkk-files/5'],
-  ]) assert.equal(K(m, p), 'admin', `${m} ${p}`);
+  S('GET', '/api/planning/gkk-folder', 'gkk', 'write');
+  S('PUT', '/api/planning/gkk-folder/dir', 'gkk', 'write');
+  S('POST', '/api/planning/gkk-folder/match', 'gkk', 'write');
+  assert.equal(K('DELETE', '/api/planning/gkk-files/5'), 'admin');
+});
+
+test('ekran: GKK kalite kontrol onayi (EYS.FR.006, dijital) - okuma herkese, kaydetme "gkk" yazanlara acik', () => {
+  S('GET', '/api/planning/gkk/5/approval', 'gkk', 'read');
+  S('GET', '/api/planning/gkk/5/approval/suggest', 'gkk', 'read');
+  S('PUT', '/api/planning/gkk/5/approval', 'gkk', 'write');
 });
 
 test('ekran: takim ve pens takip (EYS.LS.026) - okuma/ekleme/duzenleme role\'e; silme ve Excel iceri aktarma kayitsiz -> admin', () => {
@@ -153,6 +179,7 @@ test('ekran: bakim (EYS.FR.016 + Bakim Sicil Kartlari) - genel gorunum okuma + t
   S('GET', '/api/planning/maintenance', 'bakim', 'read');
   S('GET', '/api/planning/maintenance/assets/5/logs', 'bakim', 'read');
   S('POST', '/api/planning/maintenance/assets/5/logs', 'bakim', 'write');
+  S('GET', '/api/planning/maintenance/assets/5/items/7/grid', 'bakim', 'read');
   for (const [m, p] of [
     ['POST', '/api/planning/maintenance/import'],
     ['POST', '/api/planning/maintenance/types'], ['PUT', '/api/planning/maintenance/types/5'], ['DELETE', '/api/planning/maintenance/types/5'],
@@ -223,6 +250,31 @@ test('ekran: program eslemesi - okuma + dar urun aramasi + esle/kaldir/onayla', 
   }
 });
 
+test('ekran: olcum cihazlari takip (EYS.LS.006) - okuma/ekleme/duzenleme/dosya role\'e; silme ve Excel iceri aktarma kayitsiz -> admin', () => {
+  S('GET', '/api/planning/devices', 'olcucihazlari', 'read');
+  S('POST', '/api/planning/devices', 'olcucihazlari', 'write');
+  S('GET', '/api/planning/devices/names', 'olcucihazlari', 'read');
+  S('GET', '/api/planning/devices/departments', 'olcucihazlari', 'read');
+  S('GET', '/api/planning/devices/5/similar', 'olcucihazlari', 'read');
+  S('GET', '/api/planning/devices/5', 'olcucihazlari', 'read');
+  S('PUT', '/api/planning/devices/5', 'olcucihazlari', 'write');
+  S('GET', '/api/planning/devices/5/files', 'olcucihazlari', 'read');
+  S('POST', '/api/planning/devices/5/files', 'olcucihazlari', 'write');
+  S('GET', '/api/planning/device-files/7', 'olcucihazlari', 'read');
+  S('DELETE', '/api/planning/devices/5/files/7', 'olcucihazlari', 'write');
+  for (const [m, p] of [['DELETE', '/api/planning/devices/5'], ['POST', '/api/planning/devices/import']]) assert.equal(K(m, p), 'admin', `${m} ${p}`);
+});
+
+test('ekran: teknik resim takip (EYS.LS.007) - okuma/duzenleme/dosya listesi role\'e; Excel iceri aktarma kayitsiz -> admin', () => {
+  S('GET', '/api/planning/drawing-tracking', 'teknikresim', 'read');
+  S('GET', '/api/planning/drawing-tracking/customers', 'teknikresim', 'read');
+  S('PUT', '/api/planning/drawing-tracking/SR001.013', 'teknikresim', 'write');
+  S('GET', '/api/planning/drawing-tracking/SR001.013/files', 'teknikresim', 'read');
+  // "Duzenle" penceresinden ELLE teknik resim yukleme (2026-11-25): klasorden eslemeyle AYNI uc/yan etki
+  S('POST', '/api/planning/products/SR001.013/drawings', 'teknikresim', 'write');
+  assert.equal(K('POST', '/api/planning/drawing-tracking/import'), 'admin');
+});
+
 test('ekran: urun kartlari / siparisler / hammadde / verimlilik / cizelgeleme / fiyat - admin-disi rollere ACILABILIR', () => {
   S('GET', '/api/planning/products', 'urunler', 'read');
   S('POST', '/api/planning/products', 'urunler', 'write');
@@ -237,7 +289,13 @@ test('ekran: urun kartlari / siparisler / hammadde / verimlilik / cizelgeleme / 
   S('POST', '/api/planning/material/mikro/transfer-preview', 'hammadde', 'read');
   S('POST', '/api/planning/material/fis', 'hammadde', 'write');
   S('POST', '/api/planning/material/fis/undo', 'hammadde', 'write');
+  S('POST', '/api/planning/material/consumption/hide', 'hammadde', 'write');
+  S('POST', '/api/planning/material/consumption/unhide', 'hammadde', 'write');
   S('POST', '/api/planning/material/mikro/transfer-send', 'hammadde', 'write');
+  S('GET', '/api/planning/material/stock-count', 'hammadde', 'read');
+  S('POST', '/api/planning/material/stock-count', 'hammadde', 'write');
+  S('DELETE', '/api/planning/material/stock-count/5', 'hammadde', 'write');
+  S('PUT', '/api/planning/material/stock-count/lines/5', 'hammadde', 'write');
   S('POST', '/api/planning/material/mikro/virman-send', 'hammadde', 'write');
   S('GET', '/api/planning/efficiency', 'verimlilik', 'read');
   S('GET', '/api/planning/efficiency.csv', 'verimlilik', 'read');
@@ -251,10 +309,11 @@ test('ekran: urun kartlari / siparisler / hammadde / verimlilik / cizelgeleme / 
   // olusturma/silme (teknik resim yukleme) her zaman admin: 'fiyat' ekranina kayitli degil
   assert.equal(K('POST', '/api/planning/price-studies'), 'admin');
   assert.equal(K('DELETE', '/api/planning/price-studies/3'), 'admin');
-  // ice aktarma / kaynak klasoru / Mikro durum / sources yalniz yonetici (bu ekranlarin hicbirine kayitli degil)
-  for (const [m, p] of [['POST', '/api/planning/import'], ['GET', '/api/planning/sources'], ['POST', '/api/planning/sources/refresh'], ['GET', '/api/planning/mikro']]) {
-    assert.equal(K(m, p), 'admin', `${m} ${p}`);
+  // ice aktarma / kaynak klasoru: "gkk" yazanlar da kullanabilir (2026-11-25, kalite rolu, GKK sekmesinden); Mikro durum admin kalir (hicbir ekrana kayitli degil)
+  for (const [m, p] of [['POST', '/api/planning/import'], ['GET', '/api/planning/sources'], ['PUT', '/api/planning/sources/dir'], ['POST', '/api/planning/sources/refresh']]) {
+    S(m, p, 'gkk', 'write');
   }
+  assert.equal(K('GET', '/api/planning/mikro'), 'admin');
 });
 
 test('admin: program kutuphanesi, tezgah programlari/klasorleri, aktarim, ayarlar, kullanicilar/roller', () => {

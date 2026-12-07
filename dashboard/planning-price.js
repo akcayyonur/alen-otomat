@@ -7,7 +7,7 @@
  */
 import { escapeHtml } from './format.js';
 import { api, post } from './lib-common.js';
-import { cellText, fmtNum, fmtDec, dateTimeText, chip, openModal, canWrite, isAdminRole } from './planning-common.js';
+import { cellText, fmtNum, fmtDec, dateTimeText, chip, openModal, canWrite, isAdminRole, debounce } from './planning-common.js';
 
 const del = (path) => api(path, { method: 'DELETE' });
 const put = (path, obj) => api(path, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(obj) });
@@ -22,9 +22,10 @@ const STATUS_CHIP = Object.freeze({
 export function renderPriceStudies(host) {
   const admin = isAdminRole();
   const yazabilir = canWrite('fiyat');
-  const st = { status: '', items: [], total: 0, seq: 0 };
+  const st = { q: '', status: '', items: [], total: 0, seq: 0 };
   host.innerHTML =
     '<div class="pl-bar">' +
+    '<input type="search" class="pl-search" data-role="q" placeholder="Başlık, dosya adı, hammadde ara…" aria-label="Fiyat çalışması ara" autocomplete="off">' +
     '<label class="fld-inline">Durum <select data-role="status"><option value="">Tümü</option><option value="bekliyor">Bekliyor</option><option value="dolduruldu">Dolduruldu</option></select></label>' +
     (admin ? '<button type="button" class="icon-btn btn-primary" data-act="new">Teknik resim yükle…</button>' : '') + '</div>' +
     (admin ? '<p class="hint">Birden çok PDF\'i buraya sürükleyip bırakabilir ya da "Teknik resim yükle…" ile seçebilirsiniz.</p>' : '') +
@@ -69,7 +70,7 @@ export function renderPriceStudies(host) {
   async function load() {
     const seq = ++st.seq;
     try {
-      const r = await api(`/api/planning/price-studies?${new URLSearchParams({ status: st.status })}`);
+      const r = await api(`/api/planning/price-studies?${new URLSearchParams({ q: st.q, status: st.status })}`);
       if (seq !== st.seq) return;
       st.items = r.items;
       st.total = r.total;
@@ -79,6 +80,8 @@ export function renderPriceStudies(host) {
     }
   }
 
+  const search = debounce((value) => { st.q = value.trim(); load(); }, 250);
+  host.oninput = (ev) => { if (ev.target.dataset?.role === 'q') search(ev.target.value); };
   host.onchange = (ev) => { if (ev.target.dataset?.role === 'status') { st.status = ev.target.value; load(); } };
   host.onclick = (ev) => {
     const btn = ev.target.closest('[data-act]');

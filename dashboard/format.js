@@ -114,3 +114,6 @@ export function escapeHtml(text) {
   return String(text ?? '').replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
+
+/** Zaten yüklenmiş veriyi (tablo satırı, seçenek) ürüne göre süzmek için: Türkçe büyük/küçük harf duyarsız alt dize arama. */
+export const matchesSearch = (text, query) => !query || String(text ?? '').toLocaleLowerCase('tr-TR').includes(query.toLocaleLowerCase('tr-TR'));

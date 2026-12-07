@@ -155,17 +155,24 @@ export class MikroStock {
     return rows.map((r) => ({ depotNo: Number(r.dep_no), name: String(r.dep_adi ?? '').trim() }));
   }
 
-  /** Hammadde (HM%) arama — canlı okuma, salt SELECT; `q` kod ya da isimde geçebilir. */
+  /**
+   * Hammadde (HM%) arama — canlı okuma, salt SELECT; `q` kod ya da isimde geçebilir.
+   * RTRIM + savunmacı `.trim()` (2026-12-01, `mikro.js#MATERIAL_STOCK_SQL`'de bulunan AYNI hata sınıfı burada da
+   * vardı): `STOKLAR.sto_kod` bazı satırlarda sonunda bosluklu (gercek Mikro'da gorulup dogrulandi — bir kolon
+   * genislik sinirindan degil, veri girisinden kaynaklaniyor gibi gorunuyor). Trim'siz donen stockCode, bu aramadan
+   * SECILEN bir kodun sonraki HER tam-eslesme aramasini (Sayim'in "Hammadde sec ve onayla…"si, approveLine/
+   * getMaterialStockByCode) sessizce bozuyordu — kullanici kodu SECTIGI HALDE "kayit yok" gorebiliyordu.
+   */
   async searchMaterials(q, limit = 30) {
     const query = likeTermForMikro(q);
     const top = Math.min(Math.max(Number.isFinite(Number(limit)) && Number(limit) > 0 ? Number(limit) : 30, 1), 50);
     const sql =
-      `SELECT TOP ${top} sto_kod, sto_isim, sto_birim1_ad FROM STOKLAR ` +
+      `SELECT TOP ${top} RTRIM(sto_kod) AS sto_kod, sto_isim, sto_birim1_ad FROM STOKLAR ` +
       "WHERE sto_kod LIKE 'HM%' AND sto_iptal = 0 AND sto_hidden = 0" +
       (query ? ` AND (sto_kod LIKE '%${query}%' OR sto_isim LIKE '%${query}%')` : '') +
       ' ORDER BY sto_kod';
     const rows = await this.client.sqlQuery(sql);
-    return rows.map((r) => ({ stockCode: String(r.sto_kod), name: String(r.sto_isim ?? '').trim(), unit: String(r.sto_birim1_ad ?? '').trim() }));
+    return rows.map((r) => ({ stockCode: String(r.sto_kod).trim(), name: String(r.sto_isim ?? '').trim(), unit: String(r.sto_birim1_ad ?? '').trim() }));
   }
 
   /**

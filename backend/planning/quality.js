@@ -2,7 +2,10 @@
  * Kalite kayıtları: GKK rapor numarası takibi (EYS.FR.011), ilk onay raporu / numune takip listesi (EYS.FR.013) ve iş emrinin teknik resim PDF'leri.
  *
  *   GKK        ustalar iş emrinin hammaddesi için GK numarasını buradan bulup iş emrine yazar (iş emrinin ERP hammadde koduyla eşleşenler önerilir);
- *              hammaddenin üretici kalite raporu PDF'i de klasörden eşlenip (`gkk-folder.js`) GK RAPOR NUMARASINA bağlanır, satırın üstüne basınca açılır
+ *              hammaddenin üretici kalite raporu PDF'i de klasörden eşlenip (`gkk-folder.js`) GK RAPOR NUMARASINA bağlanır, satırın üstüne basınca açılır.
+ *              Kalite kontrol ONAYI (EYS.FR.006, dijital, `gkk-tolerance.js`): gelen rapor PDF'i yüklendikten sonra kalite ekibi EYS.TL.001 tolerans
+ *              tablosuyla önerilen istenen değer/tolerans alanlarını, bulunan ölçümleri ve parti kontrol sonucunu (kabul/ret/şartlı kabul) girer;
+ *              onaylayan adı ve kabul/şartlı kabul durumu GKK listesinde ayrı bir sütunda görünür.
  *   İlk onay   ilk parça yapılıp ölçülünce usta tezgah başında numara alır (İ26-1281); kayıt ürün, GK kodu, iş emri, tarih, operatör ve CNC no'yu taşır,
  *              iş emrinin "ilk onay rapor no" alanı kendiliğinden yazılır
  *   Çizimler   iş emrine yüklenen PDF'ler; formun arka sayfası için tek PDF'te birleştirilir (pdf-merge.js)
@@ -10,11 +13,12 @@
 import { createHash } from 'node:crypto';
 import { PlanningError } from './errors.js';
 import { QualityDb } from './quality-db.js';
-import { parseGkNo, formatGkNo, compactKey, matchMaterials, compareMaterials, readGkkSheet } from './gkk.js';
+import { parseGkNo, formatGkNo, compactKey, matchMaterials, compareMaterials, readGkkSheet, parseMaterial } from './gkk.js';
+import { BORU_CUBUK, PARTI_SONUC, isApproved, suggestCriteria, criteriaView, normalizeCriteria } from './gkk-tolerance.js';
 import { parseApprovalCode, formatApprovalCode, readApprovalSheet } from './first-approval.js';
 import { machineNumber } from './calc.js';
-import { inspectPdf, mergePdfs, PdfError } from '../pdf-merge.js';
-import { text, day } from './fields.js';
+import { inspectPdf, mergePdfs, stampFirstPage, PdfError } from '../pdf-merge.js';
+import { text, day, number } from './fields.js';
 import { foldTr, resolveCustomerCode } from './normalize.js';
 
 /** Bir iş emrine en çok bu kadar çizim; her biri en çok bu kadar bayt. */
@@ -58,7 +62,15 @@ export class Quality {
     const sliced = rows.slice(offset, offset + limit);
     // rapor numarasina (klasorden eslenmis) kalite raporu PDF'i var mi: satirin ustune basinca acilan rapor icin (gkk-folder.js)
     const counts = this.db.gkkFileCounts(sliced.map((r) => compactKey(r.reportNo)));
-    const items = sliced.map((r) => ({ ...r, fileCount: counts.get(compactKey(r.reportNo)) ?? 0 }));
+    // kalite kontrol onayi (EYS.FR.006, dijital) durumu: "onayli" kabul/sartli_kabul demektir (isApproved)
+    const approvals = this.db.gkkApprovalStatusFor(sliced.map((r) => r.id));
+    const items = sliced.map((r) => {
+      const ap = approvals.get(r.id) ?? null;
+      return {
+        ...r, fileCount: counts.get(compactKey(r.reportNo)) ?? 0,
+        approval: ap ? { partiSonucu: ap.partiSonucu, onaylayan: ap.onaylayan, approved: isApproved(ap.partiSonucu) } : null,
+      };
+    });
     let matches = [];
     if (erpMaterial !== '' || stockCode !== '') {
       matches = matchMaterials(this.db.gkkAll(), { erpMaterial: erpMaterial || null, stockCode: stockCode || null })
@@ -123,6 +135,87 @@ export class Quality {
     return this.gkkNext(new Date(no.year, 5, 1).getTime());
   }
 
+  /* ========================================= GKK kalite kontrol ONAYI (EYS.FR.006, dijital) */
+
+  /**
+   * Bir GKK kaydının hammaddesi için ÖNERİLEN kriter satırları: önce klasörden ÖĞRENİLMİŞ gerçek tolerans
+   * (`gkk_learned_tolerance`, bkz. `gkk-folder.js` "Klasörden kalite raporu eşle…" — artık .xlsx EYS.FR.006
+   * dosyalarını da tarar), yoksa EYS.TL.001 tablosundan hesaplanan (yalnız öneri, form HER ZAMAN elle
+   * değiştirilebilir). Yeni bir onay formu açılırken ya da "çubuk/boru" seçimi değişince çağrılır.
+   */
+  suggestGkkApproval(id, boruCubuk = 'cubuk') {
+    const g = this.db.gkkGet(Number(id));
+    if (!g) throw new PlanningError('GKK kaydı bulunamadı.', 404);
+    const bc = BORU_CUBUK.includes(boruCubuk) ? boruCubuk : 'cubuk';
+    const shape = parseMaterial(g.material)?.shape ?? null;
+    const learned = this.db.gkkLearnedToleranceGet(compactKey(g.material));
+    return { shape, criteria: criteriaView(suggestCriteria(g.material, bc, learned), shape), learnedFrom: learned?.sourceFile ?? null };
+  }
+
+  /** Bir GKK kaydının kalite kontrol onayı (EYS.FR.006); hiç doldurulmadıysa `approval: null`. */
+  getGkkApproval(id) {
+    const g = this.db.gkkGet(Number(id));
+    if (!g) throw new PlanningError('GKK kaydı bulunamadı.', 404);
+    const a = this.db.gkkApprovalGet(Number(id));
+    return { gkk: g, approval: a ? this.#gkkApprovalView(g, a) : null };
+  }
+
+  #gkkApprovalView(g, a) {
+    const shape = parseMaterial(g.material)?.shape ?? null;
+    return { ...a, criteria: criteriaView(a.criteria, shape), approved: isApproved(a.partiSonucu) };
+  }
+
+  #approvalFields(input) {
+    const boruCubuk = String(input.boruCubuk ?? '').trim();
+    if (!BORU_CUBUK.includes(boruCubuk)) throw new PlanningError('Çubuk ya da boru seçilmeli.');
+    const partiSonucu = String(input.partiSonucu ?? '').trim();
+    if (!PARTI_SONUC.includes(partiSonucu)) throw new PlanningError('Parti kontrol sonucu kabul/ret/şartlı kabul olmalı.');
+    let criteria;
+    try { criteria = normalizeCriteria(input.criteria); } catch (err) { throw new PlanningError(err.message); }
+    const onaylayan = text(input.onaylayan, 'Onay (onaylayan)', 60);
+    if (isApproved(partiSonucu) && !onaylayan) throw new PlanningError('Parti kontrol sonucu kabul ya da şartlı kabul ise onaylayan adı gerekli.');
+    return {
+      tedarikciAdi: text(input.tedarikciAdi, 'Tedarikçi adı', 80), urunKodu: text(input.urunKodu, 'Ürün kodu', 40),
+      gelenMalzTakipNo: text(input.gelenMalzTakipNo, 'Gelen malz. takip no', 40),
+      malzemeMiktari: text(input.malzemeMiktari, 'Malzeme miktarı', 40), istenenMalzemeCinsi: text(input.istenenMalzemeCinsi, 'İstenen malzeme cinsi', 60),
+      gelenMalzemeCinsi: text(input.gelenMalzemeCinsi, 'Gelen malzeme cinsi', 60), boruCubuk, criteria,
+      ornekMiktari: number(input.ornekMiktari, 'Örnek miktarı', { max: 100000, integer: true }),
+      hataliUrunMiktari: number(input.hataliUrunMiktari, 'Hatalı ürün miktarı', { max: 100000, integer: true, allowZero: true }),
+      partiSonucu, aciklama: text(input.aciklama, 'Açıklama', 300), kontrolEden: text(input.kontrolEden, 'Kontrol eden', 60), onaylayan,
+    };
+  }
+
+  /** Onay formunu kaydeder ("Onayla"/"Onayı düzenle" aynı uç; bir GKK kaydının en çok bir onayı olur, üzerine yazılır). */
+  saveGkkApproval(id, input, { by = null, now = Date.now() } = {}) {
+    const g = this.db.gkkGet(Number(id));
+    if (!g) throw new PlanningError('GKK kaydı bulunamadı.', 404);
+    const f = this.#approvalFields(input);
+    const a = this.db.gkkApprovalUpsert(Number(id), f, { by, now });
+    if (isApproved(f.partiSonucu)) this.#stampGkkFiles(g.reportNo);
+    return { gkk: g, approval: this.#gkkApprovalView(g, a) };
+  }
+
+  /**
+   * Onaylanan (kabul/şartlı kabul) bir GKK kaydının YÜKLÜ kalite raporu PDF'lerine "Kontrol edildi" + GK numarasını
+   * sayfa 1'in SOL ÜST köşesine damgalar (2026-12-04, kullanıcı isteği: "ilk sayfanın en üst kısmına ... imza
+   * gibi ama sol üstte olacak en üst"). Yalnız HENÜZ damgalanmamış dosyalar işlenir (`gkk_files.stamped`) —
+   * tekrar "Onayı düzenle" ile kaydetmek dosyayı İKİNCİ KEZ damgalamaz (üst üste binen metin birikmesin).
+   * Damgalama BAŞARISIZ olsa bile (bozuk/özel bir PDF) onay kaydı etkilenmez — try/catch ile sessizce atlanır.
+   */
+  #stampGkkFiles(reportNo) {
+    const key = compactKey(reportNo);
+    for (const f of this.db.gkkFilesUnstamped(key)) {
+      try {
+        const orig = this.db.gkkFileGet(f.id);
+        if (!orig) continue;
+        const stamped = stampFirstPage(orig.data, ['Kontrol edildi', reportNo]);
+        const sha = createHash('sha256').update(stamped).digest('hex');
+        const pages = inspectPdf(stamped).pages;
+        this.db.gkkFileReplaceContent(f.id, { sha, size: stamped.length, pages, data: stamped });
+      } catch { /* damgalama başarısız olsa da onay kaydı etkilenmez; dosya bir sonraki onayda yeniden denenir */ }
+    }
+  }
+
   /* ========================================= GKK kalite raporu PDF'leri (GK rapor numarasina gore, klasorden) */
 
   /** Bir GK rapor numarasına (örn. "GK25.093") bağlı kalite raporu dosyaları. Sıfır dolgusuz ("GK25.10") da tolere edilir. */
@@ -163,6 +256,18 @@ export class Quality {
     const clean = (String(name ?? '').split(/[\\/]/).pop() ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 120) || 'kalite-raporu.pdf';
     const id = this.db.addGkkFile(key, { name: clean, sha, size: data.length, pages: info.pages, data, source, relPath }, { by, now });
     return { id, name: clean, size: data.length, pages: info.pages, source };
+  }
+
+  /**
+   * Doğrudan bir GKK kaydına (id) PDF ekler (elle yükleme, GKK ekranının "Düzenle" penceresinden) — kaydın GÜNCEL
+   * rapor numarasını kendisi bulur. `filesOfGkk` gibi (ve `samples.addDrawing`/`measuringDevices.addFile` ile
+   * AYNI "ekle, güncel listeyi döndür" desenle) o rapor numarasının TÜM dosyalarını döner.
+   */
+  addGkkFileToRecord(id, opts, meta) {
+    const g = this.db.gkkGet(Number(id));
+    if (!g) throw new PlanningError('GKK kaydı bulunamadı.', 404);
+    this.addGkkFile(g.reportNo, opts, meta);
+    return this.filesOfGkk(id);
   }
 
   removeGkkFile(id) {

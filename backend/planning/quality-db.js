@@ -2,13 +2,94 @@
  * Kalite kayıtları ve çizimler için tablolar (planlama veritabanında, `PlanningDb` ile AYNI dosya):
  *   gkk_reports      GKK (giriş kalite kontrol) rapor numarası takip formu (EYS.FR.011): hammadde cinsi → rapor no, üretici rapor tarihi, açıklama
  *   gkk_files        GKK kalite raporu PDF'leri (klasörden, GK RAPOR NUMARASINA göre; aynı rapor numarasını paylaşan kayıtlar aynı dosyaları görür)
+ *   gkk_learned_tolerance  hammadde cinsine göre, klasördeki EYS.FR.006 Excel dosyalarından ÖĞRENİLMİŞ tolerans (tek seferlik tarama; tahmine göre önceliklidir)
+ *   gkk_approvals    GKK kalite kontrol ONAYI (EYS.FR.006, dijital): bir GKK kaydına en çok bir onay (upsert); tolerans hesabı gkk-tolerance.js'te
  *   first_approvals  İlk baskı onay / numune takip listesi (EYS.FR.013): ilk onay kodu → ürün, GK kodu, iş emri, tarih, operatör, CNC
  *   counters         numara tabanları (rapor numarası dizileri; Excel'de zaten verilmiş numaralardan devam edilsin)
  *   drawing_files    yüklenen teknik resim PDF'leri (içerik adresli: aynı dosya bir kez saklanır)
  *   wo_drawings      iş emrine bağlı çizimler (sıralı)
  */
+import { createHash } from 'node:crypto';
 import { foldTr } from './normalize.js';
 import { compactKey, findGkNoIn } from './gkk.js';
+import { PlanningError } from './errors.js';
+import { inspectPdf, PdfError } from '../pdf-merge.js';
+
+/**
+ * `drawing_files` (içerik adresli PDF blobu) HANGİ tablolar tarafından kullanılıyor — yeni bir tüketici eklenince
+ * TEK buraya eklenir. Önceden her tüketici (quality-db.js, sample-tracking.js, price-studies.js) bu sayımı KENDİ
+ * SQL'inde AYRI AYRI tutuyordu ve yeni bir tüketici eklenince (`sample_drawings` 2026-11-13, `gkk_files`
+ * 2026-11-17) iki kopya GÜNCELLENMEYİ UNUTTU — bir kayıtla AYNI PDF'i paylaşan başka bir kaydın blobu
+ * yanlışlıkla silinebiliyordu (kod incelemesinde bulunup düzeltildi). `measuring-devices.js`'in `device_files`'ı
+ * (2026-11-25) eklenirken bu hata sınıfı KÖKTEN kapatıldı: tek liste, tek sayma fonksiyonu.
+ */
+export const DRAWING_FILE_CONSUMER_TABLES = Object.freeze([
+  'wo_drawings', 'product_files', 'price_studies', 'sample_drawings', 'gkk_files', 'device_files',
+]);
+
+/** `sha`'yı kullanan hiçbir tüketici kalmadıysa blobu siler. @param {import('node:sqlite').DatabaseSync} db */
+export function dropDrawingFileIfUnused(db, sha) {
+  const sql = `SELECT ${DRAWING_FILE_CONSUMER_TABLES.map((t) => `(SELECT COUNT(*) FROM ${t} WHERE sha = ?)`).join(' + ')} AS n`;
+  const used = Number(db.prepare(sql).get(...DRAWING_FILE_CONSUMER_TABLES.map(() => sha)).n);
+  if (used === 0) db.prepare('DELETE FROM drawing_files WHERE sha = ?').run(sha);
+}
+
+/**
+ * PDF ekleme/listeleme/silme/okuma — bir kayda (iş emri, numune, ölçüm cihazı…) PDF iliştiren HER modül
+ * (`measuring-devices.js#addFile/listFiles/deleteFile/fileData`, `sample-tracking.js#addDrawing/listDrawings/
+ * deleteDrawing/drawingData`) bu akışı BİREBİR AYNI şekilde, ayrı kopyalar hâlinde uyguluyordu (2026-11-26, kod
+ * incelemesinde bulundu — dosyaların kendi yorumlarında "BİREBİR AYNI desen" diye zaten işaretliydi). Burada tek
+ * yerde, `linkTable`/`idCol` ile parametrelenmiş hâlde: boyut/sayı/PDF geçerliliği/tekrar kontrolü, sha-adresli
+ * blob ekleme (`drawing_files`, içerik adresli — aynı dosya tek kez saklanır), dosya adı temizleme, sıra
+ * numarası. Hata metinleri (kaç tane/"bulunamadı" ne diye adlandırılır) çağırana özeldir, parametre olarak
+ * verilir — davranış tek bir harfi bile değişmeden korunur.
+ */
+export function listLinkedFiles(db, linkTable, idCol, entityId) {
+  return db.prepare(
+    `SELECT d.id, d.name, d.sha, d.sort, d.added_at, d.added_by, f.size, f.pages
+       FROM ${linkTable} d JOIN drawing_files f ON f.sha = d.sha WHERE d.${idCol} = ? ORDER BY d.sort, d.id`,
+  ).all(Number(entityId));
+}
+
+/**
+ * @param {{maxBytes: number, maxCount: number, tooManyMessage: string, defaultName: string}} limits
+ * @returns {object[]} `listLinkedFiles`'ın güncel hâli (sha dahil — çağıran `sha`'yı dışarıya sızdırmadan önce kendisi süzer).
+ */
+export function addLinkedFile(db, linkTable, idCol, entityId, { name, data }, { by = null, now = Date.now() } = {}, limits) {
+  if (!Buffer.isBuffer(data) || data.length === 0) throw new PlanningError('Dosya boş.');
+  if (data.length > limits.maxBytes) throw new PlanningError(`PDF çok büyük (en fazla ${Math.round(limits.maxBytes / 1048576)} MB).`, 413);
+  const have = listLinkedFiles(db, linkTable, idCol, entityId);
+  if (have.length >= limits.maxCount) throw new PlanningError(limits.tooManyMessage, 409, 'too-many');
+  let info;
+  try { info = inspectPdf(data); } catch (err) {
+    if (err instanceof PdfError) throw new PlanningError(`PDF kabul edilmedi: ${err.message}`, 422, 'bad-pdf');
+    throw err;
+  }
+  const sha = createHash('sha256').update(data).digest('hex');
+  if (have.some((f) => f.sha === sha)) throw new PlanningError('Bu PDF zaten ekli.', 409, 'duplicate');
+  db.prepare('INSERT OR IGNORE INTO drawing_files (sha, size, pages, data, created_at) VALUES (?,?,?,?,?)').run(sha, data.length, info.pages, data, now);
+  const clean = (String(name ?? '').split(/[\\/]/).pop() ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 120) || limits.defaultName;
+  const sort = Number(db.prepare(`SELECT COALESCE(MAX(sort), 0) + 1 AS s FROM ${linkTable} WHERE ${idCol} = ?`).get(Number(entityId)).s);
+  db.prepare(`INSERT INTO ${linkTable} (${idCol}, name, sha, sort, added_at, added_by) VALUES (?,?,?,?,?,?)`).run(Number(entityId), clean, sha, sort, now, by);
+  return listLinkedFiles(db, linkTable, idCol, entityId);
+}
+
+/** @param {string} notFoundMessage "Dosya bulunamadı."/"Çizim bulunamadı." gibi, çağırana özel. */
+export function deleteLinkedFile(db, linkTable, idCol, entityId, linkId, notFoundMessage) {
+  const row = db.prepare(`SELECT * FROM ${linkTable} WHERE id = ? AND ${idCol} = ?`).get(Number(linkId), Number(entityId));
+  if (!row) throw new PlanningError(notFoundMessage, 404);
+  db.prepare(`DELETE FROM ${linkTable} WHERE id = ?`).run(row.id);
+  dropDrawingFileIfUnused(db, row.sha);
+  return listLinkedFiles(db, linkTable, idCol, entityId);
+}
+
+/** @param {string} notFoundMessage */
+export function linkedFileData(db, linkTable, linkId, notFoundMessage) {
+  const r = db.prepare(`SELECT name, sha FROM ${linkTable} WHERE id = ?`).get(Number(linkId));
+  if (!r) throw new PlanningError(notFoundMessage, 404);
+  const blob = db.prepare('SELECT data FROM drawing_files WHERE sha = ?').get(r.sha);
+  return { name: r.name, data: Buffer.from(blob.data) };
+}
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS gkk_reports (
@@ -46,10 +127,55 @@ CREATE TABLE IF NOT EXISTS gkk_files (
   sort       INTEGER NOT NULL,
   source     TEXT    NOT NULL,
   rel_path   TEXT,
+  stamped    INTEGER NOT NULL DEFAULT 0,
   added_at   INTEGER NOT NULL,
   added_by   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_gkk_files_report ON gkk_files (report_key, sort);
+
+-- Hammadde cinsine (compactKey) gore OGRENILMIS tolerans (2026-12-04, kullanici istegi): EYS.FR.006 Excel
+-- dosyalarinin klasorden TEK SEFERLIK taranmasiyla ("Klasorden kalite raporu esle...") doldurulur; gkk-tolerance.js
+-- suggestCriteria'da EYS.TL.001 tablosundan ONCE denenir (daha ozgul: gercekte kullanilmis tolerans). Yeniden
+-- tarama GUVENLI (upsert — her calistirmada guncellenir, Mikro siparis senkronu gibi "idempotent her zaman tazele").
+CREATE TABLE IF NOT EXISTS gkk_learned_tolerance (
+  material_key TEXT    PRIMARY KEY,
+  material     TEXT    NOT NULL,
+  outer_nominal REAL,
+  outer_alt     REAL,
+  outer_ust     REAL,
+  inner_nominal REAL,
+  inner_alt     REAL,
+  inner_ust     REAL,
+  source_file  TEXT,
+  updated_at   INTEGER NOT NULL
+);
+
+-- GKK KALITE KONTROL ONAYI (EYS.FR.006, dijital): bir GKK kaydina (gkk_id) EN COK BIR onay kaydi (upsert; "Onayla"/
+-- "Onayi duzenle" AYNI forma doner). criteria_json: 5 sabit kriter satirinin girilen alanlari (ad/tur SAKLANMAZ,
+-- gkk-tolerance.js'teki criteriaName/criteriaKind ile okurken TAZE hesaplanir). parti_sonucu kabul/ret/sartli_kabul;
+-- "onayli" (GKK listesinde) kabul VEYA sartli_kabul demektir (gkk-tolerance.js isApproved).
+CREATE TABLE IF NOT EXISTS gkk_approvals (
+  id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+  gkk_id                INTEGER NOT NULL UNIQUE,
+  tedarikci_adi         TEXT,
+  urun_kodu             TEXT,
+  gelen_malz_takip_no   TEXT,
+  malzeme_miktari       TEXT,
+  istenen_malzeme_cinsi TEXT,
+  gelen_malzeme_cinsi   TEXT,
+  boru_cubuk            TEXT    NOT NULL,
+  criteria_json         TEXT    NOT NULL,
+  ornek_miktari         INTEGER,
+  hatali_urun_miktari   INTEGER,
+  parti_sonucu          TEXT    NOT NULL,
+  aciklama              TEXT,
+  kontrol_eden          TEXT,
+  onaylayan             TEXT,
+  created_at            INTEGER NOT NULL,
+  created_by            TEXT,
+  updated_at            INTEGER NOT NULL,
+  updated_by            TEXT
+);
 
 CREATE TABLE IF NOT EXISTS first_approvals (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -135,6 +261,19 @@ export class QualityDb {
     this.db = db;
     this.#migrateGkkFiles();
     this.db.exec(SCHEMA);
+    this.#migrateGkkFilesStamped();
+  }
+
+  /**
+   * TEK SEFERLIK: eski (2026-12-04'ten once kurulmus) 'gkk_files' tablosuna 'stamped' sutununu ekler (PDF onayda
+   * damgalandi mi — bkz. quality.js#stampGkkFiles). `#migrateGkkFiles`'in eski 'material_key' gocunden FARKLI:
+   * o goc TEK bir eski DB bicimini (report_key sutunu YOK) hedefliyordu ve tabloyu bastan kuruyordu; burada tablo
+   * ZATEN dogru (report_key'li) bicimde ama yeni sutun eksik olabilir — `ALTER TABLE ADD COLUMN` yeterli, tabloyu
+   * yeniden kurmaya gerek yok.
+   */
+  #migrateGkkFilesStamped() {
+    const cols = this.db.prepare('PRAGMA table_info(gkk_files)').all().map((c) => c.name);
+    if (!cols.includes('stamped')) this.db.exec('ALTER TABLE gkk_files ADD COLUMN stamped INTEGER NOT NULL DEFAULT 0');
   }
 
   /**
@@ -214,6 +353,7 @@ export class QualityDb {
 
   gkkDelete(id) {
     this.db.prepare('DELETE FROM gkk_reports WHERE id = ?').run(id);
+    this.db.prepare('DELETE FROM gkk_approvals WHERE gkk_id = ?').run(id); // bagli kalite kontrol onayi da (varsa) silinir, sahipsiz kalmasin
   }
 
   /** Kayıtların tamamı (iş emri eşleştirmesi bellekte yapılır; kayıt sayısı yüzler düzeyinde). */
@@ -240,6 +380,49 @@ export class QualityDb {
     if (keys.length === 0) return out;
     const rows = this.db.prepare(`SELECT report_key, COUNT(*) AS n FROM gkk_files WHERE report_key IN (${keys.map(() => '?').join(',')}) GROUP BY report_key`).all(...keys);
     for (const r of rows) out.set(r.report_key, Number(r.n));
+    return out;
+  }
+
+  /* --------------------------------------------------- GKK kalite kontrol onayi (EYS.FR.006, dijital) */
+
+  gkkApprovalGet(gkkId) {
+    const r = this.db.prepare('SELECT * FROM gkk_approvals WHERE gkk_id = ?').get(Number(gkkId));
+    if (!r) return null;
+    return {
+      id: Number(r.id), gkkId: Number(r.gkk_id), tedarikciAdi: r.tedarikci_adi, urunKodu: r.urun_kodu,
+      gelenMalzTakipNo: r.gelen_malz_takip_no, malzemeMiktari: r.malzeme_miktari, istenenMalzemeCinsi: r.istenen_malzeme_cinsi,
+      gelenMalzemeCinsi: r.gelen_malzeme_cinsi, boruCubuk: r.boru_cubuk, criteria: JSON.parse(r.criteria_json),
+      ornekMiktari: n(r.ornek_miktari), hataliUrunMiktari: n(r.hatali_urun_miktari), partiSonucu: r.parti_sonucu, aciklama: r.aciklama,
+      kontrolEden: r.kontrol_eden, onaylayan: r.onaylayan, createdAt: Number(r.created_at), createdBy: r.created_by,
+      updatedAt: Number(r.updated_at), updatedBy: r.updated_by,
+    };
+  }
+
+  /** @returns {object} guncel onay (upsert sonrasi `gkkApprovalGet` ile ayni bicim) */
+  gkkApprovalUpsert(gkkId, a, { by = null, now = Date.now() } = {}) {
+    this.db.prepare(
+      `INSERT INTO gkk_approvals (gkk_id, tedarikci_adi, urun_kodu, gelen_malz_takip_no, malzeme_miktari, istenen_malzeme_cinsi,
+         gelen_malzeme_cinsi, boru_cubuk, criteria_json, ornek_miktari, hatali_urun_miktari, parti_sonucu, aciklama, kontrol_eden, onaylayan,
+         created_at, created_by, updated_at, updated_by)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(gkk_id) DO UPDATE SET
+         tedarikci_adi=excluded.tedarikci_adi, urun_kodu=excluded.urun_kodu, gelen_malz_takip_no=excluded.gelen_malz_takip_no,
+         malzeme_miktari=excluded.malzeme_miktari, istenen_malzeme_cinsi=excluded.istenen_malzeme_cinsi, gelen_malzeme_cinsi=excluded.gelen_malzeme_cinsi,
+         boru_cubuk=excluded.boru_cubuk, criteria_json=excluded.criteria_json, ornek_miktari=excluded.ornek_miktari, hatali_urun_miktari=excluded.hatali_urun_miktari,
+         parti_sonucu=excluded.parti_sonucu, aciklama=excluded.aciklama, kontrol_eden=excluded.kontrol_eden, onaylayan=excluded.onaylayan,
+         updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
+    ).run(Number(gkkId), a.tedarikciAdi, a.urunKodu, a.gelenMalzTakipNo, a.malzemeMiktari, a.istenenMalzemeCinsi, a.gelenMalzemeCinsi,
+      a.boruCubuk, JSON.stringify(a.criteria), a.ornekMiktari, a.hataliUrunMiktari, a.partiSonucu, a.aciklama, a.kontrolEden, a.onaylayan, now, by, now, by);
+    return this.gkkApprovalGet(gkkId);
+  }
+
+  /** Liste icin toplu durum: gkk_id -> {partiSonucu, onaylayan}. @param {number[]} gkkIds */
+  gkkApprovalStatusFor(gkkIds) {
+    const ids = [...new Set(gkkIds)];
+    const out = new Map();
+    if (ids.length === 0) return out;
+    const rows = this.db.prepare(`SELECT gkk_id, parti_sonucu, onaylayan FROM gkk_approvals WHERE gkk_id IN (${ids.map(() => '?').join(',')})`).all(...ids);
+    for (const r of rows) out.set(Number(r.gkk_id), { partiSonucu: r.parti_sonucu, onaylayan: r.onaylayan });
     return out;
   }
 
@@ -274,6 +457,51 @@ export class QualityDb {
     this.db.prepare('DELETE FROM gkk_files WHERE id = ?').run(id);
     this.#dropFileIfUnused(r.sha);
     return true;
+  }
+
+  /** Bu rapor numarasina bagli, henuz DAMGALANMAMIS (stamped=0) dosyalar. @returns {{id:number, sha:string}[]} */
+  gkkFilesUnstamped(reportKey) {
+    return this.db.prepare('SELECT id, sha FROM gkk_files WHERE report_key = ? AND stamped = 0').all(reportKey)
+      .map((r) => ({ id: Number(r.id), sha: r.sha }));
+  }
+
+  /**
+   * Bir GKK dosyasinin icerigini (damgalanmis PDF baytiyla) DEGISTIRIR: yeni blob eklenir, satir yeni sha'ya
+   * cevrilir ve stamped=1 isaretlenir, eski blob (baska bir tuketici kullanmiyorsa) silinir. `addGkkFile`'dan
+   * FARKLI: yeni bir dosya SATIRI acmaz, var olani YERINDE guncelleyip ESKI stampa karsilik gelen blobu temizler.
+   */
+  gkkFileReplaceContent(id, { sha, size, pages, data }, now = Date.now()) {
+    const old = this.db.prepare('SELECT sha FROM gkk_files WHERE id = ?').get(id);
+    if (!old) return;
+    this.db.prepare('INSERT OR IGNORE INTO drawing_files (sha, size, pages, data, created_at) VALUES (?,?,?,?,?)').run(sha, size, pages, data, now);
+    this.db.prepare('UPDATE gkk_files SET sha = ?, stamped = 1 WHERE id = ?').run(sha, id);
+    if (old.sha !== sha) this.#dropFileIfUnused(old.sha);
+  }
+
+  /* ----------------------------------------------- GKK ogrenilmis tolerans (hammadde cinsine gore, klasorden) */
+
+  /** @returns {object|null} `{material, outer:{nominal,lower,upper}|null, inner:{nominal,lower,upper}|null, sourceFile, updatedAt}` */
+  gkkLearnedToleranceGet(materialKey) {
+    const r = this.db.prepare('SELECT * FROM gkk_learned_tolerance WHERE material_key = ?').get(materialKey);
+    if (!r) return null;
+    const pair = (nominal, alt, ust) => (nominal == null && alt == null && ust == null ? null : { nominal: n(nominal), lower: n(alt), upper: n(ust) });
+    return {
+      material: r.material, outer: pair(r.outer_nominal, r.outer_alt, r.outer_ust), inner: pair(r.inner_nominal, r.inner_alt, r.inner_ust),
+      sourceFile: r.source_file, updatedAt: Number(r.updated_at),
+    };
+  }
+
+  /** @param {{material:string, outer:{nominal,lower,upper}|null, inner:{nominal,lower,upper}|null, sourceFile:string|null}} t */
+  gkkLearnedToleranceUpsert(materialKey, t, now = Date.now()) {
+    this.db.prepare(
+      `INSERT INTO gkk_learned_tolerance (material_key, material, outer_nominal, outer_alt, outer_ust, inner_nominal, inner_alt, inner_ust, source_file, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(material_key) DO UPDATE SET
+         material=excluded.material, outer_nominal=excluded.outer_nominal, outer_alt=excluded.outer_alt, outer_ust=excluded.outer_ust,
+         inner_nominal=excluded.inner_nominal, inner_alt=excluded.inner_alt, inner_ust=excluded.inner_ust,
+         source_file=excluded.source_file, updated_at=excluded.updated_at`,
+    ).run(materialKey, t.material, t.outer?.nominal ?? null, t.outer?.lower ?? null, t.outer?.upper ?? null,
+      t.inner?.nominal ?? null, t.inner?.lower ?? null, t.inner?.upper ?? null, t.sourceFile ?? null, now);
   }
 
   /* ------------------------------------------------------------------ ilk onay (FR.013) */
@@ -365,20 +593,9 @@ export class QualityDb {
     return true;
   }
 
-  /**
-   * `drawing_files` artık BEŞ tüketicisi var: `wo_drawings`, `product_files`, `price_studies.sha` (sütun,
-   * ayrı tablo değil), `sample_drawings` (sample-tracking.js) ve `gkk_files` (2026-11-17). Beşi de SAYILMALI —
-   * yalnız bir kısmını saymak, ör. bir numune resmiyle AYNI PDF'i paylaşan bir iş emri resmi silinince numunenin
-   * blob'unu da YANLIŞLIKLA silerdi (2026-11-13, sample_drawings eklenirken kod incelemesinde bulundu — o ana
-   * kadar price_studies de SAYILMIYORDU, bu da aynı sınıf bir hataydı, aynı anda düzeltildi).
-   */
+  /** Paylaşılan sayma/silme (`dropDrawingFileIfUnused`, bu dosyanın başında) — tek kaynak, bkz. oradaki yorum. */
   #dropFileIfUnused(sha) {
-    const used = Number(this.db.prepare(
-      `SELECT (SELECT COUNT(*) FROM wo_drawings WHERE sha = ?) + (SELECT COUNT(*) FROM product_files WHERE sha = ?) +
-              (SELECT COUNT(*) FROM price_studies WHERE sha = ?) + (SELECT COUNT(*) FROM sample_drawings WHERE sha = ?) +
-              (SELECT COUNT(*) FROM gkk_files WHERE sha = ?) AS n`,
-    ).get(sha, sha, sha, sha, sha).n);
-    if (used === 0) this.db.prepare('DELETE FROM drawing_files WHERE sha = ?').run(sha);
+    dropDrawingFileIfUnused(this.db, sha);
   }
 
   /* ---------------------------------------------------------- urun dosyalari (cizim / etiket) */

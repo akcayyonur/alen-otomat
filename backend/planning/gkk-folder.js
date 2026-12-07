@@ -18,6 +18,15 @@
  *     OLMAYAN rapor numaralari eslenir, zaten raporu olana dokunulmaz.
  *
  * Not: sunucu SYSTEM hesabiyla calisir; ag paylasimi ona kapali olabilir, YEREL klasor kullanin (doc-folder.js'teki AYNI kisit).
+ *
+ * AYNI tarama (2026-12-04, kullanici istegi) artik .xlsx EYS.FR.006 dosyalarini da okur: her hammadde cinsi
+ * icin GERCEKTE KULLANILMIS toleransi (EYS.TL.001 tablosundan hesaplanandan FARKLI olabilir — tedarikciye ozel)
+ * ogrenir (`gkk_learned_tolerance`, bkz. gkk-tolerance.js). Dosya ESLEMESI AYNI yontemle (dosya adindaki GK
+ * numarasi -> gkk_reports kaydi); "material" (hammadde cinsi) sayfanin icinden DEGIL, eslesen kaydin kendi
+ * `material` alanindan alinir (ayri bir hucre konumu tahmin etmeye gerek kalmaz). PDF esleme GIBI DEGIL, bu
+ * ogrenme HER TARAMADA tazelenir (upsert) — Excel dosyasi duzeltilip klasore tekrar konursa bir dahaki
+ * taramada guncel deger ogrenilir. Eski `.xls` (OLE2) dosyalari bu projenin bagimsiz `.xlsx` okuyucusuyla
+ * (xlsx-read.js) HIC okunamaz; tarama onlari "eski bicim, atlandi" diye BİLGİ amacli sayar, hic acmaya calismaz.
  */
 import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
@@ -25,8 +34,10 @@ import { PlanningError } from './errors.js';
 import { compactKey, findGkNoIn } from './gkk.js';
 import { MAX_GKK_FILES } from './quality.js';
 import { readErrorMessage, readFileRetry, scanFolder } from './doc-folder.js';
+import { readXlsx, XlsxError } from './xlsx-read.js';
+import { parseGkkReportSheet } from './gkk-tolerance.js';
 
-const EXTENSIONS = ['.pdf'];
+const EXTENSIONS = ['.pdf', '.xlsx', '.xls'];
 const SETTING_DIR = 'docs.gkk.dir';
 
 export class GkkFolder {
@@ -96,8 +107,57 @@ export class GkkFolder {
   }
 
   /**
-   * Klasoru tarar ve dosyalari, adlarindan cikan GK rapor numarasina gore GKK kayitlarina baglar. Tek
-   * seferliktir: yalniz hic kalite raporu OLMAYAN rapor numaralari eslenir.
+   * Dosya adindan (nameWithoutExt) cikan GK numarasina gore kayitli rapor(lar)i bulur, bulunamayanlari
+   * `addUnmatched`'a yazar. @returns {{reportNo:string, rows:object[]}|null}
+   */
+  #findReportFor(nameWithoutExt, reports, addUnmatched, rel) {
+    const found = findGkNoIn(nameWithoutExt);
+    if (!found) { addUnmatched(rel, 'rapor numarası bulunamadı (dosya adında GKxx.xxx yok)'); return null; }
+    const key = compactKey(found.no);
+    const entry = reports.get(key);
+    if (!entry) { addUnmatched(rel, `${found.no} için GKK kaydı yok`); return null; }
+    return entry;
+  }
+
+  /**
+   * .xlsx EYS.FR.006 dosyalarindan hammadde cinsi basina GERCEKTE kullanilmis toleransi ogrenir (`gkk_learned_tolerance`).
+   * PDF eslemeden FARKLI: tek seferlik DEGIL, HER taramada tazelenir (upsert) — Excel duzeltilip klasore tekrar
+   * konursa bir dahaki taramada guncel deger ogrenilir. `.xls` (eski bicim) HIC OKUNMAZ, yalnizca sayilir.
+   */
+  #learnTolerances(files, reports, now) {
+    const out = { learned: [], skippedOld: [], unmatched: [], unreadable: [] };
+    const addUnmatched = (rel, reason) => out.unmatched.push({ name: rel, reason });
+    for (const f of files.filter((x) => x.ext === '.xls')) out.skippedOld.push(f.rel);
+    for (const f of files.filter((x) => x.ext === '.xlsx')) {
+      const nameWithoutExt = f.name.replace(/\.[A-Za-z0-9]+$/, '');
+      const entry = this.#findReportFor(nameWithoutExt, reports, addUnmatched, f.rel);
+      if (!entry) continue;
+      let data;
+      try { data = readFileRetry(f.path); } catch (err) { out.unreadable.push({ name: f.rel, error: readErrorMessage(err) }); continue; }
+      let parsed;
+      try { parsed = readXlsx(data); } catch (err) {
+        out.unreadable.push({ name: f.rel, error: err instanceof XlsxError ? err.message : `Excel okunamadı: ${err.message}` });
+        continue;
+      }
+      let sheetResult = null;
+      for (const sheet of parsed.sheets) {
+        const r = parseGkkReportSheet(sheet.rows);
+        if (r && (r.outer?.lower != null || r.outer?.upper != null || r.inner?.lower != null || r.inner?.upper != null)) { sheetResult = r; break; }
+      }
+      if (!sheetResult) { out.unreadable.push({ name: f.rel, error: 'KONTROL KRİTERLERİ tablosu bulunamadı ya da tolerans boş' }); continue; }
+      const materials = [...new Set(entry.rows.map((r) => r.material))];
+      for (const material of materials) {
+        this.#quality.db.gkkLearnedToleranceUpsert(compactKey(material), { material, outer: sheetResult.outer, inner: sheetResult.inner, sourceFile: f.name }, now);
+      }
+      out.learned.push({ reportNo: entry.reportNo, materials, sourceFile: f.name });
+    }
+    return out;
+  }
+
+  /**
+   * Klasoru tarar ve dosyalari, adlarindan cikan GK rapor numarasina gore GKK kayitlarina baglar. PDF eslemesi
+   * tek seferliktir (yalniz hic kalite raporu OLMAYAN rapor numaralari eslenir); .xlsx tolerans ogrenmesi HER
+   * taramada tazelenir (bkz. `#learnTolerances`).
    * @param {{by?: string|null, now?: number}} [opts]
    */
   match({ by = null, now = Date.now() } = {}) {
@@ -110,6 +170,7 @@ export class GkkFolder {
       if (!existsSync(dir)) throw new PlanningError(`GKK kalite raporu klasörü bulunamadı: ${dir}`, 409, 'no-dir');
 
       const { files, truncated } = scanFolder(dir, { extensions: EXTENSIONS });
+      const pdfFiles = files.filter((f) => f.ext === '.pdf');
       const reports = this.#reports();
       const result = {
         dir, at: now, truncated, scanned: files.length, attached: [], reports: 0, alreadyHad: 0,
@@ -120,13 +181,12 @@ export class GkkFolder {
 
       /** @type {Map<string, {reportNo: string, files: object[]}>} */
       const byReport = new Map();
-      for (const f of files) {
+      for (const f of pdfFiles) {
         const nameWithoutExt = f.name.replace(/\.[A-Za-z0-9]+$/, '');
-        const found = findGkNoIn(nameWithoutExt);
-        if (!found) { addUnmatched(f.rel, 'rapor numarası bulunamadı (dosya adında GKxx.xxx yok)'); continue; }
-        const key = compactKey(found.no);
-        if (!reports.has(key)) { addUnmatched(f.rel, `${found.no} için GKK kaydı yok`); continue; }
-        const entry = byReport.get(key) ?? { reportNo: reports.get(key).reportNo, files: [] };
+        const found = this.#findReportFor(nameWithoutExt, reports, addUnmatched, f.rel);
+        if (!found) continue;
+        const key = compactKey(found.reportNo);
+        const entry = byReport.get(key) ?? { reportNo: found.reportNo, files: [] };
         entry.files.push(f);
         byReport.set(key, entry);
       }
@@ -152,6 +212,7 @@ export class GkkFolder {
 
       const miss = this.#missing(reports);
       result.missing = { reports: miss.total, total: miss.none.length, sample: miss.none };
+      result.tolerances = this.#learnTolerances(files, reports, now);
       return result;
     } finally {
       this.busy = false;

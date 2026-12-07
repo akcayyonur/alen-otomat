@@ -107,7 +107,7 @@ test('ihtiyac: planlanan (hedef) + uretimdeki (kalan) is emirleri, hammadde bazi
 
 test('ihtiyac: depo stoguyla karsilastirilir (serbest kg, eksik kg); eslesmeyen hammadde ayrica sayilir', () => {
   const { p } = kur();
-  p.db.replaceMaterialStock([{ stockCode: 'HM614.YU23.00', materialKey: materialKey('HM614.YU23.00'), onHandKg: 5, pendingKg: 0 }], { now: NOW });
+  p.db.replaceMaterialStock([{ stockCode: 'HM614.YU23.00', depotNo: 1, materialKey: materialKey('HM614.YU23.00'), onHandKg: 5 }], { depotNos: [1], now: NOW });
   p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 200, machineId: 'CNC-01' }, { now: NOW }); // 200 x 0,039 = 7,8 kg ihtiyac, 5 kg serbest -> 2,8 kg eksik
   p.createWorkOrder({ stockCode: 'Nİ002.001', targetQty: 10, machineId: 'CNC-03' }, { now: NOW }); // HM617.YU18.00: depoda hic yok
 
@@ -181,6 +181,39 @@ test('fis takibi: yalniz biten is emri, cift fis yok, kg varsayilan hesaplanan /
   assert.equal(p.markFis({ orders: [d.no], kg: 0.4 }, { now: NOW }).kg, 0.4);
 });
 
+test('sarfiyat gizleme: iş emri KAYDI SİLİNMEZ, yalnız rapordan/toplamlardan çıkar; yalnız fişi bekleyen gizlenebilir; geri getirilebilir', () => {
+  const { p, st } = kur();
+  const a = bitmis(p, st, { start: day(7), end: day(9), qty: 30 }); // 1,17 kg, fisi bekliyor
+  const b = bitmis(p, st, { stock: 'Nİ002.001', machine: 'CNC-03', start: day(7), end: day(10), qty: 20 }); // 2,13 kg
+  p.markFis({ orders: [b.no] }, { now: NOW }); // b'nin fisi zaten girildi
+
+  assert.throws(() => p.hideConsumption({ orders: [] }), /1–200/);
+  assert.throws(() => p.hideConsumption({ orders: ['2026999999'] }), (e) => e.status === 404);
+  assert.throws(() => p.hideConsumption({ orders: [b.no] }), (e) => e.status === 409 && e.code === 'fis-exists', 'fisi girilmis kayit gizlenemez');
+
+  const r = p.hideConsumption({ orders: [a.no] }, { by: 'ofis', now: NOW });
+  assert.deepEqual(r, { hidden: 1 });
+  assert.deepEqual(p.hideConsumption({ orders: [a.no] }, { now: NOW }), { hidden: 1 }, 'zaten gizliyse no-op, hata vermez');
+
+  const normal = p.materialConsumption({ from: '2026-10-12', to: '2026-10-12', now: NOW });
+  assert.deepEqual(normal.rows.map((r2) => r2.no), [b.no], 'gizlenen (a) normal listede yok');
+  assert.equal(normal.totals.orders, 1);
+  assert.equal(normal.totals.hidden, 1, 'tarihte kac gizli satir oldugu toplamda her zaman gorunur');
+  assert.deepEqual(normal.totals.orders === 1 && normal.rows.every((r2) => r2.no !== a.no), true);
+
+  const gizli = p.materialConsumption({ from: '2026-10-12', to: '2026-10-12', hidden: true, now: NOW });
+  assert.deepEqual(gizli.rows.map((r2) => [r2.no, r2.excluded]), [[a.no, true]], 'hidden:true -> YALNIZ gizli satirlar, fis filtresi yoksayilir');
+
+  const g = p.getWorkOrder(a.no, { now: NOW });
+  assert.equal(g.status, 'bitti', 'is emri KAYDI aynen duruyor, silinmedi');
+  assert.match(g.events.at(-1).detail ?? '', /gizlendi|^$/); // detail yok (null), kind yeterli
+  assert.equal(g.events.at(-1).kind, 'sarfiyat-listesinden-gizlendi');
+
+  assert.throws(() => p.unhideConsumption({ orders: [b.no] }), (e) => e.code === 'not-hidden');
+  assert.deepEqual(p.unhideConsumption({ orders: [a.no] }, { by: 'ofis', now: NOW }), { unhidden: 1 });
+  assert.equal(p.materialConsumption({ from: '2026-10-12', to: '2026-10-12', now: NOW }).rows.length, 2, 'geri getirilince normal listede tekrar gorunur');
+});
+
 test('CSV: Excel uyumlu (BOM, sep=;, ondalik virgul), is emri bazli ve hammadde bazli', () => {
   const { p, st } = kur();
   bitmis(p, st, { start: day(7), end: day(9), qty: 30, used: 'HM614.YU23.00' });
@@ -205,7 +238,12 @@ test('CSV: Excel uyumlu (BOM, sep=;, ondalik virgul), is emri bazli ve hammadde 
 
 test('serbest stok (F, uctan uca): stok ice al -> baslat (duser) -> bitir fissiz (hala duser) -> fis isaretle (geri doner) -> geri al (yine duser)', () => {
   const { p, st } = kur();
-  p.db.replaceMaterialStock([{ stockCode: 'HM614.YU23.00', materialKey: materialKey('HM614.YU23.00'), name: 'Pirinç çubuk', onHandKg: 150, pendingKg: 50 }], { now: NOW });
+  // Yalniz MERKEZ (depotNo:1) sayilir (2026-12-01, kullanici karari: GECICI depo hammadde icin degil, bitmis
+  // urun akisinin kendi deposu - bkz. planning.js#materialStock doc-comment); eskiden MERKEZ(150)+GECICI(50)=200
+  // toplaniyordu, simdi yalniz MERKEZ'deki 200 kg tek satirda.
+  p.db.replaceMaterialStock([
+    { stockCode: 'HM614.YU23.00', depotNo: 1, materialKey: materialKey('HM614.YU23.00'), name: 'Pirinç çubuk', onHandKg: 200 },
+  ], { depotNos: [1], now: NOW });
 
   const bos = p.materialStock({ now: NOW });
   assert.deepEqual(bos.rows, [{ materialKey: materialKey('HM614.YU23.00'), name: 'Pirinç çubuk', stockKg: 200, reservedKg: 0, unenteredKg: 0, freeKg: 200 }]);
@@ -258,6 +296,13 @@ test('HTTP: ihtiyac, sarfiyat (json ve csv), fis isaretle ve geri al', async () 
     assert.equal((await j('/api/planning/material/fis', 'POST', { orders: 'x' })).status, 400);
     assert.equal((await j('/api/planning/material/fis/undo', 'POST', { orders: [w.no] })).json.cleared, 1);
     assert.equal((await j(`/api/planning/work-orders/${w.no}`)).json.consumption.fis.status, 'bekliyor');
+
+    assert.equal((await j('/api/planning/material/consumption/hide', 'POST', { orders: [w.no] })).json.hidden, 1);
+    assert.equal((await j(`/api/planning/material/consumption${q}`)).json.rows.length, 0, 'gizlendikten sonra normal listede yok');
+    assert.equal((await j(`/api/planning/material/consumption${q}&hidden=1`)).json.rows.length, 1, 'hidden=1 ile goruluyor');
+    assert.equal((await j(`/api/planning/work-orders/${w.no}`)).json.status, 'bitti', 'is emri KAYDI silinmedi');
+    assert.equal((await j('/api/planning/material/consumption/unhide', 'POST', { orders: [w.no] })).json.unhidden, 1);
+    assert.equal((await j(`/api/planning/material/consumption${q}`)).json.rows.length, 1, 'geri getirilince tekrar goruluyor');
   } finally {
     await new Promise((r) => srv.close(r));
     p.close();

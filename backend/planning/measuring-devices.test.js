@@ -10,10 +10,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Planning } from './planning.js';
 import { createPlanningRoutes } from './routes.js';
 import { calibrationStatus } from './measuring-devices.js';
 import { xlsxOf, serial } from './test/xlsx-fixture.js';
+import { pdf } from './test/doc-fixture.js';
 
 const at = (h, m = 0, d = 12) => new Date(2026, 9, d, h, m).getTime();
 
@@ -89,6 +94,90 @@ test('liste: pasif kayitta kalibrasyon alarmi BASTIRILIR (emeklideki cihaz "zama
   p.close();
 });
 
+test('kalibrasyona gonderildi: elle isaretlenen durum tarih hesabindan BAGIMSIZ, ama "pasif"in ALTINDADIR', () => {
+  const p = kur();
+  // gelecek kalibrasyon tarihi "yesil" olsa bile elle "gonderildi" isaretlenince oncelik ondadir
+  const yesil = p.measuringDevices.create({ category: 'Kumpas', name: 'x', nextCalibrationOn: '01.06.2027', sentForCalibration: 'evet' }, { now: at(10) });
+  assert.equal(p.measuringDevices.get(yesil.id, { now: at(11) }).calibration, 'gonderildi');
+  // zamani gecmis olsa bile ayni sekilde
+  const kirmizi = p.measuringDevices.create({ category: 'Kumpas', name: 'y', nextCalibrationOn: '01.01.2020', sentForCalibration: 'evet' }, { now: at(10) });
+  assert.equal(p.measuringDevices.get(kirmizi.id, { now: at(11) }).calibration, 'gonderildi');
+  // "pasif" (kullanim disi) gonderildi'den ONCELIKLIDIR
+  const pasif = p.measuringDevices.create({ category: 'Kumpas', name: 'z', sentForCalibration: 'evet', active: 'pasif' }, { now: at(10) });
+  assert.equal(p.measuringDevices.get(pasif.id, { now: at(11) }).calibration, 'pasif');
+  // varsayilan 'hayir': normal tarih hesabi gecerli kalir
+  const normal = p.measuringDevices.create({ category: 'Kumpas', name: 'n' }, { now: at(10) });
+  assert.equal(normal.sentForCalibration, 'hayir');
+  assert.equal(p.measuringDevices.get(normal.id, { now: at(11) }).calibration, 'bilinmiyor');
+  // sonradan elle kapatilinca normal hesaba doner
+  const geri = p.measuringDevices.update(yesil.id, { sentForCalibration: 'hayir' });
+  assert.equal(geri.calibration, 'yesil');
+  assert.throws(() => p.measuringDevices.create({ category: 'x', name: 'y', sentForCalibration: 'belirsiz' }), /Kalibrasyona gönderildi/);
+  p.close();
+});
+
+test('liste: cihaz tanimi (name) ve bolum (department) suzgeci', () => {
+  const p = kur();
+  const a = p.measuringDevices.create({ category: 'Kumpas', name: 'DİJİTAL KUMPAS', department: 'KALİTE YEDEK' }, { now: at(10) });
+  const b = p.measuringDevices.create({ category: 'Mastar', name: 'GÖRÜNTÜLEME MAKİNASI', department: 'ÜRETİM - CNC Operatörü' }, { now: at(11) });
+  assert.deepEqual(p.measuringDevices.list({ name: 'DİJİTAL KUMPAS' }).items.map((x) => x.id), [a.id]);
+  assert.deepEqual(p.measuringDevices.list({ department: 'ÜRETİM - CNC Operatörü' }).items.map((x) => x.id), [b.id]);
+  assert.equal(p.measuringDevices.list({ name: 'yok byle bisi' }).total, 0);
+  p.close();
+});
+
+test('names()/departments(): var olan degerlerin DISTINCT, alfabetik listesi; bos/null disarida', () => {
+  const p = kur();
+  p.measuringDevices.create({ category: 'Kumpas', name: 'DİJİTAL KUMPAS', department: 'KALİTE YEDEK' }, { now: at(10) });
+  p.measuringDevices.create({ category: 'Kumpas', name: 'DİJİTAL KUMPAS', department: 'ÜRETİM' }, { now: at(11) }); // ayni ad tekrar yazilmaz
+  p.measuringDevices.create({ category: 'Mastar', name: 'Mastar seti' }, { now: at(12) }); // bolum bos -> listeye girmez
+  assert.deepEqual(p.measuringDevices.names(), ['DİJİTAL KUMPAS', 'Mastar seti']);
+  assert.deepEqual(p.measuringDevices.departments(), ['KALİTE YEDEK', 'ÜRETİM']);
+  p.close();
+});
+
+test('similarDevices: ayni kategori+tanim+marka+olcum araligi+cozunurluk+mastar ozelligi paylasan BASKA cihazlar ("yedek var mi")', () => {
+  const p = kur();
+  const a = p.measuringDevices.create({
+    category: 'Kumpas', trackingNo: '0189K-0326-01065', name: 'DİJİTAL KUMPAS', serialNo: 'A25049925', modelBrand: 'MITUTOYO',
+    measureRange: '0-150', resolutionMm: '0,01', gaugeType: 'HALKA / TAMPON', department: 'KALİTE YEDEK',
+  }, { now: at(10) });
+  const b = p.measuringDevices.create({
+    category: 'Kumpas', trackingNo: '0189K-0326-01066', name: 'DİJİTAL KUMPAS', serialNo: 'A25049926', modelBrand: 'MITUTOYO',
+    measureRange: '0-150', resolutionMm: '0,01', gaugeType: 'HALKA / TAMPON', department: 'ÜRETİM - CNC Operatörü',
+  }, { now: at(11) });
+  const c = p.measuringDevices.create({
+    category: 'Kumpas', name: 'DİJİTAL KUMPAS', modelBrand: 'MITUTOYO', measureRange: '0-200', resolutionMm: '0,01',
+  }, { now: at(12) }); // farkli olcum araligi -> yedek SAYILMAZ
+  assert.deepEqual(p.measuringDevices.similarDevices(a.id).map((x) => x.id), [b.id]);
+  assert.deepEqual(p.measuringDevices.similarDevices(b.id).map((x) => x.id), [a.id]);
+  assert.deepEqual(p.measuringDevices.similarDevices(c.id), [], 'yalniz kendisi eslesen baska cihaz yok');
+  p.close();
+});
+
+test('gecis: "kalibrasyona gonderildi" sutunu olmayan eski veritabani acilinca eklenir, eski kayit okunabilir kalir', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'planlama-devices-'));
+  const dbFile = join(dir, 'planlama.db');
+  try {
+    const p1 = new Planning({ dbFile });
+    const eski = p1.measuringDevices.create({ category: 'Mastar', name: 'eski cihaz' }, { now: at(10) });
+    p1.close();
+    const raw = new DatabaseSync(dbFile);
+    raw.exec('ALTER TABLE measuring_devices DROP COLUMN sent_for_calibration');
+    raw.close();
+
+    const p2 = new Planning({ dbFile });
+    const geri = p2.measuringDevices.get(eski.id);
+    assert.equal(geri.name, 'eski cihaz', 'eski kayit aynen okunabiliyor');
+    assert.equal(geri.sentForCalibration, 'hayir', 'eski kayitta yeni alan varsayilana doner');
+    const yeni = p2.measuringDevices.create({ category: 'x', name: 'y', sentForCalibration: 'evet' }, { now: at(11) });
+    assert.equal(yeni.sentForCalibration, 'evet');
+    p2.close();
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows dosyayı kısa süre tutabilir; geçici dizin */ }
+  }
+});
+
 test('liste: arama, aktif/pasif ve kalibrasyon durumu suzgeci', () => {
   const p = kur();
   const a = p.measuringDevices.create({ category: 'Mastar', name: '1/2 halka', trackingNo: 'TK-001' }, { now: at(10) });
@@ -110,6 +199,48 @@ test('sil: kayit kalkar', () => {
   assert.deepEqual(p.measuringDevices.delete(a.id), { ok: true });
   assert.throws(() => p.measuringDevices.get(a.id), /bulunamadı/);
   assert.throws(() => p.measuringDevices.delete(9999), /bulunamadı/);
+  p.close();
+});
+
+/* ====================================================================================== kalibrasyon sertifikasi PDF'leri */
+
+test('addFile/listFile/deleteFile: ekleme, ayni PDF iki kez eklenemez, kaldirinca blob baska tuketici yoksa silinir', () => {
+  const p = kur();
+  const a = p.measuringDevices.create({ category: 'Mastar', name: 'x' });
+  assert.deepEqual(p.measuringDevices.listFiles(a.id), []);
+  assert.equal(p.measuringDevices.list().items[0].fileCount, 0);
+
+  const buf = pdf('sertifika');
+  const files = p.measuringDevices.addFile(a.id, { name: 'kalibrasyon.pdf', data: buf });
+  assert.equal(files.length, 1);
+  assert.equal(files[0].name, 'kalibrasyon.pdf');
+  assert.equal(p.measuringDevices.list().items[0].fileCount, 1);
+  assert.throws(() => p.measuringDevices.addFile(a.id, { name: 'ikinci.pdf', data: buf }), /zaten ekli/);
+
+  const data = p.measuringDevices.fileData(files[0].id);
+  assert.equal(data.name, 'kalibrasyon.pdf');
+  assert.ok(Buffer.compare(data.data, buf) === 0);
+
+  const after = p.measuringDevices.deleteFile(a.id, files[0].id);
+  assert.deepEqual(after, []);
+  assert.throws(() => p.measuringDevices.fileData(files[0].id), /bulunamadı/);
+  assert.throws(() => p.measuringDevices.deleteFile(a.id, 9999), /bulunamadı/);
+  assert.throws(() => p.measuringDevices.addFile(9999, { name: 'x.pdf', data: pdf('y') }), /bulunamadı/);
+  p.close();
+});
+
+test('addFile: blob baska bir tuketiciyle (numune) paylasiliyorsa, cihazdan kaldirinca blob KAYBOLMAZ', () => {
+  const p = kur();
+  const a = p.measuringDevices.create({ category: 'Mastar', name: 'x' });
+  const s = p.samples.create({ customer: 'TEST' });
+  const buf = pdf('paylasilan');
+  const devFile = p.measuringDevices.addFile(a.id, { name: 'cihaz.pdf', data: buf });
+  p.samples.addDrawing(s.id, { name: 'numune.pdf', data: buf });
+  p.measuringDevices.deleteFile(a.id, devFile[0].id);
+  // numune tarafi hala ayni PDF'i kullandigindan drawing_files blobu silinmemis olmali
+  const sd = p.samples.listDrawings(s.id);
+  assert.equal(sd.length, 1);
+  assert.doesNotThrow(() => p.samples.drawingData(sd[0].id));
   p.close();
 });
 
@@ -218,11 +349,44 @@ test('HTTP: olustur, listele, ayrinti, duzenle, sil, Excel iceri aktar', async (
 
     assert.equal((await j('/api/planning/devices', 'POST', { category: '', name: 'x' })).status, 400);
 
+    // kalibrasyona gonderildi (2026-12-03): tarih hesabindan bagimsiz, elle isaretlenen durum
+    const gonderildi = await j(`/api/planning/devices/${d.id}`, 'PUT', { sentForCalibration: 'evet' });
+    assert.equal(gonderildi.status, 200);
+    assert.equal(gonderildi.json.sentForCalibration, 'evet');
+    assert.equal(gonderildi.json.calibration, 'gonderildi');
+    assert.equal((await j(`/api/planning/devices?${new URLSearchParams({ calibration: 'gonderildi' })}`)).json.items.map((x) => x.id)[0], d.id);
+    assert.equal((await j(`/api/planning/devices/${d.id}`, 'PUT', { sentForCalibration: 'belirsiz' })).status, 400);
+    await j(`/api/planning/devices/${d.id}`, 'PUT', { sentForCalibration: 'hayir' }); // sonraki testleri bozmasin
+
+    // filtre acilir kutulari + "yedegi var mi" (2026-12-03): AYNI kategori+tanimla ikinci bir cihaz ekle
+    const d2 = (await j('/api/planning/devices', 'POST', { category: d.category, name: d.name, department: 'ÜRETİM' })).json;
+    assert.deepEqual((await j('/api/planning/devices/names')).json.items, [d.name]);
+    assert.deepEqual((await j('/api/planning/devices/departments')).json.items, ['ÜRETİM']);
+    assert.deepEqual((await j(`/api/planning/devices/${d.id}/similar`)).json.items.map((x) => x.id), [d2.id]);
+    assert.deepEqual((await j(`/api/planning/devices/${d2.id}/similar`)).json.items.map((x) => x.id), [d.id], 'simetrik: d2\'nin yedegi de d\'dir');
+    assert.equal((await j('/api/planning/devices/99999/similar')).status, 404);
+
     const buf = xlsxOf([{ name: 'Sayfa1', rows: [DEVICE_HEADERS, deviceRow({ category: 'KUMPAS', trackingNo: 'HTTP-1', name: 'http testi' })] }]);
     const rImport = await fetch(`${base}/api/planning/devices/import`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: buf });
     assert.equal(rImport.status, 200);
     const importJson = await rImport.json();
     assert.equal(importJson.added, 1);
+
+    // kalibrasyon sertifikasi PDF'i (2026-11-25): yukle, listele, indir, kaldir
+    const rUp = await fetch(`${base}/api/planning/devices/${d.id}/files?${new URLSearchParams({ name: 'sertifika.pdf' })}`, {
+      method: 'POST', headers: { 'content-type': 'application/pdf' }, body: pdf('http sertifika'),
+    });
+    assert.equal(rUp.status, 201);
+    const upJson = await rUp.json();
+    assert.equal(upJson.items[0].name, 'sertifika.pdf');
+    const fileId = upJson.items[0].id;
+    assert.equal((await j(`/api/planning/devices/${d.id}/files`)).json.items.length, 1);
+    const rFile = await fetch(`${base}/api/planning/device-files/${fileId}`);
+    assert.equal(rFile.status, 200);
+    assert.equal(rFile.headers.get('content-type'), 'application/pdf');
+    const rDel = await fetch(`${base}/api/planning/devices/${d.id}/files/${fileId}`, { method: 'DELETE' });
+    assert.equal(rDel.status, 200);
+    assert.equal((await rDel.json()).items.length, 0);
 
     assert.equal((await j(`/api/planning/devices/${d.id}`, 'DELETE')).status, 200);
     assert.equal((await j(`/api/planning/devices/${d.id}`)).status, 404);

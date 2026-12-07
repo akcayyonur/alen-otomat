@@ -10,7 +10,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { Planning } from './planning.js';
 import { createPlanningRoutes } from './routes.js';
-import { splitByShift, orderSegments, summarize, matrixRows, productRows } from './efficiency.js';
+import { splitByShift, orderSegments, summarize, matrixRows, productRows, applyExtraProcessCorrection, ABSURD_EFFICIENCY, EXTRA_PROCESS_DIVISOR } from './efficiency.js';
+import { excludePauses } from './progress.js';
 
 const day = (h, m = 0, s = 0, d = 12) => new Date(2026, 9, d, h, m, s).getTime();
 const NOW = day(8, 0, 0, 13);
@@ -95,6 +96,35 @@ test('"Urun degisikligi" (D1) kodlu neden allottedSec/excludedSec\'i etkiler, ku
   assert.deepEqual([digerKod[0].allottedSec, digerKod[0].excludedSec], [3600, 0], 'D1 disindaki kodlar verimlilikten disarida tutulmaz');
 });
 
+test('duraklatma (ara verme): orderSegments\'in `pauses\' parametresi de allottedSec/excludedSec\'i duser; D1 ile cakissa bile IKI KEZ dusulmez', () => {
+  const spans = [{ state: 'RUNNING', startedAt: day(8), endedAt: day(9) }];
+  const events = [ev(day(8, 10), 50), ev(day(8, 45), 10)];
+  // acik duraklama (to:null): "now"a kadar sayilir
+  const acik = orderSegments({ wo: wo(), from: day(8), to: day(9), events, spans, pauses: [{ from: day(8, 20), to: null }], now: day(8, 50) });
+  assert.deepEqual([acik[0].allottedSec, acik[0].excludedSec], [3600 - 30 * 60, 30 * 60], 'day(8,20)den day(8,50)ye (now) kadar 30 dk disarida');
+
+  // kapali duraklama + AYNI araligi kapsayan bir D1 - birlesince TEK kez dusulur (60 dk, 2x60 degil)
+  const cakisan = orderSegments({
+    wo: wo(), from: day(8), to: day(9), events, spans,
+    pauses: [{ from: day(8, 20), to: day(8, 40) }], reasons: [{ from: day(8, 10), to: day(8, 30), code: 'D1' }],
+  });
+  assert.deepEqual([cakisan[0].allottedSec, cakisan[0].excludedSec], [3600 - 30 * 60, 30 * 60], 'birlesim 8:10-8:40 (30 dk), cakisan kisim IKI KEZ dusulmez');
+
+  const yok = orderSegments({ wo: wo(), from: day(8), to: day(9), events, spans });
+  assert.deepEqual([yok[0].allottedSec, yok[0].excludedSec], [3600, 0], 'pauses verilmezse disarida tutulan sure yok');
+});
+
+test('excludePauses: duraklama araligindaki olaylar cikar, sinir olayinin gapMs\'i buyur, acik duraklama "now"a kadar sayilir', () => {
+  const es = [ev(1000, 1), ev(2000, 2), ev(5000, 3, { gapMs: 100 }), ev(6000, 4)];
+  assert.deepEqual(excludePauses(es, [], 9999), es, 'duraklama yoksa dokunulmaz');
+  const r = excludePauses(es, [{ from: 2500, to: 5500 }], 9999);
+  assert.deepEqual(r.map((e) => e.qty), [1, 2, 4], '2500-5500 araligindaki olay (ts:5000, qty:3) cikti');
+  assert.equal(r[2].gapMs, 3000, 'sinirdaki olayin (ts:6000) gapMs\'i duraklama suresiyle (3000 ms) buyudu (eskisi 0 kucuk kaldigi icin)');
+
+  const acik = excludePauses(es, [{ from: 2500, to: null }], 5500);
+  assert.deepEqual(acik.map((e) => e.qty), [1, 2, 4], 'acik duraklama "now"a (5500) kadar olaylari cikarir (ts:5000 cikti, ts:6000 - now\'dan sonra - etkilenmez)');
+});
+
 test('toplamlar SURE AGIRLIKLI: 10 sa %96 + 2 sa %50 -> %88,3; planlanan cevrimi olmayan verimlilige katilmaz ama sayilir', () => {
   const seg = (allottedSec, eff, o = {}) => ({ woNo: 'W', allottedSec, qty: 100, approxQty: 0, plannedSec: 30, earnedSec: allottedSec * eff, runningSec: allottedSec, observedSec: allottedSec, cycleN: 0, cycleSum: 0, grossKg: null, netKg: null, ...o });
   const t = summarize([seg(36000, 0.96), seg(7200, 0.5)]);
@@ -116,6 +146,70 @@ test('matris: atanmamis sure (vardiya - ayrilan); urun satiri: planlanan / olcul
   assert.deepEqual(productRows(hizli)[0].suggestion, { kind: 'planlanan-sure-fazla', plannedSec: 20 }, '800 x 30 / 21600 = %111: planlanan sure fazla temkinli olabilir');
   const az = orderSegments({ wo: wo(), from: day(7), to: day(7, 30), events: [ev(day(7, 10), 100, { cycleSec: 5 })], spans: [] });
   assert.equal(productRows(az)[0].suggestion, null, 'az sure/adetten oneri cikmaz');
+});
+
+/** `applyExtraProcessCorrection` icin ham segment (orderSegments ciktisinin alt kumesi, dogrudan kurulur). */
+const rawSeg = (stockCode, plannedSec, qty, allottedSec, o = {}) => ({
+  stockCode, plannedSec, earnedSec: plannedSec == null ? null : qty * plannedSec, allottedSec, qty,
+  cycleN: 0, cycleSum: 0, approxQty: 0, date: '2026-01-01', shiftId: 'gunduz', machineId: 'CNC-01', woNo: 'W1', productName: 'X',
+  runningSec: allottedSec, observedSec: allottedSec, grossKg: null, netKg: null, excludedSec: 0, ...o,
+});
+
+test('ek islem duzeltmesi: isaretli + verimlilik %150 USTU ise planlanan sure YARIYA iner, SEGMENT YERINDE degisir', () => {
+  const segs = [rawSeg('SR1', 150, 100, 6000)]; // 100*150/6000 = %250
+  const corrected = applyExtraProcessCorrection(segs, new Set(['SR1']));
+  assert.deepEqual([...corrected], ['SR1']);
+  assert.deepEqual([segs[0].plannedSec, segs[0].earnedSec], [75, 7500], 'planlanan/2, kazanilan yeniden hesaplandi');
+  assert.equal(summarize(segs).efficiency, 1.25, '7500/6000: duzeltme sonrasi makul');
+});
+
+test('ek islem duzeltmesi: isaretli AMA verimlilik %150 ve ALTINDA ise DOKUNULMAZ (sinirda dahil)', () => {
+  const sinirda = [rawSeg('SR1', 150, 100, 10000)]; // efficiency tam 1.5 -> esik "ustu" degil, duzeltme YOK
+  assert.deepEqual([...applyExtraProcessCorrection(sinirda, new Set(['SR1']))], []);
+  assert.equal(sinirda[0].plannedSec, 150, 'sinirdaki deger degismedi');
+
+  const makul = [rawSeg('SR1', 150, 100, 12000)]; // %125
+  assert.deepEqual([...applyExtraProcessCorrection(makul, new Set(['SR1']))], []);
+  assert.equal(makul[0].plannedSec, 150);
+});
+
+test('ek islem duzeltmesi: ISARETLI OLMAYAN urun, verimlilik ne kadar absurd olursa olsun DOKUNULMAZ', () => {
+  const segs = [rawSeg('SR1', 150, 100, 1000)]; // %1500 - asiri absurd ama bu kod hic isaretli degil
+  assert.deepEqual([...applyExtraProcessCorrection(segs, new Set(['BASKA-KOD']))], []);
+  assert.equal(segs[0].plannedSec, 150);
+  assert.deepEqual([...applyExtraProcessCorrection(segs, new Set())], [], 'bos kume');
+  assert.deepEqual([...applyExtraProcessCorrection(segs, null)], [], 'kume verilmezse patlamaz, hicbir sey degismez');
+  assert.equal(segs[0].plannedSec, 150);
+});
+
+test('ek islem duzeltmesi: BIRDEN COK segment TOPLAM verimliliGe gore tek karar verir, ikisi de duzelir', () => {
+  // SR1: segment A tek basina makul (%100), segment B tek basina asiri (%400); toplam: (100*30+400*30)/(3000+300)=15000/3300=%454 -> duzelir, HER IKI segment de
+  const a = rawSeg('SR1', 30, 100, 3000); // %100
+  const b = rawSeg('SR1', 30, 400, 300); // %4000
+  const segs = [a, b];
+  const corrected = applyExtraProcessCorrection(segs, new Set(['SR1']));
+  assert.deepEqual([...corrected], ['SR1']);
+  assert.deepEqual([a.plannedSec, b.plannedSec], [15, 15], 'TOPLAM esigi astigi icin HER IKI segment de yariya indi');
+  assert.deepEqual([a.earnedSec, b.earnedSec], [1500, 6000]);
+});
+
+test('ek islem duzeltmesi: planlanan suresi OLMAYAN (null) segmentler hesaba KATILMAZ ve degistirilmez', () => {
+  const bilinen = rawSeg('SR1', 150, 100, 6000); // tek basina %250, duzelecek
+  const bilinmeyen = rawSeg('SR1', null, 50, 1000, { earnedSec: null });
+  const segs = [bilinen, bilinmeyen];
+  applyExtraProcessCorrection(segs, new Set(['SR1']));
+  assert.equal(bilinen.plannedSec, 75, 'bilinen segment duzeldi');
+  assert.deepEqual([bilinmeyen.plannedSec, bilinmeyen.earnedSec], [null, null], 'planlanan suresi olmayan segmente dokunulmadi');
+});
+
+test('ek islem duzeltmesi: PERFORMANS (P) metrigini de duzeltir, cunku plannedSec ikisinde de PAYLASILIR', () => {
+  // cevrim sayaci: olculen cevrim 50 sn (cycleSum/cycleN); planlanan 150 sn -> duzeltmeden once P = 150/50 = 3 (de absurd)
+  const segs = [rawSeg('SR1', 150, 100, 6000, { cycleN: 10, cycleSum: 500 })];
+  const once = summarize(segs);
+  assert.equal(once.performance, 3, 'duzeltmeden once performans da sisik');
+  applyExtraProcessCorrection(segs, new Set(['SR1']));
+  const sonra = summarize(segs);
+  assert.equal(sonra.performance, 1.5, 'planlanan 150->75, 75/50=1.5: performans da tutarli sekilde duzeldi');
 });
 
 /* -------------------------------------------------------------- planlama */
@@ -158,6 +252,35 @@ test('verimlilik raporu: is emri x vardiya, tezgah x vardiya matrisi, gun, tezga
   assert.throws(() => p.efficiencyReport({ machine: 'CNC-99', now: NOW }), /Bilinmeyen tezgah/);
 });
 
+test('verimlilik raporu: stockCode verilince urun bazli ekran icin totals/matrix/days/machines/segments/atRisk O URUNE filtrelenir, "products" HER ZAMAN tum urunler', () => {
+  const { p, st } = kur();
+  uretim(p, st);
+  const all = p.efficiencyReport({ from: '2026-10-12', to: '2026-10-12', now: NOW });
+  const r = p.efficiencyReport({ from: '2026-10-12', to: '2026-10-12', stockCode: 'SR001.013', now: NOW });
+  assert.deepEqual([r.stockCode, r.productName], ['SR001.013', 'TEST SOMUN A']);
+  assert.equal(r.totals.qty, 1000, 'yalniz SR001.013 (Nİ002.001in 160 adedi disarida)');
+  assert.equal(r.segments.length, 1, '3 segmentten yalniz SR001.013e ait olan (A, gunduz)');
+  assert.ok(r.segments.every((x) => x.stockCode === 'SR001.013'));
+  assert.deepEqual(r.products, all.products, '"products" FILTRELENMEMIS - urun secici icin HER ZAMAN tum urunler');
+  assert.ok(r.matrix.length < all.matrix.length, 'matris de filtrelenmis segmentlerden kurulur - Nİ002.001in GECE satiri artik yok');
+  assert.ok(r.matrix.every((x) => x.products.includes('SR001.013') && x.products.length === 1), 'kalan her matris satirinda yalniz bu urun gorunur');
+  assert.equal(r.days.length, 1);
+  assert.equal(r.days[0].qty, 1000, 'gun bazinda da yalniz bu urun');
+  assert.equal(r.machines.find((m) => m.machineId === 'CNC-01').qty, 1000);
+
+  const bos = p.efficiencyReport({ from: '2026-10-12', to: '2026-10-12', stockCode: 'HICOLMAYANKOD', now: NOW });
+  assert.deepEqual([bos.totals.qty, bos.segments.length, bos.stockCode], [0, 0, 'HICOLMAYANKOD'], 'eslesen segment yoksa bos (hatali degil, ilgili urun henuz uretilmemis demek');
+  assert.deepEqual(bos.products, all.products, 'bos sonucta da urun secici icin tam liste gelir');
+});
+
+test('verimlilik CSV: stockCode query parametresi efficiencyCsv\'ye de gecer (gunluk gorunum tek urune daralir)', () => {
+  const { p, st } = kur();
+  uretim(p, st);
+  const { text } = p.efficiencyCsv({ from: '2026-10-12', to: '2026-10-12', stockCode: 'SR001.013' }, 'gunluk');
+  assert.ok(text.includes('SR001.013'));
+  assert.ok(!text.includes('Nİ002.001'), 'diger urunun satiri CSVde yok');
+});
+
 test('verimlilik raporu: "Urun degisikligi" (D1) durusu allottedSec\'ten cikarilir ve uyari verilir; baska kod etkilemez', () => {
   const { p, st } = kur();
   uretim(p, st);
@@ -196,6 +319,65 @@ test('verimlilik raporu: suren iş emri simdiye kadar, uretimdeyken iptal edilen
   const r2 = p.efficiencyReport({ from: '2026-10-13', to: '2026-10-13', now: NOW });
   assert.match(r2.warnings.join('|'), /planlanan çevrim yok/);
   assert.equal(r2.totals.noPlanned, 2, 'segment sayisi: pencere gece ve gunduz vardiyasina bolunur');
+});
+
+test('duraklatma (ara verme): verimlilik raporunda duraklatilan is emri ile o arada tezgahi kullanan is emrinin adedi/suresi CIFT SAYILMAZ', () => {
+  const { p, st } = kur();
+  const t0 = day(8, 0, 0, 13);
+  const a = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 30000, machineId: 'CNC-01' }, { now: t0 });
+  p.startWorkOrder(a.no, { startAt: t0 }, { now: t0 });
+  st.events.push(ev(day(8, 15, 0, 13), 50));
+
+  const t1 = day(8, 30, 0, 13);
+  p.pauseWorkOrder(a.no, { note: 'acil siparis' }, { now: t1 });
+  const b = p.createWorkOrder({ stockCode: 'Nİ002.001', targetQty: 300, machineId: 'CNC-01' }, { now: t1 });
+  p.startWorkOrder(b.no, { startAt: t1 }, { now: t1 });
+  st.events.push(ev(day(8, 45, 0, 13), 10)); // ACIL isin uretimi - A'nin duraklama araliginda
+
+  const t2 = day(9, 0, 0, 13);
+  p.finishWorkOrder(b.no, { endAt: t2 }, { now: t2 });
+  p.resumeWorkOrder(a.no, {}, { now: t2 });
+  st.events.push(ev(day(9, 15, 0, 13), 20)); // A devam edince kendi uretimi
+
+  const NOW2 = day(9, 30, 0, 13);
+  const r = p.efficiencyReport({ from: '2026-10-13', to: '2026-10-13', now: NOW2 });
+  assert.equal(r.totals.qty, 80, 'toplam gercek uretim: 50 (A) + 10 (acil B) + 20 (A) = 80, cift sayilmadi');
+
+  const segA = r.segments.filter((x) => x.woNo === a.no);
+  const segB = r.segments.filter((x) => x.woNo === b.no);
+  assert.equal(segA.length, 1);
+  assert.equal(segB.length, 1);
+  assert.deepEqual([segA[0].qty, segB[0].qty], [70, 10], 'acil isin 10 adedi A\'ya SAYILMADI (excludePauses events\'ten de cikarir)');
+  // A'nin penceresi t0->NOW2 (90 dk); B'nin calistigi 30 dk (t1->t2) A'dan DUSER -> allotted 60 dk; B'ninki 30 dk;
+  // toplam 90 dk = t0->NOW2'nin tamami: ne bosluk var ne cift sayim.
+  assert.deepEqual([segA[0].allottedSec, segB[0].allottedSec], [60 * 60, 30 * 60]);
+  assert.equal(segA[0].allottedSec + segB[0].allottedSec, (NOW2 - t0) / 1000);
+});
+
+test('entegrasyon: kart basarken "Ek işlem var mı? Var" işaretlenince ÜRÜN KARTINA KALICI yazılır; sonraki verimlilik raporu TÜM segmentlerini düzeltir', () => {
+  const { p, st } = kur();
+  const w = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 1000, machineId: 'CNC-01', plannedSec: 150 }, { now: NOW });
+  p.startWorkOrder(w.no, { startAt: day(7, 0, 0, 13) }, { now: NOW });
+  st.events.push(ev(day(7, 30, 0, 13), 100, { cycleSec: 65 })); // 100 x 150 sn / 3600 sn (07-08) = %417: absurd
+  assert.equal(p.getProduct('SR001.013').hasExtraProcess, false, 'baslangicta isaretli degil');
+
+  const onceki = p.efficiencyReport({ from: '2026-10-13', to: '2026-10-13', now: NOW });
+  assert.ok(onceki.totals.efficiency > ABSURD_EFFICIENCY, 'duzeltmeden once gercek disi yuksek (kontrol icin)');
+  assert.deepEqual([onceki.products[0].extraProcessCorrected, onceki.warnings.some((w2) => /ek işlemli üründe/.test(w2))], [false, false]);
+
+  p.issueCard(w.no, { person: 'Ayşe', hasExtraProcess: true }, { now: day(7, 45, 0, 13) });
+  assert.equal(p.getProduct('SR001.013').hasExtraProcess, true, 'urun kartina KALICI yazildi (box_qty ogrenmesiyle AYNI desen)');
+
+  const r = p.efficiencyReport({ from: '2026-10-13', to: '2026-10-13', now: NOW });
+  const urun = r.products.find((x) => x.stockCode === 'SR001.013');
+  assert.equal(urun.extraProcessCorrected, true);
+  assert.equal(urun.plannedSec, 75, 'planlanan sure 150 -> 75');
+  assert.ok(r.totals.efficiency < onceki.totals.efficiency, 'verimlilik duzeltmeyle dustu (hala yuksek olabilir, yalnizca daha az absurd)');
+  assert.match(r.warnings.join('|'), /1 ek işlemli üründe verimlilik absürt yüksek çıktığı için planlanan süre\/2/);
+
+  // "hayir" (ya da hic gonderilmemesi) ONCEDEN YAZILMIS isareti SILMEZ (pozitif sinyal, sticky)
+  p.issueCard(w.no, { person: 'Ayşe' }, { now: day(7, 50, 0, 13) });
+  assert.equal(p.getProduct('SR001.013').hasExtraProcess, true, '"hayir" onceki isareti silmez');
 });
 
 /* ---------------------------------------------------------------- duruslar */
@@ -264,6 +446,9 @@ test('HTTP: verimlilik ve durus raporu (json ve csv), gecersiz tarih 400, bilinm
     const e = await j(`/api/planning/efficiency${gecmis}`);
     assert.equal(e.status, 200);
     assert.deepEqual([e.json.totals.qty, e.json.machines.length], [0, 2], 'gercek saatle calisir: eski aralikta bos');
+
+    const u = await j('/api/planning/efficiency?from=2026-10-12&to=2026-10-12&stockCode=SR001.013');
+    assert.deepEqual([u.json.stockCode, u.json.totals.qty], ['SR001.013', 1000], 'stockCode query parametresi rotadan gecer');
     assert.equal((await j('/api/planning/efficiency?from=abc')).status, 400);
     assert.equal((await j('/api/planning/efficiency?machine=CNC-99')).status, 400);
     assert.equal((await j(`/api/planning/downtime-report${gecmis}`)).json.totals.stopMin, 0);

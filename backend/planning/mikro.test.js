@@ -13,15 +13,22 @@ import { Planning } from './planning.js';
  * @param {object[]} rows bir sonraki refresh()'te SIPARIS_SQL icin donecek satirlar
  * @param {object[]} stokRows ayni refresh()'teki (siparisten BAGIMSIZ) STOK_SQL icin donecek satirlar - varsayilan
  *   bos: cogu test yalniz SIPARIS_SQL yolunu sinadigi icin stok senkronu "0 satir" doner, mevcut beklentileri degistirmez.
+ * @param {object[]} depoRows ayni refresh()'teki (2026-11-30, hammadde depo stogu, CANLI) MATERIAL_STOCK_SQL icin
+ *   donecek satirlar ({stok_kod, stok_adi, depo_no, mevcut}) - varsayilan bos, cogu test bunu sinamaz.
  */
-function kur(rows = [], stokRows = []) {
+function kur(rows = [], stokRows = [], depoRows = []) {
   const sorgular = [];
   const client = {
     configured: () => true, host: '192.168.1.112', port: 8094,
-    sqlQuery: async (sql) => { sorgular.push(sql); return sql.includes('SIPARISLER') ? rows : stokRows; },
+    sqlQuery: async (sql) => {
+      sorgular.push(sql);
+      if (sql.includes('SIPARISLER')) return rows;
+      if (sql.includes('STOK_HAREKETLERI')) return depoRows;
+      return stokRows;
+    },
   };
   const p = new Planning({ dbFile: ':memory:', listMachines: () => [], productionEvents: () => [], liveMachine: () => null, mikroClient: client });
-  // sorgular(): bu refresh()'te yapilan TUM sqlQuery cagrilari (artik iki tane - SIPARIS_SQL + STOK_SQL);
+  // sorgular(): bu refresh()'te yapilan TUM sqlQuery cagrilari (artik UC tane - SIPARIS_SQL + STOK_SQL + MATERIAL_STOCK_SQL);
   // sonSorgu(): geriye donuk uyumluluk icin SONUNCUSU (eskiden tek cagri oldugu icin yeterliydi).
   return { p, client, sorgular: () => sorgular, sonSorgu: () => sorgular[sorgular.length - 1], bitir: () => p.close() };
 }
@@ -73,6 +80,27 @@ test('refresh: siparis satiri + urun karti ipuclari ayni importSiparis yolundan 
   } finally { k.bitir(); }
 });
 
+test('refresh: Mikro\'nun kendi satir kimlikleri (evrak seri/sira/satir no/Guid) order_lines\'a kaydedilir — revizyon GUNCELLEMESI icin gerekli (2026-11-24)', async () => {
+  const k = kur([satir({ Evrak_Seri: 'SPR', Evrak_Sira: 715, Satir_No: 9, Satir_Guid: '{63C0684F-ADAA-401E-8992-78969A81D633}' })]);
+  try {
+    await k.p.mikro.refresh();
+    const row = k.p.db.db.prepare('SELECT * FROM order_lines WHERE stock_code = ?').get('SR001.001');
+    assert.deepEqual(
+      [row.evrak_seri, row.evrak_sira, row.satir_no, row.mikro_guid],
+      ['SPR', 715, 9, '{63C0684F-ADAA-401E-8992-78969A81D633}'],
+    );
+  } finally { k.bitir(); }
+});
+
+test('refresh: Mikro satir kimlikleri EKSIKSE (bos string, ornegin eski/beklenmeyen bir satirda) null olarak saklanir', async () => {
+  const k = kur([satir({ Evrak_Seri: '', Evrak_Sira: '', Satir_No: '', Satir_Guid: '' })]);
+  try {
+    await k.p.mikro.refresh();
+    const row = k.p.db.db.prepare('SELECT * FROM order_lines WHERE stock_code = ?').get('SR001.001');
+    assert.deepEqual([row.evrak_seri, row.evrak_sira, row.satir_no, row.mikro_guid], [null, null, null, null]);
+  } finally { k.bitir(); }
+});
+
 /** 'isemri' bicimindeki basliklarla (STOK_SQL'in dondurdugu sekil) tek bir stok karti satiri. */
 const stokSatir = (over = {}) => ({
   'ALEN KOD': 'SR004.019', 'MAMÜL ADI': 'DN40 ÇİFT TARAFLI NİPEL', HAMMADDE: 'HM2', 'ÜRETİM SN': '45',
@@ -96,9 +124,60 @@ test('refresh: siparisi hic olmayan SR kodu (STOK_SQL, siparisten BAGIMSIZ) da u
     assert.equal(kart.netKg, 0.015, 'NET GR');
     assert.equal(kart.lengthMm, 25, 'TAM BOY - isemri bicimine 2026-11-16da eklenen istege bagli alan');
 
-    // Alen kod bicimine uyan stok kodlari icin dogru WHERE kosulu gonderiliyor mu (iki harf + 3 rakam + nokta + 3 rakam)
-    assert.match(k.sonSorgu(), /\[0-9\]\[0-9\]\[0-9\]\.\[0-9\]\[0-9\]\[0-9\]/);
-    assert.match(k.sonSorgu(), /STOKLAR_USER/);
+    // Alen kod bicimine uyan stok kodlari icin dogru WHERE kosulu gonderiliyor mu (iki harf + 3 rakam + nokta + 3 rakam) -
+    // artik MATERIAL_STOCK_SQL de (hammadde depo stogu, CANLI) ayrica gonderiliyor, sonSorgu() onu doner, bu yuzden sorgular() icinden aranir.
+    const stokSorgusu = k.sorgular().find((s) => s.includes('[ALEN KOD]')); // SIPARIS_SQL de STOKLAR_USER'a JOIN eder, bu STOK_SQL'e OZGU
+    assert.match(stokSorgusu, /\[0-9\]\[0-9\]\[0-9\]\.\[0-9\]\[0-9\]\[0-9\]/);
+    assert.match(stokSorgusu, /STOKLAR_USER/);
+  } finally { k.bitir(); }
+});
+
+test('refresh: hammadde depo stogu (MATERIAL_STOCK_SQL, CANLI, siparisten/urun kartindan BAGIMSIZ) material_stock\'u PER DEPO besler, kapsamadigi depoya dokunmaz', async () => {
+  const depoSatir = (over = {}) => ({ stok_kod: 'HM614.AA25.00', stok_adi: 'AA25 PİRİNÇ ÇUBUK', depo_no: 1, mevcut: 3543, ...over });
+  const k = kur([], [], [depoSatir(), depoSatir({ depo_no: 2, mevcut: -2578 })]);
+  try {
+    // Onceden depo 5'e (bu canli sorgunun HIC HAREKETI olmadigi icin asla kapsamadigi bir depo) baska bir hammadde
+    // senkronize edilmis olsun - bu satir asla silinmemeli (bkz. asagidaki iki assertion).
+    k.p.db.replaceMaterialStock([{ stockCode: 'HM-KARANTINA', depotNo: 5, materialKey: 'HM-KARANTINA', name: null, onHandKg: 2 }], { depotNos: [5], now: 1 });
+
+    const r = await k.p.mikro.refresh({ by: 'ayse' });
+    assert.equal(r.rows, 2, 'SIPARIS_SQL 0 + STOK_SQL 0 + MATERIAL_STOCK_SQL 2');
+
+    const rows = k.p.db.listMaterialStock();
+    assert.deepEqual(
+      rows.map((x) => [x.stockCode, x.depotNo, x.onHandKg]).sort((a, b) => a[1] - b[1]),
+      [['HM614.AA25.00', 1, 3543], ['HM614.AA25.00', 2, -2578], ['HM-KARANTINA', 5, 2]],
+      'depo 5 (bu sorgunun HIC kapsamadigi) dokunulmadan kaldi; depo 1/2 canli sorgudan geldi',
+    );
+    assert.equal(k.p.db.getMaterialStockByCode('HM614.AA25.00', 1).materialKey, 'HM614.AA25.00', 'materialKey hesaplandi');
+
+    // ikinci calisma: HM614 artik HICBIR depoda gelmiyor (ornek: stok karti gizlendi, STOKLAR join'inden dustu),
+    // yerine depo 1+2'de HM-YENI var -> depotNos bu calismada YINE [1,2] (HM-YENI'den), bu yuzden HM614'un depo 1/2
+    // satirlari (kapsam ICINDE ama bu calismanin `seen`inde YOK) silinir; depo 5 (bu sorgunun HIC GORMEDIGI) yine dokunulmaz.
+    k.client.sqlQuery = async (sql) => (sql.includes('STOK_HAREKETLERI')
+      ? [{ stok_kod: 'HM-YENI', stok_adi: 'Yeni hammadde', depo_no: 1, mevcut: 5 }, { stok_kod: 'HM-YENI', stok_adi: 'Yeni hammadde', depo_no: 2, mevcut: 1 }]
+      : []);
+    await k.p.mikro.refresh({ by: 'ayse' });
+    const rows2 = k.p.db.listMaterialStock();
+    assert.deepEqual(
+      rows2.map((x) => [x.stockCode, x.depotNo]).sort(),
+      [['HM-KARANTINA', 5], ['HM-YENI', 1], ['HM-YENI', 2]],
+      'HM614 (artik gelmeyen kod) depo 1/2 satirlari silindi; depo 5 (bu sorgunun hic kapsamadigi) hala duruyor',
+    );
+  } finally { k.bitir(); }
+});
+
+test('refresh: hammadde depo stogu - stok_kod SONUNDA BOSLUK gelse bile (STOKLAR.sto_kod sabit genislikte bir alan, gercek Mikro\'da gorulup dogrulandi) stock_code TEMIZ saklanir, tam eslesme bozulmaz (2026-12-01 bulgusu)', async () => {
+  // Gercek Mikro'da bu bosluk SQL'den geliyordu (MATERIAL_STOCK_SQL artik RTRIM'li); burada mock bunu hic
+  // yapmadan dogrudan boslukLU bir satir dondurur - savunmaci client-side trim'in (mikro.js#refresh) tek
+  // basina da calistigini kanitlar (SQL metnine guvenmeden).
+  const k = kur([], [], [{ stok_kod: 'HM614.YU23.00XYU16.00 ', stok_adi: 'YUVARLAK 23.00XYU16.00 PİRİNÇ BORU', depo_no: 1, mevcut: 1676 }]);
+  try {
+    await k.p.mikro.refresh();
+    const exact = k.p.db.getMaterialStockByCode('HM614.YU23.00XYU16.00', 1);
+    assert.ok(exact, 'bosluksuz TAM kodla bulunabiliyor olmali (Sayim ekraninin manuel secimi/onaylamasi bunu kullanir)');
+    assert.equal(exact.stockCode, 'HM614.YU23.00XYU16.00', 'stock_code sonunda bosluk TASIMAMALI');
+    assert.equal(k.p.db.getMaterialStockByCode('HM614.YU23.00XYU16.00 ', 1), null, 'boslukLU kodla ARAMA artik hic kayit uretmemeli (saklanan deger temiz)');
   } finally { k.bitir(); }
 });
 
@@ -174,7 +253,7 @@ test('refresh: elle duzenlenmis kartta Mikro farki EZILMEZ, "korunan" olarak bil
     await k.p.mikro.refresh();
     k.p.updateProduct('SR001.001', { grossKg: 0.05 }, { by: 'usta', edited: true });
 
-    k.client.sqlQuery = async () => [satir({ BR: '0,0900' })]; // Mikro'da BR degisti
+    k.client.sqlQuery = async (sql) => (sql.includes('SIPARISLER') ? [satir({ BR: '0,0900' })] : []); // Mikro'da BR degisti
     const r = await k.p.mikro.refresh();
     assert.equal(r.totals.products.protected, 1);
     assert.equal(k.p.getProduct('SR001.001').grossKg, 0.05, 'elle girilen deger korundu');

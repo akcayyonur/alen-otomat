@@ -24,6 +24,18 @@ const r = (x, d) => (x == null ? null : Math.round(x * 10 ** d) / 10 ** d);
  */
 export const EFFICIENCY_EXCLUDED_CODES = new Set(['D1']);
 
+/** Çakışan/bitişik aralıkları birleştirir (D1 duruşu ile duraklama aynı anda olsa bile süre İKİ KEZ düşülmesin). */
+function mergeRanges(ranges) {
+  const sorted = ranges.filter((r) => r.to > r.from).sort((a, b) => a.from - b.from);
+  const out = [];
+  for (const r of sorted) {
+    const last = out[out.length - 1];
+    if (last && r.from <= last.to) last.to = Math.max(last.to, r.to);
+    else out.push({ from: r.from, to: r.to });
+  }
+  return out;
+}
+
 /**
  * [fromMs, toMs] aralığını vardiya parçalarına böler (üretim günü = vardiyanın başladığı gün).
  * @returns {{date: string, shiftId: string, label: string, from: number, to: number, shiftFrom: number, shiftTo: number}[]}
@@ -39,14 +51,19 @@ export function splitByShift(fromMs, toMs) {
 
 /**
  * Bir iş emrinin penceresindeki vardiya parçaları (iş emri × vardiya).
- * @param {{wo: object, from: number, to: number, events: object[], spans: object[], eventAfter?: number, reasons?: object[]}} a
+ * @param {{wo: object, from: number, to: number, events: object[], spans: object[], eventAfter?: number, reasons?: object[], pauses?: object[], now?: number}} a
  *   from/to: ayrılan süre penceresi; events: o tezgahın üretim olayları (ts, qty, cycleSec, gapMs, suspect); spans: durum aralıkları (state, startedAt, endedAt);
  *   eventAfter: bu andan SONRAKİ olaylar sayılır (iş emri başlangıcı: aynı anda biten parça bir önceki işindir). Vardiya sınırı yarı açık [başlangıç, bitiş)
  *   (üretim raporuyla aynı); pencerenin bitişi dahil. reasons: bu tezgahın/pencerenin duruş nedenleri ({from, to, code}[]; `downtimeReasonsFor` ile aynı
- *   biçim) — `EFFICIENCY_EXCLUDED_CODES`'taki kodla işaretli olanların vardiya parçasıyla kesişimi `allottedSec`'ten düşülür.
+ *   biçim) — `EFFICIENCY_EXCLUDED_CODES`'taki kodla işaretli olanların vardiya parçasıyla kesişimi `allottedSec`'ten düşülür. pauses: bu iş emrinin
+ *   duraklama aralıkları ({from, to}[], açık duraklama `to:null` — `now`'a kadar sayılır) — tezgah bu aralıkta BAŞKA bir iş emrine açık olduğu için
+ *   AYNI şekilde `allottedSec`'ten (ve events'ten) düşülür, yoksa o aralıkta çalışan iş emriyle aynı süre/adet ÇİFT SAYILIR.
  */
-export function orderSegments({ wo, from, to, events, spans, eventAfter = -Infinity, reasons = [] }) {
-  const excluded = reasons.filter((rs) => EFFICIENCY_EXCLUDED_CODES.has(rs.code));
+export function orderSegments({ wo, from, to, events, spans, eventAfter = -Infinity, reasons = [], pauses = [], now = Date.now() }) {
+  const excludedRanges = mergeRanges([
+    ...reasons.filter((rs) => EFFICIENCY_EXCLUDED_CODES.has(rs.code)),
+    ...pauses.map((p) => ({ from: p.from, to: p.to ?? now })),
+  ]);
   const out = [];
   for (const part of splitByShift(from, to)) {
     const evs = events.filter((e) => !e.suspect && e.ts > eventAfter && e.ts >= from && e.ts <= to && e.ts >= part.shiftFrom && e.ts < part.shiftTo);
@@ -61,7 +78,7 @@ export function orderSegments({ wo, from, to, events, spans, eventAfter = -Infin
       if (s.state === 'RUNNING') running += o;
     }
     let excludedMs = 0;
-    for (const rs of excluded) excludedMs += overlapMs(rs.from, rs.to, part.from, part.to);
+    for (const rs of excludedRanges) excludedMs += overlapMs(rs.from, rs.to, part.from, part.to);
     const allottedMs = Math.max(0, part.to - part.from - excludedMs);
     const planned = wo.plannedSec > 0 ? wo.plannedSec : null;
     out.push({
@@ -108,6 +125,44 @@ export function summarize(segs) {
     earnedSec: r(t.earnedSec, 0), runningSec: r(t.runningSec, 0),
     grossKg: r(t.grossKg, 3), netKg: r(t.netKg, 3), scrapKg: r(t.scrapKg, 3), noPlanned: t.noPlanned, excludedSec: r(t.excludedSec, 0),
   };
+}
+
+/**
+ * "Ek işlem" (yıkama/kurutma/tavlama gibi TEZGAH DIŞINDA süren bir sonraki adım) işaretli ürünlerde "planlanan süre"
+ * genelde TÜM süreç (tezgah + ek işlem) için girilir — ama tezgah yalnız kendi payını yapar, bu yüzden normal
+ * hesapla verimlilik GERÇEK DIŞI yüksek çıkar (2026-12-03, kullanıcı örneği: Nİ198.002'de planlanan 150 sn girilmiş,
+ * tezgah ~65 sn'de üretiyor, verimlilik %231,5 çıkıyor). Kullanıcı kararı: bu ÜRÜNÜN segmentlerinin normal hesapla
+ * TOPLAM verimliliği `ABSURD_EFFICIENCY`'yi (%150) AŞARSA, o ürünün TÜM segmentlerinde planlanan süre YARIYA
+ * (`EXTRA_PROCESS_DIVISOR`) İNDİRİLİR — hem efficiency hem performance (ikisi de aynı şişkin plannedSec'ten besleniyor)
+ * tutarlı şekilde düzelir. SEGS YERİNDE DEĞİŞTİRİLİR (mutasyon): `orderSegments()`'in hemen ardından, tek bir yerde
+ * çağrılır; `summarize`/`matrixRows`/`productRows`/`dayRows` ayrıca değişmeden bunu görür. Ek işlemli AMA normal
+ * hesapla zaten makul (%150 altı) çıkan bir ürüne DOKUNULMAZ — "planlanan süre doğru girilmiş" sayılır.
+ */
+export const ABSURD_EFFICIENCY = 1.5;
+export const EXTRA_PROCESS_DIVISOR = 2;
+
+/**
+ * @param {object[]} segs `orderSegments()` çıktılarının tamamı (bir raporun tüm iş emirleri) — YERİNDE değiştirilir.
+ * @param {Set<string>} extraProcessStockCodes - `products.has_extra_process='evet'` olan ürünlerin stok kodları
+ * @returns {Set<string>} düzeltme GERÇEKTEN uygulanan stok kodları (ekranda "düzeltildi" notu için)
+ */
+export function applyExtraProcessCorrection(segs, extraProcessStockCodes) {
+  const corrected = new Set();
+  if (!extraProcessStockCodes || extraProcessStockCodes.size === 0) return corrected;
+  for (const [stockCode, list] of groupBy(segs, (s) => s.stockCode)) {
+    if (!extraProcessStockCodes.has(stockCode)) continue;
+    const known = list.filter((s) => s.plannedSec != null);
+    const knownAllottedSec = known.reduce((a, s) => a + s.allottedSec, 0);
+    const earnedSec = known.reduce((a, s) => a + s.earnedSec, 0);
+    const efficiency = knownAllottedSec > 0 ? earnedSec / knownAllottedSec : null;
+    if (efficiency == null || efficiency <= ABSURD_EFFICIENCY) continue;
+    for (const s of known) {
+      s.plannedSec = r(s.plannedSec / EXTRA_PROCESS_DIVISOR, 2);
+      s.earnedSec = s.qty * s.plannedSec;
+    }
+    corrected.add(stockCode);
+  }
+  return corrected;
 }
 
 /** Anahtara göre gruplar (sıra korunur). */

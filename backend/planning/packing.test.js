@@ -168,6 +168,48 @@ test('paketleme listesi: elle "Duzenle" ile BOS olan alan sonradan paketleme for
   p.close();
 });
 
+test('IZLENEBILIRLIK: satir urun tanitim kartina (crates) baglanir; is emri secilmeden kart secilemez, kart baska is emrine aitse reddedilir', () => {
+  const p = kur();
+  const w = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 100, machineId: 'CNC-01' }, { now: NOW });
+  p.startWorkOrder(w.no, {}, { now: NOW });
+  const k1 = p.issueCard(w.no, {}, { by: 'ali', now: NOW });
+  const k2 = p.issueCard(w.no, {}, { by: 'ali', now: NOW + 1000 });
+  p.finishWorkOrder(w.no, {}, { now: NOW + 2000 }); // tezgahi serbest birak: kart basma 'bitti' durumunda da calisir
+  const w2 = p.createWorkOrder({ stockCode: 'SR002.013', targetQty: 50, machineId: 'CNC-01' }, { now: NOW });
+  p.startWorkOrder(w2.no, {}, { now: NOW + 2000 });
+  const kBaska = p.issueCard(w2.no, {}, { by: 'ali', now: NOW + 2000 });
+
+  // is emri secilmeden kart secilemez
+  assert.throws(() => p.packing.addRow(satir({ crateIds: [k1.id] }), { now: NOW }), /önce iş emri seçilmeli/);
+  // baska is emrinin karti reddedilir
+  assert.throws(() => p.packing.addRow(satir({ woNo: w.no, crateIds: [kBaska.id] }), { now: NOW }), (e) => e.status === 409 && e.code === 'crate-mismatch');
+  // olmayan kart id'si
+  assert.throws(() => p.packing.addRow(satir({ woNo: w.no, crateIds: [999999] }), { now: NOW }), (e) => e.status === 409 && e.code === 'crate-mismatch');
+
+  // tek kart: cardNo + tezgah dogru cikar
+  const r = p.packing.addRow(satir({ woNo: w.no, crateIds: [k1.id] }), { now: NOW });
+  assert.deepEqual(r.crateIds, [k1.id]);
+  assert.deepEqual(r.crateCards, [{ id: k1.id, cardNo: 'K000001', state: 'kapali', machineId: 'CNC-01' }]);
+
+  // birden fazla kart, tekrar edenler silinir; sheet() de kart bilgisini tasir
+  const r2 = p.packing.addRow(satir({ woNo: w.no, stockCode: 'SR001.013', crateIds: [k2.id, k1.id, k2.id] }), { now: NOW });
+  assert.deepEqual(r2.crateIds, [k2.id, k1.id]);
+  const s = p.packing.sheet({}, { now: NOW });
+  assert.deepEqual(s.rows.find((x) => x.id === r2.id).crateCards.map((c) => c.cardNo), ['K000002', 'K000001']);
+
+  // duzeltme: kart listesi guncellenebilir, bos verilince kaldirilir
+  const d = p.packing.updateRow(r.id, { crateIds: [k2.id] }, { now: NOW });
+  assert.deepEqual(d.crateIds, [k2.id]);
+  const bos = p.packing.updateRow(r.id, { crateIds: [] }, { now: NOW });
+  assert.deepEqual([bos.crateIds, bos.crateCards], [[], []]);
+
+  // cardsForOrder: dar uc, is emrindeki kartlari listeler (tezgahbasi yetkisine bagli degil)
+  assert.deepEqual(p.packing.cardsForOrder(w.no).map((c) => c.cardNo), ['K000001', 'K000002']);
+  assert.deepEqual(p.packing.cardsForOrder(''), []);
+  assert.throws(() => p.packing.cardsForOrder('2026009999'), (e) => e.status === 404);
+  p.close();
+});
+
 test('is emri ayrintisinda paketleme toplami: satir, koli, adet, hurda (iptal edilenler hariç)', () => {
   const p = kur();
   const w = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 2000 }, { now: NOW });
@@ -182,13 +224,16 @@ test('is emri ayrintisinda paketleme toplami: satir, koli, adet, hurda (iptal ed
 
 /* ------------------------------------------------------------ yetki ve HTTP */
 
-test('yetki: paketleme formu "paketleme" ekranina bagli (read/write), izleyiciye kapali; klasor eslestirme ve dosya kaldirma yalniz yonetici; etiket dosyasini yazabilen rol acar', () => {
-  for (const [m, yol] of [['GET', '/api/planning/packing/sheet'], ['GET', '/api/planning/packing/suggest'], ['GET', '/api/planning/product-files/5']]) {
+test('yetki: paketleme formu "paketleme" ekranina bagli (read/write), izleyiciye kapali; klasor eslestirme ve dosya kaldirma yalniz yonetici', () => {
+  for (const [m, yol] of [['GET', '/api/planning/packing/sheet'], ['GET', '/api/planning/packing/suggest'], ['GET', '/api/planning/packing/cards']]) {
     assert.deepEqual(classify(m, yol), { screen: 'paketleme', level: 'read' }, `${m} ${yol}`);
   }
   for (const [m, yol] of [
     ['PUT', '/api/planning/packing/sheet/air'], ['POST', '/api/planning/packing/rows'], ['PUT', '/api/planning/packing/rows/12'], ['DELETE', '/api/planning/packing/rows/12'],
   ]) assert.deepEqual(classify(m, yol), { screen: 'paketleme', level: 'write' }, `${m} ${yol}`);
+  // etiket dosyasini acma ('GET .../product-files/:id') UC AYRI ekranin ('urunler'/'teknikresim'/'paketleme') PAYLASTIGI
+  // kaynak - herhangi birinde okuma yetkisi yeterli (bkz. policy.js, 2026-11-30'da bulunan gercek 403 duzeltmesi).
+  assert.deepEqual(classify('GET', '/api/planning/product-files/5'), { screen: ['urunler', 'teknikresim', 'paketleme'], level: 'read' });
   for (const [m, yol] of [
     ['DELETE', '/api/planning/product-files/5'], ['GET', '/api/planning/drawing-folder'], ['PUT', '/api/planning/drawing-folder/dir'], ['POST', '/api/planning/drawing-folder/match'],
     ['GET', '/api/planning/sticker-folder'], ['PUT', '/api/planning/sticker-folder/dir'], ['POST', '/api/planning/sticker-folder/match'],
@@ -221,13 +266,26 @@ test('HTTP: sayfa, satir ekle/duzelt/iptal, oneri, hava basinci; hatali girdi 40
     const sayfa = (await s.j('/api/planning/packing/sheet')).json;
     assert.deepEqual([sayfa.rows.length, sayfa.totals.pieces, sayfa.airBar], [1, 1683, 7]);
     assert.equal((await s.j('/api/planning/packing/suggest?stockCode=SR001.013')).json.boxQty, 300);
+    // dar urun aramasi (`programs/product-search`'un kopyasi degil): `paketleme` roluyle de erisilebilir olmali
+    // (2026-11-26, fabrika PC'sinde bulundu: `programlar` erisimi olmayan bir rol icin dropdown bos kaliyordu).
+    const ara = (await s.j('/api/planning/packing/product-search?q=SR001')).json;
+    assert.ok(ara.items.some((x) => x.stockCode === 'SR001.013'), JSON.stringify(ara));
+    // izlenebilirlik: is emrindeki kartlari listeleyen DAR uc + var olan satirin karta baglanmasi (duzeltme)
+    const w = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 100, machineId: 'CNC-01' }, { now: NOW });
+    p.startWorkOrder(w.no, {}, { now: NOW });
+    const kart = p.issueCard(w.no, {}, { now: NOW });
+    const kartlar = (await s.j(`/api/planning/packing/cards?${new URLSearchParams({ woNo: w.no })}`)).json;
+    assert.deepEqual(kartlar.items.map((c) => c.cardNo), [kart.cardNo]);
+    const baglandi = await s.j(`/api/planning/packing/rows/${ekle.json.id}`, s.json('PUT', { woNo: w.no, crateIds: [kart.id] }));
+    assert.deepEqual([baglandi.status, baglandi.json.crateIds, baglandi.json.crateCards[0].cardNo], [200, [kart.id], kart.cardNo]);
     assert.equal((await s.j(`/api/planning/packing/rows/${ekle.json.id}?reason=hata`, { method: 'DELETE' })).json.voided, true);
     assert.equal((await s.j('/api/planning/packing/sheet')).json.rows.length, 0);
   } finally { await s.kapat(); }
 
   const kapali = await sunucu(p, ['paketleme']);
   try {
-    for (const [yol, init] of [['/api/planning/packing/sheet'], ['/api/planning/packing/suggest?stockCode=SR001.013'], ['/api/planning/packing/rows', kapali.json('POST', satir())]]) {
+    for (const [yol, init] of [['/api/planning/packing/sheet'], ['/api/planning/packing/suggest?stockCode=SR001.013'], ['/api/planning/packing/product-search?q=SR'],
+      ['/api/planning/packing/cards?woNo=2026000001'], ['/api/planning/packing/rows', kapali.json('POST', satir())]]) {
       const r = await kapali.j(yol, init);
       assert.deepEqual([r.status, r.json.code, r.json.section], [403, 'section-closed', 'paketleme'], yol);
     }

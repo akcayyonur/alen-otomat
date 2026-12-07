@@ -13,24 +13,28 @@ import {
 } from './planning-common.js';
 import { openWorkOrderForm } from './planning-wo-form.js';
 import { openProductDialog } from './planning-products.js';
-import { progressHtml, openStartDialog, openFinishDialog } from './planning-production.js';
-import { cratesHtml, openCrateCard, openIssueCard } from './planning-card.js';
+import { progressHtml, openStartDialog, openFinishDialog, openPauseDialog, openResumeDialog } from './planning-production.js';
+import { cratesHtml, openCrateCard, openIssueCard, openCrateIssueDialog } from './planning-card.js';
 import { openMeasureDialog, openMeasureSheet, openMeasurePlanDialog } from './planning-measure.js';
 import { openGkkPicker } from './planning-gkk.js';
 import { createFirstApproval } from './planning-approvals.js';
 import { drawingsEditorHtml, wireDrawings } from './planning-drawings.js';
 import { materialPanelHtml } from './planning-material.js';
 import { depotPanelHtml } from './planning-depot.js';
+import { secondPassHtml, handleSecondPassAction } from './planning-second-pass.js';
 import { openFormDialog } from './auth-view.js';
 
 const gramInput = (kg) => (kg === null || kg === undefined ? '' : String(Number((kg * 1000).toFixed(4))).replace('.', ','));
 const EVENT_LABEL = Object.freeze({
   olusturuldu: 'oluşturuldu', guncellendi: 'güncellendi', iptal: 'iptal edildi', baslatildi: 'üretime başlatıldı', bitirildi: 'bitirildi', 'yeniden-acildi': 'üretime geri alındı', 'elle-bitirildi': 'elle bitirildi', 'tezgah-duzeltildi': 'tezgah düzeltildi', 'adet-duzeltildi': 'adet düzeltildi',
+  duraklatildi: 'duraklatıldı', 'devam-ettirildi': 'devam ettirildi',
   'kart-basildi': 'ürün tanıtım kartı basıldı', 'olcu-kontrol': 'ölçü kontrolü girildi', 'olcu-plani': 'ölçü planı güncellendi', 'kasa-acildi': 'kasa açıldı', 'kasa-kapandi': 'kasa kapandı', 'kasa-paketlendi': 'kasa paketlendi', 'kasa-iptal': 'kasa iptal edildi',
   'fis-girildi': 'Mikro fişi girildi', 'fis-geri-alindi': 'Mikro fişi işareti geri alındı',
+  'sarfiyat-listesinden-gizlendi': 'sarfiyat/fiş listesinden gizlendi', 'sarfiyat-listesine-geri-eklendi': 'sarfiyat/fiş listesine geri eklendi',
   'cizim-eklendi': 'teknik resim eklendi', 'cizim-silindi': 'teknik resim kaldırıldı',
   'hammadde-ayrildi': 'hammadde ayrıldı', 'hammadde-tuketildi': 'hammadde tüketildi', 'hammadde-serbest-birakildi': 'hammadde serbest bırakıldı', 'hammadde-tekrar-ayrildi': 'hammadde yeniden ayrıldı',
   'gecici-depoya-aktarildi': 'Geçici depoya aktarıldı (Mikro)', 'merkez-depoya-sevk-edildi': 'Merkez depoya sevk edildi (Mikro)', 'gecici-depo-farki-temizlendi': 'Geçici depoda kalan fark temizlendi (Mikro)',
+  'ikinci-gecis-baslatildi': 'ikinci geçiş başlatıldı', 'ikinci-gecis-tamamlandi': 'ikinci geçiş tamamlandı', 'ikinci-gecis-iptal': 'ikinci geçiş iptal edildi',
 });
 
 /** Ölçü satırlarının tek satırlık özeti ("3 ölçü: Ø34,2 · Boy 14 · Ø30,8"). */
@@ -47,7 +51,7 @@ export async function renderWorkOrders(host) {
   const st = { q: '', status: 'aktif', machine: '', items: [], total: 0, seq: 0, machines: [] };
   host.innerHTML =
     '<div class="pl-bar"><input type="search" class="pl-search" data-role="q" placeholder="İş emri no, ürün, müşteri sipariş no ara…" aria-label="İş emri ara">' +
-    '<label class="fld-inline">Durum <select data-role="status"><option value="aktif">Aktif (planlandı + üretimde)</option><option value="uretimde">Üretimde</option><option value="planlandi">Planlandı</option><option value="bitti">Biten</option><option value="iptal">İptal edilenler</option><option value="tumu">Tümü</option></select></label>' +
+    '<label class="fld-inline">Durum <select data-role="status"><option value="aktif">Aktif (planlandı + üretimde + duraklatıldı)</option><option value="uretimde">Üretimde</option><option value="duraklatildi">Duraklatıldı</option><option value="planlandi">Planlandı</option><option value="bitti">Biten</option><option value="iptal">İptal edilenler</option><option value="tumu">Tümü</option></select></label>' +
     '<label class="fld-inline">Tezgah <select data-role="machine"><option value="">Tümü</option></select></label>' +
     (canEdit ? '<button type="button" class="icon-btn btn-primary" data-act="new">Yeni iş emri</button>' : '') + '</div>' +
     '<p class="hint" data-role="count"></p>' +
@@ -66,14 +70,14 @@ export async function renderWorkOrders(host) {
       st.items.map((w) => {
         const no = escapeHtml(w.no);
         const btn = (act, label) => `<button type="button" class="icon-btn icon-btn-sm" data-act="${act}" data-no="${no}">${label}</button> `;
-        const stateClass = w.status === 'iptal' ? ' pl-cancelled' : w.status === 'uretimde' ? ' pl-running' : w.status === 'planlandi' ? ' pl-waiting' : w.status === 'bitti' ? ' pl-done' : '';
+        const stateClass = w.status === 'iptal' ? ' pl-cancelled' : w.status === 'uretimde' ? ' pl-running' : (w.status === 'planlandi' || w.status === 'duraklatildi') ? ' pl-waiting' : w.status === 'bitti' ? ' pl-done' : '';
         return `<tr class="pl-row${stateClass}" data-no="${no}" tabindex="0">` +
           `<td class="mono"><b>${no}</b></td>` +
           `<td class="prod-cell"><span class="mono"><b>${escapeHtml(w.stockCode)}</b></span> <span class="prod-name"${truncCell(w.productName)}>${cellText(w.productName)}</span></td><td class="mono trunc"${truncCell(w.custOrderNo)}>${cellText(w.custOrderNo)}</td>` +
           `<td class="mono">${w.machineId ? escapeHtml(w.machineId) : '<span class="is-null" title="Tezgah başlatırken seçilir">atanmadı</span>'}</td><td class="num">${fmtNum(w.targetQty)}</td>` +
           `<td class="num">${w.produced == null ? cellText(null) : `${fmtNum(w.produced)} <small class="hint">%${fmtDec(w.pct ?? 0, 0)}</small>`}</td>` +
           `<td>${dateText(w.dueDate)}</td><td>${woStatusChip(w.status)}</td>` +
-          (canEdit ? `<td class="nowrap">${w.status === 'planlandi' ? btn('start', 'Başlat') : ''}${w.status === 'uretimde' ? btn('finish', 'Bitir') : ''}${btn('edit', 'Düzenle')}</td></tr>` : '</tr>');
+          (canEdit ? `<td class="nowrap">${w.status === 'planlandi' ? btn('start', 'Başlat') : ''}${w.status === 'uretimde' ? btn('finish', 'Bitir') + btn('pause', 'Duraklat') : ''}${w.status === 'duraklatildi' ? btn('resume', 'Devam ettir') : ''}${btn('edit', 'Düzenle')}</td></tr>` : '</tr>');
       }).join('') +
       '</tbody></table>';
     $('more').hidden = st.items.length >= st.total;
@@ -153,8 +157,13 @@ export async function renderWorkOrders(host) {
       return;
     }
     if (act === 'legacy-import') { openLegacyImportDialog(async () => { load(true); try { drawSeq((await api('/api/planning/summary')).nextWorkOrder); } catch { /* onemli degil */ } }); return; }
-    const b = ev.target.closest('[data-act="start"], [data-act="finish"]');
-    if (b) { ev.stopPropagation(); (b.dataset.act === 'start' ? openStartDialog : openFinishDialog)(b.dataset.no, () => load(true)); return; }
+    const b = ev.target.closest('[data-act="start"], [data-act="finish"], [data-act="pause"], [data-act="resume"]');
+    if (b) {
+      ev.stopPropagation();
+      const dlg = { start: openStartDialog, finish: openFinishDialog, pause: openPauseDialog, resume: openResumeDialog }[b.dataset.act];
+      dlg(b.dataset.no, () => load(true));
+      return;
+    }
     open(ev);
   };
   host.onkeydown = (ev) => { if (ev.key === 'Enter') open(ev); };
@@ -449,14 +458,14 @@ export async function openWorkOrderDialog(no, onChanged = () => {}) {
     const ro = w.status === 'iptal';
     const dis = ro ? ' disabled' : '';
     const lockMachine = ro || w.status !== 'planlandi'; // baslamis is emrinin tezgahi sabit: adet o tezgahin sayacindan sayiliyor
-    const canCancel = w.status === 'planlandi' || w.status === 'uretimde';
+    const canCancel = w.status === 'planlandi' || w.status === 'uretimde' || w.status === 'duraklatildi';
     const input = (name, label, value, extra = '') => `<label class="fld"><span>${escapeHtml(label)}</span><input name="${name}" value="${escapeHtml(value ?? '')}" autocomplete="off"${dis}${extra}></label>`;
     m.body.innerHTML =
       `<p class="pl-wohead">${woStatusChip(w.status)} <b class="mono">${escapeHtml(w.no)}</b> · ${escapeHtml(w.stockCode)} ${escapeHtml(w.productName ?? '')} · oluşturan ${escapeHtml(w.createdBy ?? '—')}, ${escapeHtml(dateTimeText(w.createdAt))}</p>` +
       (ro ? `<p class="notice notice-sim"><b>İptal edildi</b> (${escapeHtml(dateTimeText(w.cancelledAt))}): ${escapeHtml(w.cancelReason ?? '')}</p>` : '') +
       (w.line ? `<p class="notice"><b>Sipariş:</b> ${escapeHtml(w.customer)} · müşteri sip. no <b class="mono">${escapeHtml(w.custOrderNo || '—')}</b> · evrak ${escapeHtml(w.docNo || '—')} · satır: sipariş ${fmtNum(w.line.qty)}, kalan ${fmtNum(w.line.remaining)}, iş emrinde ${fmtNum(w.line.planned)}, planlanmamış ${fmtNum(w.line.unplanned)}</p>` : '<p class="notice">Siparişsiz iş emri.</p>') +
       `<p class="hint" data-role="calc">${[w.plannedHours !== null ? `planlanan süre ${fmtDec(w.plannedHours)} saat` : null, w.rawKg !== null ? `hammadde ${fmtDec(w.rawKg)} kg` : null, w.bars !== null ? `${fmtDec(w.bars)} çubuk` : null].filter(Boolean).join(' · ')}</p>` +
-      progressHtml(w) + materialPanelHtml(w) + depotPanelHtml(w) + cratesHtml(w) +
+      progressHtml(w) + materialPanelHtml(w) + depotPanelHtml(w) + secondPassHtml(w) + cratesHtml(w) +
       '<form autocomplete="off" data-role="form"><div class="fld-grid">' +
       input('targetQty', 'Hedef adet', w.targetQty, ' inputmode="numeric"') +
       `<label class="fld"><span>Termin</span><input name="dueDate" type="date" value="${escapeHtml(isoDate(w.dueDate))}"${dis}></label>` +
@@ -483,6 +492,8 @@ export async function openWorkOrderDialog(no, onChanged = () => {}) {
       (w.status === 'planlandi' ? '<button type="button" class="icon-btn" data-act="finish-manual-ask">İş emrini bitir…</button>' : '') +
       (w.status === 'uretimde' ? '<button type="button" class="icon-btn btn-primary" data-act="finish">Bitir…</button>' : '') +
       (w.status === 'uretimde' ? '<button type="button" class="icon-btn" data-act="reassign-ask">Tezgahı düzelt…</button>' : '') +
+      (w.status === 'uretimde' ? '<button type="button" class="icon-btn" data-act="pause">Duraklat…</button>' : '') +
+      (w.status === 'duraklatildi' ? '<button type="button" class="icon-btn btn-primary" data-act="resume">Devam ettir…</button>' : '') +
       (w.status === 'bitti' ? '<button type="button" class="icon-btn" data-act="reopen-ask">Üretime geri al…</button>' : '') +
       (w.status === 'bitti' ? '<button type="button" class="icon-btn" data-act="correct-qty-ask">Adedi düzelt…</button>' : '') +
       (canCancel ? '<button type="button" class="icon-btn btn-danger" data-act="cancel-ask">İptal et…</button>' : '') +
@@ -553,9 +564,21 @@ export async function openWorkOrderDialog(no, onChanged = () => {}) {
 
   m.body.addEventListener('click', async (ev) => {
     const act = ev.target.closest('[data-act]')?.dataset.act;
-    if (act === 'form') openWorkOrderForm(w.no);
+    if (act?.startsWith('sp-')) {
+      const id = ev.target.closest('[data-act]').dataset.id;
+      await handleSecondPassAction(act, id, w, async () => { w = await api(`/api/planning/work-orders/${encodeURIComponent(w.no)}`); onChanged(); draw(); });
+    }
+    else if (act === 'form') openWorkOrderForm(w.no);
     else if (act === 'crate-card') openCrateCard(Number(ev.target.closest('[data-act]').dataset.id));
     else if (act === 'crate-sheet') openMeasureSheet(Number(ev.target.closest('[data-act]').dataset.id));
+    else if (act === 'crate-issue') {
+      const crate = await api(`/api/planning/crates/${Number(ev.target.closest('[data-act]').dataset.id)}`);
+      openCrateIssueDialog(crate, async () => {
+        w = await api(`/api/planning/work-orders/${encodeURIComponent(w.no)}`);
+        onChanged();
+        draw();
+      });
+    }
     else if (act === 'measure') openMeasureDialog(w.no, async () => { w = await api(`/api/planning/work-orders/${encodeURIComponent(w.no)}`); onChanged(); draw(); });
     else if (act === 'issue-card') {
       openIssueCard(w.no, async () => {
@@ -605,6 +628,8 @@ export async function openWorkOrderDialog(no, onChanged = () => {}) {
     else if (act === 'cancel-no') m.body.querySelector('[data-role="cancel-box"]').hidden = true;
     else if (act === 'start') openStartDialog(w.no, async (r) => { w = await api(`/api/planning/work-orders/${encodeURIComponent(r.no)}`); onChanged(); draw(); });
     else if (act === 'finish') openFinishDialog(w.no, async (r) => { w = await api(`/api/planning/work-orders/${encodeURIComponent(r.no)}`); onChanged(); draw(); });
+    else if (act === 'pause') openPauseDialog(w.no, async (r) => { w = await api(`/api/planning/work-orders/${encodeURIComponent(r.no)}`); onChanged(); draw(); });
+    else if (act === 'resume') openResumeDialog(w.no, async (r) => { w = await api(`/api/planning/work-orders/${encodeURIComponent(r.no)}`); onChanged(); draw(); });
     else if (act === 'sample-write') {
       const btn = ev.target.closest('[data-act="sample-write"]');
       const sec = Number(btn.dataset.sec);

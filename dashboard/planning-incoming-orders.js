@@ -97,8 +97,10 @@ function openUploadDialog(source, onDone) {
       `<label class="chk"><input type="radio" name="kind" value="yeni"${kind === 'yeni' ? ' checked' : ''}> Yeni sipariş</label>` +
       `<label class="chk"><input type="radio" name="kind" value="revizyon"${kind === 'revizyon' ? ' checked' : ''}> Revizyon</label></div>` +
       (source === 'pdf'
-        ? '<p class="hint">Siparişin geldiği PDF dosyasını seçin. Taranmış (fotokopi) sayfalar bu sürümde okunamaz — OCR henüz yazılmadı, bunlar elle girilmeli.</p>' +
-          `<input type="file" accept=".pdf" data-role="file"${busy ? ' disabled' : ''}>`
+        ? '<p class="hint">Siparişin geldiği PDF dosyasını seçin, ya da Outlook\'taki eki (indirmeden) doğrudan aşağıya sürükleyip bırakın. Taranmış (fotokopi) sayfalar bu sürümde okunamaz — OCR henüz yazılmadı, bunlar elle girilmeli.</p>' +
+          '<div class="pl-drop" data-role="drop" tabindex="0" role="button" aria-label="PDF seçmek için tıklayın ya da buraya sürükleyin">' +
+          '<span>PDF\'i buraya sürükleyin (Outlook eki dahil)</span><button type="button" class="icon-btn" data-act="pick"' + (busy ? ' disabled' : '') + '>Dosya seç…</button>' +
+          `<input type="file" accept=".pdf" hidden data-role="file"${busy ? ' disabled' : ''}></div>`
         : '<p class="hint">Mail içindeki siparişleri gösteren tabloyu kopyalayıp (Outlook/OWA\'da tablonun üzerini seçip Ctrl+C) buraya <b>Ctrl+V</b> ile yapıştırın — ' +
           'düz metin değil, tablonun biçimini (revizyon hücresinin sarı vurgusu dahil) korur. <b>Henüz gerçek bir e-posta ile denenmedi</b>, biçim beklenenden farklıysa "tanınan başlık yok" uyarısı çıkar.</p>' +
           `<div class="pl-paste-area" contenteditable="true" data-role="paste" tabindex="0" aria-label="Tabloyu buraya yapıştırın">` +
@@ -136,17 +138,48 @@ function openUploadDialog(source, onDone) {
     busy = false; draw();
   }
 
+  /** Dosya boyutu doğrulaması + PDF'in kendisini yüklemeye başlar — hem "Dosya seç…" hem sürükle-bırak için AYNI yol. */
+  function handlePdfFile(file) {
+    if (!file) return;
+    if (file.size > MAX_UPLOAD) { error = `Dosya çok büyük (${Math.round(file.size / 1048576)} MB; en fazla 20 MB).`; draw(); return; }
+    go(file, { 'content-type': 'application/pdf' });
+  }
+
   m.body.addEventListener('click', (ev) => {
     if (ev.target.closest('[data-act="close"]')) { m.close(); return; }
-    if (ev.target.closest('[data-act="go"]')) { if (pastedChars > 0) go(pastedHtml, { 'content-type': 'text/plain; charset=utf-8' }); }
+    if (ev.target.closest('[data-act="go"]')) { if (pastedChars > 0) go(pastedHtml, { 'content-type': 'text/plain; charset=utf-8' }); return; }
+    // dropzone'un HER YERINE (yalniz "Dosya sec..." dugmesine degil) basinca da gizli dosya secici acilir.
+    if (ev.target.closest('[data-role="drop"]')) m.body.querySelector('[data-role="file"]')?.click();
   });
   m.body.addEventListener('change', (ev) => {
     if (ev.target.name === 'kind') { kind = ev.target.value; return; }
     if (ev.target.dataset?.role !== 'file') return;
-    const file = ev.target.files?.[0];
-    if (!file) return;
-    if (file.size > MAX_UPLOAD) { error = `Dosya çok büyük (${Math.round(file.size / 1048576)} MB; en fazla 20 MB).`; draw(); return; }
-    go(file, { 'content-type': 'application/pdf' });
+    handlePdfFile(ev.target.files?.[0]);
+  });
+  // Surukle-birak: Outlook'taki eki (ya da gercek bir .pdf dosyasini) ONCE DISKE INDIRMEDEN dogrudan buraya
+  // birakmak icin (2026-11-24, kullanici istegi). `.pl-drop` zonu her draw()'da YENIDEN OLUSTUGU icin (planning-price.js'teki
+  // gibi tek seferlik bir eleman referansi tutulamaz), dinleyiciler `m.body` uzerinde DELEGE edilir, her olayda
+  // hedefin dropzone icinde olup olmadigina bakilir. Outlook masaustu istemcisi bir eki surukleyince Chromium
+  // bunu gercek bir File nesnesine (OLE CFSTR_FILECONTENTS) cevirir - standart `ev.dataTransfer.files` yeterli,
+  // ozel bir API gerekmez.
+  let dragDepth = 0;
+  const dropZone = () => m.body.querySelector('[data-role="drop"]');
+  m.body.addEventListener('dragover', (ev) => { if (dropZone() && [...(ev.dataTransfer?.items ?? [])].some((i) => i.kind === 'file')) ev.preventDefault(); });
+  m.body.addEventListener('dragenter', (ev) => {
+    const z = dropZone();
+    if (!z || ![...(ev.dataTransfer?.items ?? [])].some((i) => i.kind === 'file')) return;
+    ev.preventDefault(); dragDepth += 1; z.classList.add('is-over');
+  });
+  m.body.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (dragDepth === 0) dropZone()?.classList.remove('is-over'); });
+  m.body.addEventListener('drop', (ev) => {
+    const z = dropZone();
+    if (!z || !ev.target.closest('[data-role="drop"]')) return;
+    ev.preventDefault();
+    dragDepth = 0;
+    z.classList.remove('is-over');
+    const files = [...(ev.dataTransfer?.files ?? [])].filter((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
+    if (files.length === 0) { error = 'Bırakılan dosya PDF değil (Outlook\'tan sürüklerken ekin kendisini seçtiğinizden emin olun).'; draw(); return; }
+    handlePdfFile(files[0]);
   });
 }
 
@@ -291,10 +324,13 @@ function openMikroSendDialog(lineId, linePrice, onDone) {
       `<label class="fld"><span>Not (ops.)</span><input type="text" maxlength="200" data-role="note" value="${escapeHtml(st.note)}"></label>` +
       (st.error ? `<p class="notice notice-sim">${escapeHtml(st.error)}</p>` : '') +
       (st.preview
-        ? (st.preview.writeEnabled
-            ? '<p class="notice">Mikro\'ya gerçek yazma AÇIK: "Mikro\'ya gönder" gerçekten bir sipariş oluşturur.</p>'
+        ? (st.preview.kind === 'siparis-guncelle'
+            ? `<p class="notice notice-sim"><b>Bu, YENİ bir sipariş AÇMAZ</b> — var olan SPR-${escapeHtml(String(st.preview.body?.evraklar?.[0]?.satirlar?.[0]?.sip_evrakno_sira ?? ''))} siparişindeki bu ürünün satırını GÜNCELLER (revizyon).</p>`
+            : '<p class="hint">Bu, YENİ bir sipariş evrakı açar.</p>') +
+          (st.preview.writeEnabled
+            ? '<p class="notice">Mikro\'ya gerçek yazma AÇIK: "Mikro\'ya gönder" gerçekten uygular.</p>'
             : '<p class="notice notice-sim">Mikro\'ya gerçek yazma şu an KAPALI: "Mikro\'ya gönder" yine de denenir ama 409 ile reddedilir, hiçbir şey gitmez.</p>') +
-          '<p class="hint"><b>Gönderilecek gövde</b> (SiparisKaydetV2):</p><pre class="code-view">' + escapeHtml(JSON.stringify(st.preview.body, null, 2)) + '</pre>' +
+          `<p class="hint"><b>Gönderilecek gövde</b> (${escapeHtml(st.preview.endpoint)}):</p><pre class="code-view">` + escapeHtml(JSON.stringify(st.preview.body, null, 2)) + '</pre>' +
           (st.preview.assumed?.length ? `<p class="hint">Hâlâ doğrulanmamış: ${st.preview.assumed.map((a) => escapeHtml(a)).join(' · ')}</p>` : '')
         : '') +
       (st.sent ? `<p class="notice${st.sent.ok ? '' : ' notice-sim'}">${escapeHtml(st.sent.text)}</p>` : '') +

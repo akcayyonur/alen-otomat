@@ -161,25 +161,33 @@ test('yenile: bozuk / yarim yazilmis dosya "okunamadi" olur, KAYDEDILMEZ ve duze
   bos.close();
 });
 
-test('yenile: hammadde depo stogu (stok) taninir; TAM DEGISTIRME (dusen kod silinir); bos/bozuk sayi null olur, cokmez', () => {
+test('yenile: hammadde depo stogu (stok) taninir; PER DEPO (Fiili_Stok=depo 1, Gecici_Stok=depo 2); TAM DEGISTIRME (dusen kod silinir); bos/bozuk sayi null olur, cokmez', () => {
   const k = kur();
   try {
     k.yaz('stok.csv', stokCsv(stokSatir('HM614.YU23.00', 150, 50), stokSatir('HM617.YU18.00', 80)), 1_700_000_000);
     const r1 = k.p.sources.refresh();
-    assert.deepEqual([r1.files[0].state, r1.totals.stock], ['islendi', { added: 2, updated: 0, removed: 0 }]);
-    assert.deepEqual(k.p.db.listMaterialStock().map((x) => [x.stockCode, x.onHandKg, x.pendingKg]), [['HM614.YU23.00', 150, 50], ['HM617.YU18.00', 80, 0]]);
+    // HM614: depo1(150)+depo2(50); HM617: depo1(80)+depo2(0, gecici varsayilani 0 - "bilinen sifir", satir yine ACILIR)
+    assert.deepEqual([r1.files[0].state, r1.totals.stock], ['islendi', { added: 4, updated: 0, removed: 0 }]);
+    assert.deepEqual(
+      k.p.db.listMaterialStock().map((x) => [x.stockCode, x.depotNo, x.onHandKg]),
+      [['HM614.YU23.00', 1, 150], ['HM614.YU23.00', 2, 50], ['HM617.YU18.00', 1, 80], ['HM617.YU18.00', 2, 0]],
+    );
 
-    // ikinci dosya: HM614 miktari degisti, HM617 dosyadan DUSTU (silinmeli, siparis/is-emri gibi gizli kalmaz), yeni kod HM999 geldi
+    // ikinci dosya: HM614 depo1 miktari degisti (depo2 ayni), HM617 dosyadan DUSTU (iki depo satiri da silinmeli, siparis/is-emri gibi gizli kalmaz), yeni kod HM999 geldi
     k.yaz('stok.csv', stokCsv(stokSatir('HM614.YU23.00', 120, 50), stokSatir('HM999.00', 10)), 1_700_001_000);
     const r2 = k.p.sources.refresh();
-    assert.deepEqual(r2.totals.stock, { added: 1, updated: 1, removed: 1 });
-    assert.deepEqual(k.p.db.listMaterialStock().map((x) => x.stockCode), ['HM614.YU23.00', 'HM999.00'], 'HM617 silindi, gecmis tutulmaz');
+    assert.deepEqual(r2.totals.stock, { added: 2, updated: 1, removed: 2 }, 'HM999 depo1+depo2 eklendi, HM614 depo1 guncellendi (depo2 ayni), HM617 depo1+depo2 silindi');
+    assert.deepEqual(
+      [...new Set(k.p.db.listMaterialStock().map((x) => x.stockCode))],
+      ['HM614.YU23.00', 'HM999.00'],
+      'HM617 silindi, gecmis tutulmaz',
+    );
 
-    // bos/bozuk hucre
+    // bos/bozuk hucre: Fiili_Stok bos (depo1 bilinen NULL, satir yine var), Gecici_Stok "abc" gecersiz (depo2 icin HICBIR SEY BILINMIYOR, satir ACILMAZ)
     k.yaz('stok.csv', stokCsv('HM555.00;Bilinmeyen;;abc;;'), 1_700_002_000);
     k.p.sources.refresh();
-    const bos = k.p.db.listMaterialStock().find((x) => x.stockCode === 'HM555.00');
-    assert.deepEqual([bos.onHandKg, bos.pendingKg, bos.netKg, bos.tareKg], [null, null, null, null]);
+    const bos = k.p.db.listMaterialStock().filter((x) => x.stockCode === 'HM555.00');
+    assert.deepEqual(bos.map((x) => [x.depotNo, x.onHandKg]), [[1, null]]);
   } finally { k.bitir(); }
 });
 

@@ -10,6 +10,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Planning } from './planning.js';
 import { createPlanningRoutes } from './routes.js';
 import { describePages } from '../pdf-merge.js';
@@ -104,6 +108,44 @@ test('sil: kayit kalkar; icerik baska kayitla PAYLASILIYORSA (ayni PDF) silinmez
   p.close();
 });
 
+test('arama (q): baslik/dosya adi/hammadde/not arar, Turkce harf ve buyuk/kucuk harf duyarsiz', () => {
+  const p = kur();
+  const a = p.priceStudies.create({ title: 'Berg Metal somunu', name: 'SR018.002.pdf', data: pdf('A') });
+  const b = p.priceStudies.create({ title: 'Ayvaz rakoru', name: 'rakor.pdf', data: pdf('B') });
+  p.priceStudies.fill(b.id, { material: 'HM614.YU23.00', plannedSec: 10, note: 'özel açıklama' });
+
+  assert.deepEqual(p.priceStudies.list({ q: 'SR018.002' }).items.map((x) => x.id), [a.id], 'dosya adindaki kod bulunur');
+  assert.deepEqual(p.priceStudies.list({ q: 'berg' }).items.map((x) => x.id), [a.id], 'buyuk/kucuk harf duyarsiz');
+  assert.deepEqual(p.priceStudies.list({ q: 'AYVAZ' }).items.map((x) => x.id), [b.id]);
+  assert.deepEqual(p.priceStudies.list({ q: 'özel' }).items.map((x) => x.id), [b.id], 'Turkce harf duyarsiz (not alaninda)');
+  assert.deepEqual(p.priceStudies.list({ q: 'HM614' }).items.map((x) => x.id), [b.id], 'hammadde kodunda bulunur');
+  assert.equal(p.priceStudies.list({ q: 'olmayankelime' }).total, 0);
+  assert.deepEqual(p.priceStudies.list({ q: 'berg', status: 'dolduruldu' }).items, [], 'q + status birlikte (AND)');
+  p.close();
+});
+
+test('gecis: search_key eklenmeden once olusan eski veritabani acilinca ALTER TABLE ile eklenir, eski kayitlar icin geri doldurulur', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'planlama-fiyat-'));
+  const dbFile = join(dir, 'planlama.db');
+  try {
+    const p1 = new Planning({ dbFile });
+    const eski = p1.priceStudies.create({ title: 'Eski Musteri Kodu SR099', name: 'eski.pdf', data: pdf('ESKI') });
+    p1.close();
+    const raw = new DatabaseSync(dbFile);
+    raw.exec('DROP INDEX idx_price_studies_search');
+    raw.exec('ALTER TABLE price_studies DROP COLUMN search_key');
+    raw.close();
+
+    const p2 = new Planning({ dbFile });
+    assert.deepEqual(p2.priceStudies.list({ q: 'SR099' }).items.map((x) => x.id), [eski.id], 'eski kayit icin search_key geriye doldurulmus');
+    const yeni = p2.priceStudies.create({ title: 'Yeni kayit', name: 'yeni.pdf', data: pdf('YENI') });
+    assert.deepEqual(p2.priceStudies.list({ q: 'yeni kayit' }).items.map((x) => x.id), [yeni.id]);
+    p2.close();
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows dosyayı kısa süre tutabilir; geçici dizin */ }
+  }
+});
+
 /* ====================================================================================== HTTP */
 
 test('HTTP: olustur, listele, ayrinti, PDF indir, doldur, sil', async () => {
@@ -126,6 +168,8 @@ test('HTTP: olustur, listele, ayrinti, PDF indir, doldur, sil', async () => {
 
     const liste = await j('/api/planning/price-studies');
     assert.equal(liste.json.total, 1);
+    assert.equal((await j(`/api/planning/price-studies?${new URLSearchParams({ q: 'müşteri a' })}`)).json.total, 1, 'q ile arama');
+    assert.equal((await j(`/api/planning/price-studies?${new URLSearchParams({ q: 'olmayan' })}`)).json.total, 0);
     const ayrinti = await j(`/api/planning/price-studies/${s.id}`);
     assert.equal(ayrinti.json.title, 'Müşteri A');
 

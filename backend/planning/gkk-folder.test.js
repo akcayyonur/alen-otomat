@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { Planning } from './planning.js';
 import { createPlanningRoutes } from './routes.js';
 import { pdf } from './test/doc-fixture.js';
+import { xlsxOf } from './test/xlsx-fixture.js';
 
 const NOW = new Date(2026, 9, 15, 10).getTime();
 
@@ -36,7 +37,7 @@ test('klasor ayari: varsayilan ilk bakista olusur, ayarlanan olusturulmaz, gecer
   const k = kur();
   try {
     assert.deepEqual([k.p.gkkFolder.status().dir, k.p.gkkFolder.status().exists], [k.rapor, true]);
-    assert.deepEqual(k.p.gkkFolder.config().extensions, ['.pdf']);
+    assert.deepEqual(k.p.gkkFolder.config().extensions, ['.pdf', '.xlsx', '.xls'], '2026-12-04: .xlsx/.xls de taranır (tolerans öğrenme)');
     const diger = join(k.dir, 'baska');
     mkdirSync(diger);
     k.p.gkkFolder.setDir(diger);
@@ -113,6 +114,69 @@ test('kabul edilmeyen dosyalar: bozuk PDF, 8 dosya siniri; kalan dosyalar yine e
     assert.equal(k.p.quality.listGkkFiles('GK25.200').length, 1, 'bozuk PDF atlandi, iyisi eslendi');
     assert.equal(r.reports, 10, '1 (YUV18) + 9 (AA0..AA8)');
     assert.ok(r.rejected.some((x) => x.name === 'YUV18-PB2-bozuk-GK25.200.pdf' && /PDF kabul edilmedi/.test(x.error)), JSON.stringify(r.rejected));
+  } finally { k.bitir(); }
+});
+
+/* ===================================================== .xlsx EYS.FR.006'dan ÖĞRENİLMİŞ tolerans (2026-12-04) */
+
+const krTablosu = (outerTol, innerTol = '--') => ({
+  name: 'EYS.FR.006', rows: [
+    ['GİRİŞ KALİTE KONTROL RAPORU'], [], ['KONTROL KRİTERLERİ'],
+    ['NO', 'KRİTER', '', 'İSTENEN DEĞER', 'İSTENEN TOLERANS', 'EN DÜŞÜK', 'EN YÜKSEK', 'CİHAZ', 'SONUÇ', 'AÇIKLAMA'],
+    ['1', 'Dış Çap Ölçüsü', '', 18, outerTol, 17.6, 17.9, 'Kumpas', 'OK', ''],
+    ['2', 'İç Çap', '', '', innerTol, '', '', '', '', ''],
+  ],
+});
+
+test('.xlsx EYS.FR.006: GK numarasına göre eşlenir, GERÇEKTE kullanılmış tolerans öğrenilir, AYNI rapor nosunu paylaşan HER hammadde öğrenir', () => {
+  const k = kur();
+  try {
+    k.yaz('AA11,11 - PB2 - GK25.141.xlsx', xlsxOf([krTablosu('±0,5')]));
+    const r = k.p.gkkFolder.match({ now: NOW });
+    assert.deepEqual(r.tolerances.learned.map((l) => [l.reportNo, l.materials.sort(), l.sourceFile]), [
+      ['GK25.141', ['AA11,11 - PB2', 'AA24 X 14 - PB2'].sort(), 'AA11,11 - PB2 - GK25.141.xlsx'],
+    ], 'GK25.141 numarasını paylaşan İKİ hammadde de (gerçek kayıttaki) öğrendi');
+    const s1 = k.p.quality.suggestGkkApproval(k.p.quality.listGkk({ q: 'GK25.141' }).items.find((x) => x.material === 'AA11,11 - PB2').id, 'cubuk');
+    assert.deepEqual([s1.criteria[0].toleransAlt, s1.criteria[0].toleransUst, s1.learnedFrom], [-0.5, 0.5, 'AA11,11 - PB2 - GK25.141.xlsx']);
+    const s2 = k.p.quality.suggestGkkApproval(k.p.quality.listGkk({ q: 'GK25.141' }).items.find((x) => x.material === 'AA24 X 14 - PB2').id, 'cubuk');
+    assert.equal(s2.learnedFrom, 'AA11,11 - PB2 - GK25.141.xlsx', 'AYNI rapor nosunu paylaşan İKİNCİ hammadde de öğrendi');
+  } finally { k.bitir(); }
+});
+
+test('.xls (eski biçim) hiç okunmaya çalışılmaz, yalnız "eski biçim" diye sayılır', () => {
+  const k = kur();
+  try {
+    k.yaz('AA11,11 - PB2 - GK25.141.xls', Buffer.from('eski bicim, okunmaz bile'));
+    const r = k.p.gkkFolder.match({ now: NOW });
+    assert.deepEqual(r.tolerances.skippedOld, ['AA11,11 - PB2 - GK25.141.xls']);
+    assert.deepEqual(r.tolerances.learned, []);
+  } finally { k.bitir(); }
+});
+
+test('.xlsx tolerans öğrenme HER TARAMADA tazelenir (PDF eşlemesi gibi tek seferlik DEĞİLDİR) — düzeltilen dosya yeniden konursa güncel değer öğrenilir', () => {
+  const k = kur();
+  try {
+    k.yaz('AA11,11 - PB2 - GK25.179.xlsx', xlsxOf([krTablosu('±0,2')]));
+    k.p.gkkFolder.match({ now: NOW });
+    const id = k.p.quality.listGkk({ q: 'GK25.179' }).items[0].id;
+    assert.equal(k.p.quality.suggestGkkApproval(id, 'cubuk').criteria[0].toleransUst, 0.2);
+
+    k.yaz('AA11,11 - PB2 - GK25.179.xlsx', xlsxOf([krTablosu('±0,9')])); // dosya duzeltildi
+    k.p.gkkFolder.match({ now: NOW + 1000 });
+    assert.equal(k.p.quality.suggestGkkApproval(id, 'cubuk').criteria[0].toleransUst, 0.9, 'ikinci tarama GUNCEL degeri ogrendi');
+  } finally { k.bitir(); }
+});
+
+test('.xlsx: GK numarası yoksa/kaydı yoksa "unmatched", KONTROL KRİTERLERİ tablosu yoksa "unreadable"', () => {
+  const k = kur();
+  try {
+    k.yaz('rastgele.xlsx', xlsxOf([{ name: 'Sayfa1', rows: [['alakasız içerik']] }]));
+    // GK25.200 (YUV18-PB2) gerçekten kayıtlı — eşleşir, ama sayfada KONTROL KRİTERLERİ tablosu yok.
+    k.yaz('GK25.200-tablosuz.xlsx', xlsxOf([{ name: 'Sayfa1', rows: [['hiç kontrol kriterleri tablosu yok']] }]));
+    const r = k.p.gkkFolder.match({ now: NOW });
+    assert.deepEqual(r.tolerances.unmatched, [{ name: 'rastgele.xlsx', reason: 'rapor numarası bulunamadı (dosya adında GKxx.xxx yok)' }]);
+    assert.equal(r.tolerances.unreadable.length, 1);
+    assert.match(r.tolerances.unreadable[0].error, /KONTROL KRİTERLERİ/);
   } finally { k.bitir(); }
 });
 

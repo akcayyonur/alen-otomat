@@ -141,13 +141,15 @@ export function createGate({ auth, disabled = false }) {
       return false;
     }
     if (kind === 'viewer') return true; // giris yapmis herkese acik temel izleme
-    // kind = {screen, level}: rolun o ekranda yetkisi olmali
-    const grant = req.user.grants?.[kind.screen];
-    if (!grant) {
+    // kind = {screen, level}: rolun o ekran(lar)da yetkisi olmali. `screen` birden fazla ekranin PAYLASTIGI
+    // bir kaynaksa (ör. product-files/:id) dizi olabilir - HERHANGI BIRINDE yeterli yetki varsa izin verilir.
+    const screens = Array.isArray(kind.screen) ? kind.screen : [kind.screen];
+    const grants = screens.map((s) => req.user.grants?.[s]).filter(Boolean);
+    if (grants.length === 0) {
       send(res, 403, { error: 'Bu ekrana erişim yetkiniz yok.' });
       return false;
     }
-    if (kind.level === 'write' && grant !== 'write') {
+    if (kind.level === 'write' && !grants.includes('write')) {
       send(res, 403, { error: 'Bu ekranda yalnız görüntüleme yetkiniz var.' });
       return false;
     }

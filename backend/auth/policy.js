@@ -33,11 +33,19 @@ const VIEWER_READ = Object.freeze([
  * Ekrana bagli uclar: her satir [methods[], regex, screenId, level]. `level:'write'` olan bir rotanin ekrani
  * shared/screens.js'te writable:false ise bu BIR HATADIR (validateScreenRoutes testle sinanir) - ama isemirleri
  * ve olcuraporlari icin hic yazma rotasi asagida KAYITLI DEGIL, yani bu hata siniifi zaten olusmaz.
+ *
+ * `screenId` TEK bir ekran id'si YA DA birden fazla ekranın PAYLAŞTIĞI bir kaynak için bir DİZİ olabilir
+ * (ör. `product-files/:id`: ürün kartı, teknik resim takip VE paketleme ekranlarının hepsi aynı dosyayı
+ * açabilir) — bu durumda `createGate` (http.js) HERHANGİ BİRİNDE yeterli yetki varsa izin verir (OR semantiği).
+ * Tek bir ekrana sabitlemek (2026-11-30'da "Operatör" rolüyle — yalnız `teknikresim` yazabilir, `paketleme`
+ * KAPALI — fark edilen gerçek bir hata) o ekranın dışındaki her meşru tüketiciyi 403'e düşürür.
  */
 export const SCREEN_ROUTES = Object.freeze([
-  // tezgah basi (fabrika PC'si): is emri baslat/bitir, olcu kontrolu, is emri alani duzenleme, kasa/kart
+  // tezgah basi (fabrika PC'si): is emri baslat/bitir/duraklat/devam ettir, olcu kontrolu, is emri alani duzenleme, kasa/kart
   // NOT: reassign-machine (Tezgahi duzelt) burada DEGIL - finish-manual gibi kayitsiz birakilip admin'e duser (bkz. asagidaki "is emirleri" grubu).
-  [['POST'], /^\/api\/planning\/work-orders\/\d{10}\/(?:start|finish)$/, 'tezgahbasi', 'write'],
+  [['POST'], /^\/api\/planning\/work-orders\/\d{10}\/(?:start|finish|pause|resume|second-pass)$/, 'tezgahbasi', 'write'],
+  [['GET'], /^\/api\/planning\/second-pass\/\d{1,12}$/, 'tezgahbasi', 'read'],
+  [['POST'], /^\/api\/planning\/second-pass\/\d{1,12}\/(?:finish|cancel)$/, 'tezgahbasi', 'write'],
   [['POST'], /^\/api\/planning\/work-orders\/\d{10}\/fields$/, 'tezgahbasi', 'write'],
   [['PUT'], /^\/api\/planning\/work-orders\/\d{10}\/measure-plan$/, 'tezgahbasi', 'write'],
   [['POST'], /^\/api\/planning\/work-orders\/\d{10}\/measurements$/, 'tezgahbasi', 'write'],
@@ -48,12 +56,12 @@ export const SCREEN_ROUTES = Object.freeze([
   [['GET'], /^\/api\/planning\/downtime-codes$/, 'tezgahbasi', 'read'],
   [['GET'], /^\/api\/planning\/shop\/(?:overview|stops)$/, 'tezgahbasi', 'read'],
   [['GET'], /^\/api\/planning\/crates(?:\/\d{1,12})?$/, 'tezgahbasi', 'read'],
-  [['POST'], /^\/api\/planning\/crates\/\d{1,12}\/(?:close|void)$/, 'tezgahbasi', 'write'],
+  [['POST'], /^\/api\/planning\/crates\/\d{1,12}\/(?:close|void|issue)$/, 'tezgahbasi', 'write'],
   [['GET'], /^\/api\/planning\/crates\/\d{1,12}\/sheet$/, 'tezgahbasi', 'read'],
   [['GET'], /^\/api\/planning\/work-orders\/\d{10}\/measurements$/, 'tezgahbasi', 'read'],
 
   // paketleme formu (EYS.FR.007)
-  [['GET'], /^\/api\/planning\/packing\/(?:sheet|suggest)$/, 'paketleme', 'read'],
+  [['GET'], /^\/api\/planning\/packing\/(?:sheet|suggest|product-search|cards)$/, 'paketleme', 'read'],
   [['PUT'], /^\/api\/planning\/packing\/sheet\/air$/, 'paketleme', 'write'],
   [['POST'], /^\/api\/planning\/packing\/rows$/, 'paketleme', 'write'],
   [['PUT'], /^\/api\/planning\/packing\/rows\/\d{1,12}$/, 'paketleme', 'write'],
@@ -62,7 +70,10 @@ export const SCREEN_ROUTES = Object.freeze([
   [['GET'], /^\/api\/planning\/packing\/specs$/, 'paketleme', 'read'],
   [['PUT'], /^\/api\/planning\/packing\/specs\/[^/]+$/, 'paketleme', 'write'],
   [['POST'], /^\/api\/planning\/crates\/\d{1,12}\/pack$/, 'paketleme', 'write'],
-  [['GET'], /^\/api\/planning\/product-files\/\d{1,12}$/, 'paketleme', 'read'],
+  // urun kartindaki dosyayi indir/ac (doc-folder.js product_files): UC AYRI tuketici ekrani paylasir - ürün
+  // kartinin kendi "Dosyalar" bolumu ('urunler'), Teknik Resim Takip'in satira basinca actigi PDF ('teknikresim')
+  // ve Paketleme formunun etiket gosterimi ('paketleme'); herhangi birinde okuma yetkisi yeterli (bkz. yukaridaki not).
+  [['GET'], /^\/api\/planning\/product-files\/\d{1,12}$/, ['urunler', 'teknikresim', 'paketleme'], 'read'],
 
   // is emirleri: HER ZAMAN salt okunur (hic 'write' rotasi yok - yapisal istisna)
   [['GET'], /^\/api\/planning\/work-orders$/, 'isemirleri', 'read'],
@@ -76,12 +87,36 @@ export const SCREEN_ROUTES = Object.freeze([
   [['PUT'], /^\/api\/planning\/supply-requests\/\d{1,12}$/, 'siparisfisi', 'write'],
   [['POST'], /^\/api\/planning\/supply-requests\/\d{1,12}\/(?:order|receive|back)$/, 'siparisfisi', 'write'],
 
-  // GKK rapor numaralari (EYS.FR.011): okuma herkese (asagida), usta yeni numara ALABILIR
+  // GKK rapor numaralari (EYS.FR.011): okuma herkese (asagida), usta yeni numara ALABILIR, DUZELT/SIL de (2026-12-03,
+  // kullanici istegi: "kalite" rolune gkk yazabilir verilince duzenle/sil de gorunmeli) artik 'gkk' yazabilen HER role
+  // acik, yalniz admin degil. Numara tabani (sequence) BILEREK admin'de kaldi (kayitsiz -> admin, idari islem).
   [['GET'], /^\/api\/planning\/gkk$/, 'gkk', 'read'],
   [['POST'], /^\/api\/planning\/gkk$/, 'gkk', 'write'],
-  // kalite raporu PDF'leri (hammaddeye gore, klasorden): okuma herkese; klasor ayari/esleme/kaldirma kayitsiz -> admin (doc-folder.js'teki AYNI desen)
+  [['PUT'], /^\/api\/planning\/gkk\/\d{1,12}$/, 'gkk', 'write'],
+  [['DELETE'], /^\/api\/planning\/gkk\/\d{1,12}$/, 'gkk', 'write'],
+  // kalite raporu PDF'leri (rapor numarasina gore, klasorden YA DA elle "Duzenle" penceresinden): okuma herkese;
+  // ekleme (POST, klasorden eslemek gibi) 'gkk' yazabilen her role acik (2026-12-03); klasor ayari/esleme de ayni
+  // role acik (2026-11-25 kullanici istegi) - digerlerinde ("silme/Excel iceri aktarma kayitsiz -> admin", bkz.
+  // doc-folder.js) bilerek izlenen desenin istisnasi; dosyayi KALDIRMA (DELETE) kayitsiz -> admin (geri donussuz).
   [['GET'], /^\/api\/planning\/gkk\/\d{1,12}\/files$/, 'gkk', 'read'],
+  [['POST'], /^\/api\/planning\/gkk\/\d{1,12}\/files$/, 'gkk', 'write'],
   [['GET'], /^\/api\/planning\/gkk-files\/\d{1,12}$/, 'gkk', 'read'],
+  // kalite kontrol onayi (EYS.FR.006, dijital): okuma herkese, kaydetme GKK'yi duzenleyebilen AYNI role acik
+  [['GET'], /^\/api\/planning\/gkk\/\d{1,12}\/approval$/, 'gkk', 'read'],
+  [['GET'], /^\/api\/planning\/gkk\/\d{1,12}\/approval\/suggest$/, 'gkk', 'read'],
+  [['PUT'], /^\/api\/planning\/gkk\/\d{1,12}\/approval$/, 'gkk', 'write'],
+  [['GET'], /^\/api\/planning\/gkk-folder$/, 'gkk', 'write'],
+  [['PUT'], /^\/api\/planning\/gkk-folder\/dir$/, 'gkk', 'write'],
+  [['POST'], /^\/api\/planning\/gkk-folder\/match$/, 'gkk', 'write'],
+  // "Kaynak dosyadan yenile" / "Excel ice al" GKK sekmesinden de (kalite rolu icin, 2026-11-25): bu uclar
+  // PAYLASILAN (urun kartlari/siparisler/ilk onay/is emirleri/program eslemeyi de etkileyebilir) - admin
+  // disinda SADECE 'gkk' yazma yetkisi olanlar kullanabilir (dashboard/planning-view.js `gkkYazar`, yalniz
+  // GKK sekmesindeyken dugmeleri gosterir); admin'in ayni tek tiklamasi da zaten birden fazla alani birden
+  // guncelliyor, bu yuzden risk kabul edildi.
+  [['GET'], /^\/api\/planning\/sources$/, 'gkk', 'write'],
+  [['PUT'], /^\/api\/planning\/sources\/dir$/, 'gkk', 'write'],
+  [['POST'], /^\/api\/planning\/sources\/refresh$/, 'gkk', 'write'],
+  [['POST'], /^\/api\/planning\/import$/, 'gkk', 'write'],
 
   // ilk onay raporu (EYS.FR.013): okuma herkese, usta is emrinden numara ALABILIR (elle kayit/duzelt/sil/taban yonetici)
   [['GET'], /^\/api\/planning\/first-approvals$/, 'ilkonay', 'read'],
@@ -117,8 +152,18 @@ export const SCREEN_ROUTES = Object.freeze([
   // olcum cihazlari takip (EYS.LS.006): okuma/ekleme/duzenleme role'e; silme ve Excel'den toplu iceri aktarma kayitsiz -> admin
   [['GET'], /^\/api\/planning\/devices$/, 'olcucihazlari', 'read'],
   [['POST'], /^\/api\/planning\/devices$/, 'olcucihazlari', 'write'],
+  // filtre acilir kutulari (cihaz tanimi/bolum) ve "yedegi var mi" (2026-12-03): okuma, liste ile ayni yetki.
+  [['GET'], /^\/api\/planning\/devices\/names$/, 'olcucihazlari', 'read'],
+  [['GET'], /^\/api\/planning\/devices\/departments$/, 'olcucihazlari', 'read'],
+  [['GET'], /^\/api\/planning\/devices\/\d{1,12}\/similar$/, 'olcucihazlari', 'read'],
   [['GET'], /^\/api\/planning\/devices\/\d{1,12}$/, 'olcucihazlari', 'read'],
   [['PUT'], /^\/api\/planning\/devices\/\d{1,12}$/, 'olcucihazlari', 'write'],
+  // cihaza baglanan PDF (kalibrasyon sertifikasi vb., 2026-11-25): numune takibin addDrawing/deleteDrawing'iyle
+  // AYNI desen - ekle/kaldir da (admin'e kilitlenmeden) 'olcucihazlari' yazma yetkisiyle.
+  [['GET'], /^\/api\/planning\/devices\/\d{1,12}\/files$/, 'olcucihazlari', 'read'],
+  [['POST'], /^\/api\/planning\/devices\/\d{1,12}\/files$/, 'olcucihazlari', 'write'],
+  [['GET'], /^\/api\/planning\/device-files\/\d{1,12}$/, 'olcucihazlari', 'read'],
+  [['DELETE'], /^\/api\/planning\/devices\/\d{1,12}\/files\/\d{1,12}$/, 'olcucihazlari', 'write'],
 
   // takim ve pens takip (EYS.LS.026 + Takim Uclari/Tutuculari): okuma/ekleme/duzenleme role'e; silme ve Excel iceri aktarma kayitsiz -> admin
   [['GET'], /^\/api\/planning\/tool-items$/, 'takimtakip', 'read'],
@@ -132,6 +177,8 @@ export const SCREEN_ROUTES = Object.freeze([
   [['GET'], /^\/api\/planning\/maintenance$/, 'bakim', 'read'],
   [['GET'], /^\/api\/planning\/maintenance\/assets\/\d{1,12}\/logs$/, 'bakim', 'read'],
   [['POST'], /^\/api\/planning\/maintenance\/assets\/\d{1,12}\/logs$/, 'bakim', 'write'],
+  // EYS.FR.016 haftalik/aylik tik kutulari ("Gecmis" penceresindeki izgara, 2026-12-03): liste ile ayni okuma yetkisi.
+  [['GET'], /^\/api\/planning\/maintenance\/assets\/\d{1,12}\/items\/\d{1,12}\/grid$/, 'bakim', 'read'],
 
   // olcu raporlari: HER ZAMAN salt okunur (girisler tezgah basindan / `tezgahbasi` ekranindan yapilir)
   [['GET'], /^\/api\/planning\/measure-reports$/, 'olcuraporlari', 'read'],
@@ -155,6 +202,11 @@ export const SCREEN_ROUTES = Object.freeze([
   [['GET'], /^\/api\/planning\/drawing-tracking$/, 'teknikresim', 'read'],
   [['GET'], /^\/api\/planning\/drawing-tracking\/customers$/, 'teknikresim', 'read'],
   [['PUT'], /^\/api\/planning\/drawing-tracking\/[^/]+$/, 'teknikresim', 'write'],
+  // dar uc: bir urunun CIZIM dosyalari (satira basinca PDF acma + "Duzenle" dosya listesi) - 'urunler' okuma GEREKMEZ.
+  [['GET'], /^\/api\/planning\/drawing-tracking\/[^/]+\/files$/, 'teknikresim', 'read'],
+  // "Duzenle" penceresinden ELLE teknik resim (PDF) yukleme (2026-11-25, kullanici istegi): klasorden
+  // eslemeyle AYNI yan etkiler (rev no + is emirlerine baglanma), bkz. Planning#addProductDrawing.
+  [['POST'], /^\/api\/planning\/products\/[^/]+\/drawings$/, 'teknikresim', 'write'],
 
   [['GET'], /^\/api\/planning\/orders$/, 'siparisler', 'read'],
   [['GET'], /^\/api\/planning\/orders\/lines$/, 'siparisler', 'read'],
@@ -170,10 +222,18 @@ export const SCREEN_ROUTES = Object.freeze([
   [['GET'], /^\/api\/planning\/material(?:\/.*)?$/, 'hammadde', 'read'],
   [['POST'], /^\/api\/planning\/material\/mikro\/(?:transfer|virman)-preview$/, 'hammadde', 'read'],
   [['POST'], /^\/api\/planning\/material\/fis(?:\/undo)?$/, 'hammadde', 'write'],
+  // sarfiyat/fis ekranindan gizle/geri getir (is emri KAYDI SILINMEZ, yalniz bu rapordan cikar): fis yazma yetkisiyle AYNI
+  [['POST'], /^\/api\/planning\/material\/consumption\/(?:hide|unhide)$/, 'hammadde', 'write'],
   [['POST'], /^\/api\/planning\/material\/mikro\/(?:transfer|virman)-send$/, 'hammadde', 'write'],
   // hammadde karantinasi (yanlis teslimat): olustur/yeniden dene/iade yazma; silme kayitsiz -> admin (diger karantina/takip ozellikleriyle AYNI "idari islemler admin'e" deseni)
   [['POST'], /^\/api\/planning\/material\/quarantine$/, 'hammadde', 'write'],
   [['POST'], /^\/api\/planning\/material\/quarantine\/\d{1,12}\/(?:retry-transfer|return)$/, 'hammadde', 'write'],
+  // hammadde sayimi (fiziksel sayim -> taslak -> onay -> Mikro stok virman fisi): yukleme/duzenle/onay/red/gonderme yazma; okuma (liste/ayrinti/onizleme) yukaridaki genel GET kuralindan geliyor
+  [['POST'], /^\/api\/planning\/material\/stock-count$/, 'hammadde', 'write'],
+  [['PUT'], /^\/api\/planning\/material\/stock-count\/lines\/\d{1,12}$/, 'hammadde', 'write'],
+  [['POST'], /^\/api\/planning\/material\/stock-count\/\d{1,12}\/(?:approve-matched|send-all)$/, 'hammadde', 'write'],
+  [['POST'], /^\/api\/planning\/material\/stock-count\/lines\/\d{1,12}\/(?:approve|reject|send)$/, 'hammadde', 'write'],
+  [['DELETE'], /^\/api\/planning\/material\/stock-count\/\d{1,12}$/, 'hammadde', 'write'],
   [['GET'], /^\/api\/planning\/efficiency(?:\.csv)?$/, 'verimlilik', 'read'],
   [['GET'], /^\/api\/planning\/downtime-report(?:\.csv)?$/, 'verimlilik', 'read'],
   [['POST'], /^\/api\/planning\/schedule\/apply$/, 'cizelgeleme', 'write'],
@@ -187,7 +247,7 @@ export const SCREEN_ROUTES = Object.freeze([
 /**
  * @param {string} method
  * @param {string} pathname
- * @returns {'public'|'local'|'viewer'|'admin'|{screen: string, level: 'read'|'write'}}
+ * @returns {'public'|'local'|'viewer'|'admin'|{screen: string|string[], level: 'read'|'write'}}
  */
 export function classify(method, pathname) {
   const m = String(method).toUpperCase();

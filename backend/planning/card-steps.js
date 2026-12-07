@@ -5,6 +5,7 @@
  * Tek tanım: dashboard/planning-card.js aynı listeyi kullanır (`card-steps.test.js` ikisinin eşitliğini sınar).
  */
 import { PlanningError } from './errors.js';
+import { text, number } from './fields.js';
 
 export const CARD_STEPS = Object.freeze([
   Object.freeze({ key: 'wash', label: 'YIKAMA', to: 'Yıkamaya gidecek', done: 'Yıkandı' }),
@@ -47,6 +48,18 @@ export function parseReject(input) {
   return input;
 }
 
+/**
+ * Kartı basarken "Ek işlem var mı?" seçimi (2026-12-03, kullanıcı isteği — verimlilik hesabında kullanılır):
+ * yoksa false; verilmişse boolean olmalı (aksi 400). Kartta BİR KEZ "Var" işaretlenen ürün, `products.has_extra_process`'e
+ * KALICI olarak yazılır (`Planning#issueCard`); "Hayır" bu kaydı SİLMEZ (yalnız pozitif sinyal yazılır).
+ * @returns {boolean}
+ */
+export function parseHasExtraProcess(input) {
+  if (input === undefined || input === null) return false;
+  if (typeof input !== 'boolean') throw new PlanningError('"Ek işlem var mı" işareti (hasExtraProcess) doğru/yanlış (true/false) olmalı.', 400);
+  return input;
+}
+
 /** `{washTo: true, ...}` -> `{wash_to: 1, ...}` (sütun adlarıyla). */
 export const stepsToColumns = (steps) => Object.fromEntries(STEP_KEYS.map((k) => [columnOf(k), steps[k] ? 1 : 0]));
 
@@ -54,4 +67,30 @@ export const stepsToColumns = (steps) => Object.fromEntries(STEP_KEYS.map((k) =>
 export function stepsText(steps) {
   if (!steps) return '';
   return CARD_STEPS.flatMap((s) => [steps[`${s.key}To`] ? s.to : null, steps[`${s.key}Done`] ? s.done : null]).filter(Boolean).join(' · ');
+}
+
+/**
+ * Kartta PROBLEM OLUNCA yazılacak 3 isteğe bağlı alan (2026-11-24, kullanıcı isteği — kullanıcının kendi örneği:
+ * "Geçer mastardan geçmeyenler var, sıkı geçenler var", "Solihan vardiyayı aldıktan sonra fark etti (252 adet)"):
+ * hata sebebi (serbest metin), yeniden işlem adedi, hurda adedi. Kart basılırken BOŞ geçilebilir — sorun çoğu zaman
+ * DAHA SONRA, vardiya değişince fark ediliyor; bu yüzden `Planning.reportCrateIssue` ile kart basıldıktan SONRA da
+ * ayrıca kaydedilebilir/düzeltilebilir. Hepsi `null` dönebilir (bilinmiyor/sorun yok).
+ * @returns {{issueReason: string|null, reworkQty: number|null, scrapQty: number|null}}
+ */
+export function parseIssueFields(input = {}) {
+  return {
+    issueReason: text(input.issueReason, 'Hata sebebi', 300),
+    reworkQty: number(input.reworkQty, 'Yeniden işlem adedi', { max: 1_000_000, integer: true, allowZero: true }),
+    scrapQty: number(input.scrapQty, 'Hurda adedi', { max: 1_000_000, integer: true, allowZero: true }),
+  };
+}
+
+/** `{issueReason, reworkQty, scrapQty}` -> veritabanı sütunları. */
+export const issueFieldsToColumns = (f) => ({ issue_reason: f.issueReason, rework_qty: f.reworkQty, scrap_qty: f.scrapQty });
+
+/** Okunur metin: "Hata: sıkı geçiyor · Yeniden işlem 5 · Hurda 2" (hiçbiri dolu değilse boş). */
+export function issueFieldsText(f) {
+  if (!f) return '';
+  return [f.issueReason ? `Hata: ${f.issueReason}` : null, f.reworkQty != null ? `Yeniden işlem ${f.reworkQty}` : null, f.scrapQty != null ? `Hurda ${f.scrapQty}` : null]
+    .filter(Boolean).join(' · ');
 }

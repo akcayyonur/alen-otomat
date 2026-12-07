@@ -24,12 +24,19 @@ function resultHtml(r) {
   if (r.scanned === 0) head = `<div class="notice notice-sim"><b>Klasörde dosya yok.</b> Kalite raporu PDF'lerini şu klasöre koyun: <span class="mono">${escapeHtml(r.dir)}</span></div>`;
   else if (r.reports === 0) head = `<div class="notice"><b>Yeni eşleme yok.</b> ${n(r.scanned)} dosya tarandı; ${n(r.alreadyHad)} rapor numarasında kalite raporu zaten var.</div>`;
   else head = `<div class="notice"><b>${n(r.reports)} rapor numarasına kalite raporu bağlandı</b> (${n(r.scanned)} dosya tarandı).</div>`;
+  const t = r.tolerances ?? { learned: [], skippedOld: [], unmatched: [], unreadable: [] };
+  const tolHead = t.learned.length > 0 ? `<div class="notice"><b>${n(t.learned.length)} .xlsx dosyasından gerçekte kullanılmış tolerans öğrenildi.</b></div>` : '';
   return head +
     list('Bağlananlar', r.attached, (a) => `<b>${escapeHtml(a.reportNo)}</b> — ${escapeHtml(a.files.join(', '))}`, r.reports) +
     list('Eşleşmeyen dosyalar', r.unmatched, (u) => `<span class="mono">${escapeHtml(u.name)}</span> — ${escapeHtml(u.reason)}`, r.unmatchedTotal) +
     list('Kabul edilmeyen dosyalar', r.rejected, (u) => `<span class="mono">${escapeHtml(u.name)}</span> — ${escapeHtml(u.error)}`) +
     list('Hâlâ kalite raporu olmayan rapor numaraları', r.missing.sample, (reportNo) => escapeHtml(reportNo), r.missing.total) +
-    (r.truncated ? '<p class="notice notice-sim">Klasör çok büyük: ilk 20.000 girdi tarandı.</p>' : '');
+    (r.truncated ? '<p class="notice notice-sim">Klasör çok büyük: ilk 20.000 girdi tarandı.</p>' : '') +
+    '<h4 class="sub">Tolerans öğrenme (.xlsx EYS.FR.006)</h4>' + tolHead +
+    list('Tolerans öğrenilen hammaddeler', t.learned, (l) => `<b>${escapeHtml(l.reportNo)}</b> — ${escapeHtml(l.materials.join(', '))} <small class="hint">(${escapeHtml(l.sourceFile)})</small>`) +
+    list('Eski biçim (.xls), atlandı', t.skippedOld, (name) => `<span class="mono">${escapeHtml(name)}</span>`) +
+    list('Eşleşmeyen .xlsx dosyaları', t.unmatched, (u) => `<span class="mono">${escapeHtml(u.name)}</span> — ${escapeHtml(u.reason)}`) +
+    list('Okunamayan .xlsx dosyaları', t.unreadable, (u) => `<span class="mono">${escapeHtml(u.name)}</span> — ${escapeHtml(u.error)}`);
 }
 
 /** @param {{onDone?: () => void}} [opts] onDone: eşleme yapılınca (liste tazelensin) */
@@ -43,7 +50,9 @@ export function openGkkFolderDialog({ onDone = () => {} } = {}) {
       '<p class="hint">Hammaddenin üretici kalite sertifikası (GKK) <b>PDF</b> dosyalarını bu klasöre koyun (alt klasör olabilir). Dosya adında ' +
       '<b>o teslimatın GK rapor numarası</b> yazmalı (ör. <span class="mono">AA24 X 13 - PB3 - GK25.093.pdf</span>) — listedeki rapor numarasıyla eşleşen kısım bulunur. ' +
       'Aynı rapor numarasını paylaşan kayıtlar aynı dosyayı görür; <b>aynı hammaddenin farklı rapor numaraları (ayrı teslimat) ayrı dosya sayılır.</b> ' +
-      '<b>Tek seferliktir:</b> zaten kalite raporu olan rapor numarasına yeniden dokunulmaz.</p>' +
+      '<b>PDF eşlemesi tek seferliktir:</b> zaten kalite raporu olan rapor numarasına yeniden dokunulmaz.</p>' +
+      '<p class="hint">Aynı klasördeki <b>EYS.FR.006 (.xlsx)</b> dosyaları, hammadde cinsi için <b>gerçekte kullanılmış toleransı</b> öğrenir (kalite kontrol onayı ekranında EYS.TL.001 tablosundan ' +
+      'önce önerilir, yine de elle değiştirilebilir). PDF eşlemesinin aksine bu öğrenme <b>her taramada tazelenir</b> — eski <b>.xls</b> dosyaları hiç okunamaz, yalnız bilgi amaçlı sayılır.</p>' +
       '<p class="hint"><b>Önemli:</b> sunucu bir Windows görevi olarak çalışır; ağ paylaşımı (<span class="mono">\\\\sunucu\\paylasim</span>) ona kapalı olabilir. Mümkünse <b>yerel bir klasör</b> kullanın.</p>' +
       `${message ? `<p class="notice">${escapeHtml(message)}</p>` : ''}` +
       '<div class="pl-bar"><label class="fld-inline" style="flex:1">Klasör yolu ' +

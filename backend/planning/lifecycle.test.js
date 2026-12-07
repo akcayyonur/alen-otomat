@@ -78,16 +78,43 @@ test('ilerleme: adet, vardiya kirilimi, olculen sure, program capraz denetimi, s
   assert.match(metin, /sayaç sıçraması/);
   assert.match(metin, /veri kopukluğundan sonra/);
   assert.deepEqual(r.eta, { ms: now + 11 * 60_000, basis: 'aralik', lateRisk: false });
+  assert.equal(r.overdue, false, 'termin yok: ne riskli ne gecti');
   assert.equal(r.live.programStatus, 'esli');
 
-  // termin gecmisse risk; hiz bilgisi yoksa planlanana dusulur
+  // termin COKTAN gecmisse "gecti" (daha agir, kirmizi) - artik ayrica "riskli" (turuncu) sayilmaz, ikisi birbirini dislar
   const gec = computeProgress({
     wo: { codeKey: 'SR001.013', targetQty: 20, plannedSec: 27, dueDate: day(0, 0, 0, 11) }, events, programMap, hasMapping: true, from: day(18, 50), to: now, open: true, now,
   });
-  assert.equal(gec.eta.lateRisk, true);
+  assert.equal(gec.overdue, true);
+  assert.equal(gec.eta.lateRisk, false, '"gecti" iken ayrica riskli isaretlenmez');
   const hizsiz = computeProgress({ wo: { codeKey: 'SR001.013', targetQty: 20, plannedSec: 27, dueDate: null }, events: [], programMap, hasMapping: true, from: now, to: now, open: true, now });
   assert.deepEqual(hizsiz.eta, { ms: now + 20 * 27_000, basis: 'plan', lateRisk: false });
   assert.equal(hizsiz.produced, 0);
+});
+
+test('tahmini bitis: "riskli" (turuncu, termin henuz gecmedi ama mevcut hizla +1 gun asilacak) ile "gecti" (kirmizi, termin tarihinin kendisi coktan gecmis) birbirini dislar', () => {
+  const DAY = 24 * 3600_000;
+  const now = day(10);
+  const programMap = new Map();
+  // cok parca kaldi, cevrim uzun: mevcut hizla eta gunler sonra. Termin YARIN (henuz gecmedi) ama eta termin+1 gunu asiyor -> riskli.
+  const wo = { codeKey: 'SR001.013', targetQty: 1000, plannedSec: 3600, dueDate: now + DAY };
+  const r = computeProgress({ wo, events: [], programMap, hasMapping: true, from: now, to: now, open: true, now });
+  assert.equal(r.remaining, 1000);
+  assert.ok(r.eta.ms > wo.dueDate + DAY, 'mevcut hizla cok gec bitecek');
+  assert.equal(r.overdue, false, 'termin henuz gecmedi (yarin)');
+  assert.equal(r.eta.lateRisk, true, 'mevcut hizla termin + 1 gunu asacak');
+
+  // termin DUN gecti -> artik "gecti" (eta hala cok uzak olsa da riskli AYRICA isaretlenmez, daha agir durum oncelikli)
+  const gectiWo = { ...wo, dueDate: now - DAY };
+  const r2 = computeProgress({ wo: gectiWo, events: [], programMap, hasMapping: true, from: now, to: now, open: true, now });
+  assert.equal(r2.overdue, true);
+  assert.equal(r2.eta.lateRisk, false);
+
+  // hiz/plan verisi hic yoksa eta hesaplanamaz, ama termin coktan gectiyse "gecti" ETA'DAN BAGIMSIZ tespit edilir
+  const hizsizWo = { codeKey: 'SR001.013', targetQty: 1000, plannedSec: null, dueDate: now - DAY };
+  const r3 = computeProgress({ wo: hizsizWo, events: [], programMap, hasMapping: true, from: now, to: now, open: true, now });
+  assert.equal(r3.eta, null, 'hiz/plan verisi yok: eta hesaplanamaz');
+  assert.equal(r3.overdue, true, 'ETA olmasa da termin gectiyse gecti');
 });
 
 test('numune: ilk N adedin olculen ortalamasi; tamamlaninca ve fark varsa urun karti onerisi, kendiliginden yazilmaz', () => {
@@ -286,6 +313,91 @@ test('tezgah duzelt: UretIMDE is emrini DOGRU tezgaha tasir; eski sayim kaybolur
   // bitmis/iptal is emrinde reddedilir
   p.finishWorkOrder(c.no, {}, { now: day(9, 10) });
   assert.throws(() => p.reassignMachine(c.no, { machineId: 'CNC-03' }), /önce "Üretime geri al"/);
+});
+
+/* -------------------------------------------------- duraklat / devam ettir (ara verme, 2026-12-07) */
+
+test('duraklat: yalniz UretIMDE\'den; tezgah SERBEST kalir (machineWindows\'tan duser), acik kasa otomatik kapanir', () => {
+  const { p, st } = kur();
+  const a = yeni(p);
+  assert.throws(() => p.pauseWorkOrder(a.no, {}, { now: NOW }), /henüz başlatılmadı/);
+
+  p.startWorkOrder(a.no, { startAt: day(7) }, { now: day(7, 30) });
+  st.events.push(ev(day(7, 15), 5));
+  const kasa = p.openCrate(a.no, { person: 'Ayşe' }, { now: day(8) });
+
+  const r = p.pauseWorkOrder(a.no, { note: 'acil siparis' }, { by: 'ortak', now: day(8) });
+  assert.equal(r.status, 'duraklatildi');
+  assert.deepEqual([r.progress.produced, r.progress.paused, r.progress.open, r.progress.eta, r.progress.live], [5, true, false, null, null]);
+  assert.ok(r.warnings.some((w) => /otomatik kapatıldı/.test(w)), 'acik kasa otomatik kapandi');
+  assert.equal(p.getCrate(kasa.id, { now: day(8) }).state, 'kapali');
+  assert.match(r.events.find((e) => e.kind === 'duraklatildi')?.detail, /5 adet şu ana kadar · acil siparis/);
+
+  // tezgah serbest: AYNI tezgahta baska bir is emri baslatilabilir (eskiden 'machine-busy' verirdi)
+  const b = yeni(p);
+  assert.equal(p.startWorkOrder(b.no, {}, { now: day(8, 5) }).machineId, 'CNC-01');
+
+  assert.throws(() => p.pauseWorkOrder(a.no, {}, { now: day(8, 10) }), /zaten duraklatılmış/);
+  assert.throws(() => p.pauseWorkOrder('2026999999', {}, { now: day(8, 10) }), (e) => e.status === 404);
+});
+
+test('devam ettir: AYNI tezgahta, mesgulse/cakisiyorsa reddedilir; adet duraklama haric dogru birikir (canli ve bitirince)', () => {
+  const { p, st } = kur();
+  const a = yeni(p, { targetQty: 100 });
+  p.startWorkOrder(a.no, { startAt: day(7) }, { now: day(7, 30) });
+  st.events.push(ev(day(7, 15), 50));
+  p.pauseWorkOrder(a.no, {}, { now: day(8) });
+
+  assert.throws(() => p.resumeWorkOrder('2026999999', {}, { now: day(8) }), (e) => e.status === 404);
+  assert.throws(() => p.resumeWorkOrder(a.no, { resumeAt: day(7, 30) }, { now: day(9) }), /duraklatma anından sonra/);
+
+  // o ara AYNI tezgahta baska bir is emri uretimde: devam ettirilemez
+  const b = yeni(p);
+  p.startWorkOrder(b.no, {}, { now: day(8, 5) });
+  st.events.push(ev(day(8, 10), 7)); // acil isin uretimi - A'nin duraklama araliginda
+  assert.throws(() => p.resumeWorkOrder(a.no, {}, { now: day(8, 20) }), (e) => e.code === 'machine-busy' && e.message.includes(b.no));
+
+  p.finishWorkOrder(b.no, { endAt: day(8, 30) }, { now: day(8, 30) });
+  assert.throws(() => p.resumeWorkOrder(a.no, { resumeAt: day(8, 15) }, { now: day(8, 30) }), (e) => e.code === 'overlap', 'B\'nin bitisinden once devam edemez');
+
+  const r = p.resumeWorkOrder(a.no, { resumeAt: day(8, 30), person: 'Mehmet' }, { by: 'ortak', now: day(8, 30) });
+  assert.equal(r.status, 'uretimde');
+  assert.equal(r.machineId, 'CNC-01', 'tezgah DEGISMEZ (farkli tezgaha tasima bu ozellikte yok)');
+  assert.equal(r.startedAt, day(7), 'baslangic DEGISMEZ');
+  assert.match(r.events.find((e) => e.kind === 'devam-ettirildi')?.detail, /Mehmet/);
+
+  st.events.push(ev(day(8, 45), 20)); // A devam edince kendi uretimi
+  assert.equal(p.getWorkOrder(a.no, { now: day(9) }).progress.produced, 70, '50 (oncesi) + 20 (sonrasi); B\'nin urettigi 7 adet SAYILMADI');
+  assert.equal(p.finishWorkOrder(a.no, { endAt: day(9) }, { now: day(9) }).progress.produced, 70, 'bitirince de AYNI toplam dondurulur');
+});
+
+test('iptal: duraklatilmis is emri de iptal edilebilir, o ana kadarki (duraklama haric) adet dondurulur', () => {
+  const { p, st } = kur();
+  const a = yeni(p);
+  p.startWorkOrder(a.no, { startAt: day(7) }, { now: day(7, 30) });
+  st.events.push(ev(day(7, 15), 3));
+  p.pauseWorkOrder(a.no, {}, { now: day(8) });
+
+  const b = yeni(p);
+  p.startWorkOrder(b.no, {}, { now: day(8, 5) });
+  st.events.push(ev(day(8, 10), 9)); // B'nin uretimi - A'nin duraklama araliginda, A'ya sayilmamali
+
+  const c = p.cancelWorkOrder(a.no, { reason: 'musteri vazgecti', now: day(8, 15) });
+  assert.equal(c.status, 'iptal');
+  assert.equal(c.progress.frozen, true);
+  assert.equal(c.progress.produced, 3, 'B\'nin urettigi 9 adet A\'ya sayilmadi');
+});
+
+test('shopOverview: duraklatilan is emri "paused" alaninda gorunur, tezgah "active" degil', () => {
+  const { p, st } = kur();
+  const a = yeni(p, { targetQty: 100 });
+  p.startWorkOrder(a.no, { startAt: day(7) }, { now: day(7, 30) });
+  st.events.push(ev(day(7, 15), 25));
+  p.pauseWorkOrder(a.no, { note: 'acil' }, { now: day(8) });
+
+  const m = p.shopOverview({ now: day(8, 5) }).machines.find((x) => x.id === 'CNC-01');
+  assert.equal(m.active, null, 'tezgah artik serbest');
+  assert.deepEqual(m.paused, { no: a.no, stockCode: 'SR001.013', productName: 'TEST SOMUN A', targetQty: 100, produced: 25, pct: 25, pausedAt: day(8), pauseReason: 'acil' });
 });
 
 test('elle bitirme: hic baslatilmamis eski is emri GERIYE DONUK bitirilir (adet elle, telemetriden SAYILMAZ); geri alinca PLANLANDI\'ya doner, UretIMDE\'ye degil', () => {
@@ -577,6 +689,21 @@ test('HTTP: baslat / bitir / geri al uclari ve hata kodlari', async () => {
     assert.equal(duzelt.status, 200, JSON.stringify(duzelt.json));
     assert.equal(duzelt.json.machineId, 'CNC-03');
     assert.equal((await j(`/api/planning/work-orders/${a.no}/reassign-machine`, 'POST', { machineId: 'YOK-99' })).status, 400);
+
+    // duraklat / devam ettir: tezgah serbest kalir, baska is emri ayni tezgahta baslatilabilir (CNC-01 bu noktada bos: A, CNC-03'e tasindi)
+    const d = (await j('/api/planning/work-orders', 'POST', { stockCode: 'SR001.013', targetQty: 20, machineId: 'CNC-01' })).json;
+    await j(`/api/planning/work-orders/${d.no}/start`, 'POST', {});
+    const pause = await j(`/api/planning/work-orders/${d.no}/pause`, 'POST', { note: 'acil siparis' });
+    assert.equal(pause.status, 200, JSON.stringify(pause.json));
+    assert.equal(pause.json.status, 'duraklatildi');
+    const e = (await j('/api/planning/work-orders', 'POST', { stockCode: 'SR001.013', targetQty: 20, machineId: 'CNC-01' })).json;
+    assert.equal((await j(`/api/planning/work-orders/${e.no}/start`, 'POST', {})).status, 200, 'CNC-01 serbest kaldi');
+    assert.equal((await j(`/api/planning/work-orders/${d.no}/resume`, 'POST', {})).json.code, 'machine-busy', 'E hala uretimde');
+    await j(`/api/planning/work-orders/${e.no}/finish`, 'POST', {});
+    const resume = await j(`/api/planning/work-orders/${d.no}/resume`, 'POST', { person: 'Mehmet' });
+    assert.equal(resume.status, 200, JSON.stringify(resume.json));
+    assert.equal(resume.json.status, 'uretimde');
+    assert.equal((await j(`/api/planning/work-orders/${d.no}/resume`, 'POST', {})).status, 409, 'zaten uretimde');
 
     // elle bitirme: hic baslatilmamis is emri geriye donuk, adet elle
     const c = (await j('/api/planning/work-orders', 'POST', { stockCode: 'SR001.013', targetQty: 5, machineId: 'CNC-01' })).json;

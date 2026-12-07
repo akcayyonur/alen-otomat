@@ -109,10 +109,32 @@ test('iceri aktarma: gercek Excel gibi B/C sutunlari TERS olsa da, hangi sutun g
   assert.equal(a.musteri, 'AYVAZ');
   assert.equal(a.koliIciAdet, 500);
   assert.equal(a.katSayisi, '7 X 273');
+  assert.equal(a.koliAgirligiKg, 12.5, 'KOLİ AĞIRLIĞI (KG) gerçek sayısal hücreden doğru okunmalı (binlik ayracı sanılıp bozulmamalı)');
 
   const b = p.packingSpecs.find('SR002.014');
   assert.equal(b.koliIciAdet, 138);
   assert.equal(b.katSayisi, null, '"X" yer tutucu null oldu');
+  assert.equal(b.koliAgirligiKg, 22);
+  p.close();
+});
+
+test('iceri aktarma: KOLİ AĞIRLIĞI (KG) gercek sayisal hucreden "." binlik ayraci SANILMADAN okunur (2026-11-26, gercek EYS.LS.005 dosyasiyla bulundu)', () => {
+  // readXlsx gercek sayisal hucreleri nokta-ondalik METNE cevirir (ör. 17.55); eski kod bunu number()'a (Turkce
+  // "." = binlik ayraci) verdigi icin "17.55" -> "1755" olup 500 siniri asip HER satir reddediliyordu.
+  const p = kur();
+  const buf = xlsxOf([{
+    name: 'Sayfa1',
+    rows: [
+      PACKING_HEADERS,
+      swappedRow({ alenKod: 'SR001.013', musteriKod: '601335141025', agirlik: 17.55 }),
+      swappedRow({ alenKod: 'SR002.014', musteriKod: '601ADN601179', agirlik: 11.93 }),
+    ],
+  }]);
+  const r = p.packingSpecs.importXlsx(buf, { now: at(10) });
+  assert.equal(r.matched, 2);
+  assert.deepEqual(r.warnings, []);
+  assert.equal(p.packingSpecs.find('SR001.013').koliAgirligiKg, 17.55);
+  assert.equal(p.packingSpecs.find('SR002.014').koliAgirligiKg, 11.93);
   p.close();
 });
 

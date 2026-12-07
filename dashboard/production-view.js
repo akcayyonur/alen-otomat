@@ -8,7 +8,7 @@
  * (kontrolcunun cevrim sayacinin parca artmadan onceki tepe degeri); bilinmiyorsa yazilmaz.
  * Izleyici (viewer) rolu de gorur: tezgah ag bilgisi icermez.
  */
-import { escapeHtml, num, dur } from './format.js';
+import { escapeHtml, num, dur, matchesSearch } from './format.js';
 import { api } from './lib-common.js';
 import { lineChart, barChart } from './charts.js';
 
@@ -259,9 +259,10 @@ const PRESETS = [
   { key: 'yesterday', label: 'Dün' },
   { key: 'last7', label: 'Son 7 gün' },
   { key: 'last30', label: 'Son 30 gün' },
+  { key: 'allTime', label: 'Tüm zamanlar' },
 ];
 
-/** @type {{host: HTMLElement, from: string|null, to: string|null, machine: string, mode: string, data: any, runs: any, sig: string, seq: number, timer: any}|null} */
+/** @type {{host: HTMLElement, from: string|null, to: string|null, machine: string, mode: string, data: any, runs: any, sig: string, seq: number, timer: any, productFilter: string}|null} */
 let view = null;
 
 /** Rapor ekranindan cikilinca zamanlayici durur ve sonraki giriste taze kurulur. */
@@ -272,7 +273,7 @@ export function resetProductionView() {
 
 export function renderProduction(host) {
   resetProductionView();
-  const v = { host, from: null, to: null, machine: '', mode: 'makine', data: null, runs: null, sig: '', seq: 0, timer: null };
+  const v = { host, from: null, to: null, machine: '', mode: 'makine', data: null, runs: null, sig: '', seq: 0, timer: null, productFilter: '' };
   view = v;
   host.innerHTML =
     '<section class="dt-block">' +
@@ -317,6 +318,12 @@ export function renderProduction(host) {
       v.machine = ev.target.value;
       load(true);
     }
+  };
+  // Urun arama: zaten yuklu satirlari DOM'da suzer (sunucuya gitmez) — yeniden cizim gerekmez, imlec/odak bozulmaz.
+  host.oninput = (ev) => {
+    if (ev.target.dataset?.role !== 'prod-filter') return;
+    v.productFilter = ev.target.value;
+    for (const tr of v.host.querySelectorAll('[data-fkey]')) tr.hidden = !matchesSearch(tr.dataset.fkey, v.productFilter);
   };
 
   v.timer = setInterval(() => { if (view === v && !host.hidden && host.isConnected) load(false); }, REFRESH_MS);
@@ -409,7 +416,7 @@ function drawBody() {
     body.innerHTML = summary + '<p class="empty">Bu aralıkta sayılan parça yok.</p>' + notesHtml(d);
     return;
   }
-  body.innerHTML = summary + chartFigureHtml(v, d) + (v.mode === 'urun' ? productTable(d) : v.mode === 'gunluk' ? dayTable(d) : machineTable(d)) + notesHtml(d);
+  body.innerHTML = summary + chartFigureHtml(v, d) + (v.mode === 'urun' ? productTable(d, v.productFilter) : v.mode === 'gunluk' ? dayTable(d) : machineTable(d)) + notesHtml(d);
   drawReportCharts(body, v, d);
 }
 
@@ -489,14 +496,17 @@ function machineTable(d) {
     totalRow(d, d.byMachine, 'Tüm tezgahlar') + '</table></div>';
 }
 
-function productTable(d) {
-  const rows = d.byProduct.map((p) =>
-    `<tr><td class="mono">${escapeHtml(programText(p.program))}</td>` +
-    d.shifts.map((s) => `<td class="num">${qtyCell(p.shifts[s.id])}</td>`).join('') +
-    `<td class="num">${qtyCell(p.total)}</td><td class="num">${rangeText(p.total)}</td>` +
-    `<td>${p.machines.map((m) => `<a href="#/tezgah/${encodeURIComponent(m.machineId)}">${escapeHtml(m.machineId)}</a> <span class="prod-time">(${num(m.qty)})</span>`).join(', ')}</td></tr>`).join('');
+function productTable(d, filter = '') {
+  const rows = d.byProduct.map((p) => {
+    const key = programText(p.program);
+    return `<tr data-fkey="${escapeHtml(key)}"${filter && !matchesSearch(key, filter) ? ' hidden' : ''}><td class="mono">${escapeHtml(key)}</td>` +
+      d.shifts.map((s) => `<td class="num">${qtyCell(p.shifts[s.id])}</td>`).join('') +
+      `<td class="num">${qtyCell(p.total)}</td><td class="num">${rangeText(p.total)}</td>` +
+      `<td>${p.machines.map((m) => `<a href="#/tezgah/${encodeURIComponent(m.machineId)}">${escapeHtml(m.machineId)}</a> <span class="prod-time">(${num(m.qty)})</span>`).join(', ')}</td></tr>`;
+  }).join('');
   const total = d.byProduct.reduce((a, p) => a + p.total.qty, 0);
-  return '<div class="table-wrap table-wrap-tall"><table class="tbl tbl-prod"><thead><tr><th>Program (ürün)</th>' +
+  return (d.byProduct.length > 1 ? `<div class="pl-bar"><input type="search" class="pl-search" data-role="prod-filter" value="${escapeHtml(filter)}" placeholder="Program/ürün ara…" aria-label="Ürün ara" autocomplete="off"></div>` : '') +
+    '<div class="table-wrap table-wrap-tall"><table class="tbl tbl-prod"><thead><tr><th>Program (ürün)</th>' +
     d.shifts.map((s) => shiftHead(d, s, d.to)).join('') +
     '<th class="num">Toplam</th><th class="num">En kısa – en uzun</th><th>Üretildiği tezgahlar</th></tr></thead><tbody>' + rows + '</tbody>' +
     `<tfoot><tr class="prod-total"><td>Toplam</td>${d.shifts.map((s) => `<td class="num">${qtyCell(stat(sumShift(d.byProduct, s.id)), { time: false })}</td>`).join('')}` +

@@ -192,6 +192,7 @@ const STATIC_FILES = {
   '/planning-drawing-tracking.js': ['../dashboard/planning-drawing-tracking.js', 'text/javascript; charset=utf-8'],
   '/planning-incoming-orders.js': ['../dashboard/planning-incoming-orders.js', 'text/javascript; charset=utf-8'],
   '/planning-depot.js': ['../dashboard/planning-depot.js', 'text/javascript; charset=utf-8'],
+  '/planning-second-pass.js': ['../dashboard/planning-second-pass.js', 'text/javascript; charset=utf-8'],
   '/planning-drawings.js': ['../dashboard/planning-drawings.js', 'text/javascript; charset=utf-8'],
   '/planning-reports.js': ['../dashboard/planning-reports.js', 'text/javascript; charset=utf-8'],
   '/planning-tabs.js': ['../dashboard/planning-tabs.js', 'text/javascript; charset=utf-8'],

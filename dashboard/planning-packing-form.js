@@ -6,6 +6,9 @@
  * fazla girer, bu yuzden satirdaki adet serbestce degistirilir (standart degismez) ve son paketlemelerde sik gorulen degerler de onerilir. Urunun kutu etiketi dosyasi
  * (Word) ekranda acilir. Formu A4 yatay yazdirir.
  *
+ * IZLENEBILIRLIK (2026-11-27): is emri secilince o is emrindeki urun tanitim kartlari (K000...) listelenir; satir bir ya da birden fazla karta baglanabilir
+ * (isteGe bagli). Paketlemede sorun cikarsa listedeki "Kart no" sutunundan hangi karttan/tezgahtan geldigi bulunur (kart -> tezgah zaten var, bkz. backend/planning/packing.js).
+ *
  * Hesaplar sunucuda (backend/planning/packing.js); burasi yalniz gosterir. Gunluk akis: tarih/vardiya secili gelir, hava basincini girin, satirlari ekleyin.
  */
 import { escapeHtml } from './format.js';
@@ -21,12 +24,13 @@ const FORM_DATE = '18.09.2024';
 const num = (v) => { const s = String(v ?? '').trim(); return s === '' ? null : Number(s.replace(/\s/g, '').replace(',', '.')); };
 const dayText = (key) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key ?? ''); return m ? `${m[3]}.${m[2]}.${m[1]}` : ''; };
 const ORDER_STATE = Object.freeze({ uretimde: 'üretimde', bitti: 'bitti', planlandi: 'bekliyor' });
+const CARD_STATE = Object.freeze({ acik: 'açık', kapali: 'kapandı, paketleme bekliyor', paketlendi: 'paketlendi', ret: 'ürün ret' });
 
 /** @param {HTMLElement} host */
 export async function renderPackingForm(host) {
   const token = Symbol('packing-form');
   host.__pkToken = token;
-  const st = { day: null, shift: null, sheet: null, product: null, suggest: null, editing: null, seq: 0 };
+  const st = { day: null, shift: null, sheet: null, product: null, suggest: null, editing: null, seq: 0, cards: [], cardSel: new Set() };
   host.innerHTML =
     '<p class="hint">Kâğıt <b>Paketleme Formu</b>\'nun (' + FORM_NO + ') yerine: ürünü <b>Alen Otomat ürün koduyla</b> seçin, koli sayısını ve koli içi adedi girin. ' +
     'Koli içi adet o ürünün ilk kolisinden öğrenilir ve bir sonraki sefer <b>öneri</b> olarak gelir; kutuya bazen fazla girer, adedi değiştirebilirsiniz.</p>' +
@@ -80,16 +84,20 @@ export async function renderPackingForm(host) {
     for (const b of host.querySelectorAll('[data-shift]')) { const on = b.dataset.shift === s.shift; b.classList.toggle('is-on', on); b.setAttribute('aria-pressed', String(on)); }
     if (document.activeElement !== $('air')) $('air').value = s.airBar == null ? '' : String(s.airBar).replace('.', ',');
     $('sheet-title').textContent = `${dayText(s.day)} · ${s.shiftLabel} vardiyası · ${fmtNum(s.totals.rows)} satır · ${fmtNum(s.totals.boxes)} koli · ${fmtNum(s.totals.pieces)} adet${s.totals.scrap > 0 ? ` · hurda ${fmtNum(s.totals.scrap)}` : ''}`;
+    const cardsCell = (cards) => !cards || cards.length === 0 ? cellText(null) :
+      cards.map((c) => `<span class="mono"${c.machineId ? ` title="${escapeHtml(c.machineId)}"` : ''}>${escapeHtml(c.cardNo ?? '?')}</span>`).join(', ');
     $('table').innerHTML = s.rows.length === 0 ? '<p class="empty">Bu vardiyada henüz paketleme satırı yok.</p>' :
-      '<table class="tbl tbl-pl"><thead><tr><th>Operatör</th><th>Alen ürün kodu</th><th>Müşteri ürün kodu</th><th>Ürün tanımı</th><th>İş emri</th><th class="num">Koli</th><th class="num">Koli içi</th>' +
-      '<th class="num">Yarım koli</th><th>%100 görsel</th><th class="num">Hurda</th><th class="num">Toplam adet</th><th></th></tr></thead><tbody>' +
+      '<table class="tbl tbl-pl"><thead><tr><th>Operatör</th><th>Alen ürün kodu</th><th>Müşteri ürün kodu</th><th>Ürün tanımı</th><th>İş emri</th>' +
+      '<th>Kart no <span class="hint">(izlenebilirlik)</span></th><th class="num">Koli</th><th class="num">Koli içi</th>' +
+      '<th class="num">Yarım koli</th><th>%100 görsel</th><th class="num">Hurda</th><th class="num">Toplam adet</th><th class="ctr">Not</th><th></th></tr></thead><tbody>' +
       s.rows.map((r) =>
         `<tr data-id="${r.id}"><td class="trunc"${truncCell(r.operator)}>${cellText(r.operator)}</td><td class="mono"><b>${escapeHtml(r.stockCode)}</b></td><td class="mono">${cellText(r.customerCode)}</td><td class="trunc"${truncCell(r.productName)}>${cellText(r.productName)}</td>` +
-        `<td class="mono">${cellText(r.woNo)}</td><td class="num">${fmtNum(r.boxes)}</td><td class="num">${fmtNum(r.boxQty)}</td><td class="num">${r.halfQty == null ? cellText(null) : fmtNum(r.halfQty)}</td>` +
+        `<td class="mono">${cellText(r.woNo)}</td><td>${cardsCell(r.crateCards)}</td><td class="num">${fmtNum(r.boxes)}</td><td class="num">${fmtNum(r.boxQty)}</td><td class="num">${r.halfQty == null ? cellText(null) : fmtNum(r.halfQty)}</td>` +
         `<td>${r.visualCheck ? chip('ok', '✓', 'yapıldı') : '<span class="is-null">—</span>'}</td><td class="num">${r.scrapQty == null ? cellText(null) : fmtNum(r.scrapQty)}</td>` +
-        `<td class="num"><b>${fmtNum(r.total)}</b></td><td class="nowrap"><button type="button" class="icon-btn icon-btn-sm" data-act="edit">Düzenle</button> ` +
+        `<td class="num"><b>${fmtNum(r.total)}</b></td><td class="ctr"${r.note ? ` title="${escapeHtml(r.note)}"` : ''}>${r.note ? '✓' : '<span class="is-null">—</span>'}</td>` +
+        '<td class="nowrap"><button type="button" class="icon-btn icon-btn-sm" data-act="edit">Düzenle</button> ' +
         '<button type="button" class="icon-btn icon-btn-sm" data-act="void">İptal…</button></td></tr>').join('') +
-      `</tbody><tfoot><tr><th colspan="5">Toplam</th><th class="num">${fmtNum(s.totals.boxes)}</th><th colspan="3"></th><th class="num">${fmtNum(s.totals.scrap)}</th><th class="num">${fmtNum(s.totals.pieces)}</th><th></th></tr></tfoot></table>`;
+      `</tbody><tfoot><tr><th colspan="6">Toplam</th><th class="num">${fmtNum(s.totals.boxes)}</th><th colspan="3"></th><th class="num">${fmtNum(s.totals.scrap)}</th><th class="num">${fmtNum(s.totals.pieces)}</th><th></th><th></th></tr></tfoot></table>`;
   }
 
   /* ---------------------------------------------------------------- urun secimi ve oneri */
@@ -121,11 +129,32 @@ export async function renderPackingForm(host) {
       ? '<p class="hint">Bu ürüne ait iş emri yok: iş emri bağlamadan da kaydedebilirsiniz.</p>'
       : '<label class="fld"><span>İş emri (isteğe bağlı)</span><select name="woNo"><option value="">— bağlı değil —</option>' +
         s.orders.map((o) => `<option value="${escapeHtml(o.no)}"${(prefillWo ?? (s.orders.filter((x) => x.status === 'uretimde').length === 1 ? s.orders.find((x) => x.status === 'uretimde').no : null)) === o.no ? ' selected' : ''}>` +
-          `${escapeHtml(o.no)} · ${ORDER_STATE[o.status] ?? o.status} · hedef ${fmtNum(o.targetQty)}${o.machineId ? ` · ${escapeHtml(o.machineId)}` : ''}</option>`).join('') + '</select></label>';
+          `${escapeHtml(o.no)} · ${ORDER_STATE[o.status] ?? o.status} · hedef ${fmtNum(o.targetQty)}${o.machineId ? ` · ${escapeHtml(o.machineId)}` : ''}</option>`).join('') + '</select></label>' +
+        '<div class="pk-cards" data-role="cards" hidden></div>';
     const stickers = s.stickers.length === 0
       ? '<p class="hint">Kutu etiketi dosyası yok (Ürün kartları › "Etiketleri eşle…" ile klasörden bağlanır).</p>'
       : `<p class="hint">Kutu etiketi: ${s.stickers.map((f) => `<a href="/api/planning/product-files/${f.id}" target="_blank" rel="noopener">${escapeHtml(f.name)}</a> <small>(${f.folder ? `${escapeHtml(f.folder)} · ` : ''}${escapeHtml(sizeText(f.size))})</small>`).join(' · ')}</p>`;
     box.innerHTML = `<p>${standard}</p>${common}${orders}${stickers}${packingSpecBlock(s.packingSpec)}`;
+  }
+
+  /**
+   * IZLENEBILIRLIK: secili is emrindeki urun tanitim kartlari (K000...). `/api/planning/packing/cards` DAR ve
+   * bu ekranin KENDI yetkisinden gecer (`/api/planning/crates`'in `tezgahbasi` yetkisine bagimli degil).
+   */
+  function drawCards() {
+    const box = $('cards');
+    if (!box) return;
+    if (st.cards.length === 0) { box.hidden = true; box.innerHTML = ''; return; }
+    box.hidden = false;
+    box.innerHTML = '<p class="hint">Bu adedin geldiği ürün tanıtım kartı/kartları (izlenebilirlik, isteğe bağlı):</p>' +
+      st.cards.map((c) => `<label class="chk pk-card-chk"><input type="checkbox" value="${c.id}"${st.cardSel.has(c.id) ? ' checked' : ''}> <b class="mono">${escapeHtml(c.cardNo)}</b>` +
+        `${c.machineId ? ` · ${escapeHtml(c.machineId)}` : ''} <span class="hint">(${CARD_STATE[c.state] ?? c.state})</span></label>`).join('');
+  }
+
+  async function syncCards(woNo) {
+    st.cards = [];
+    if (woNo) { try { st.cards = (await api(`/api/planning/packing/cards?${new URLSearchParams({ woNo })}`)).items ?? []; } catch { st.cards = []; } }
+    drawCards();
   }
 
   /**
@@ -153,14 +182,43 @@ export async function renderPackingForm(host) {
       '</div>';
   }
 
+  /** `drawSuggest`'in İş emri <select>'inde "selected" seçtiği AYNI öncelik: tek "üretimde" iş emri varsa o. */
+  const prefillWoOf = (s) => s.orders.filter((x) => x.status === 'uretimde').length === 1 ? s.orders.find((x) => x.status === 'uretimde').no : null;
+
+  /**
+   * Aynı ürün + aynı iş emri için bugün ZATEN bir satır varsa, yeni bir satır açmak yerine DOĞRUDAN o satırı
+   * düzenleme moduna geçer (kullanıcı isteği, 2026-11-26: "5 adet paketlendi sonra 2 tane daha yapıldı" — ustanın
+   * her seferinde baştan ürün/iş emri seçip "Satırı ekle" yapması yerine, var olan satırı güncellemesi istendi).
+   * Eşleşen iş emri BELİRSİZSE (birden çok satır, prefill de yoksa) güvenli tarafta kal: yeni satır akışına düş.
+   */
+  async function enterEditRow(r) {
+    err(null); note(null);
+    st.editing = r.id;
+    st.cardSel = new Set(r.crateIds ?? []);
+    const e = form.elements;
+    e.operator.value = r.operator; e.boxes.value = r.boxes || ''; e.boxQty.value = r.boxQty || ''; e.halfQty.value = r.halfQty ?? ''; e.scrapQty.value = r.scrapQty ?? '';
+    e.visualCheck.checked = r.visualCheck; e.note.value = r.note ?? '';
+    $('save').textContent = 'Satırı güncelle';
+    host.querySelector('[data-act="cancel"]').hidden = false;
+    await pick({ stockCode: r.stockCode, name: r.productName, customerCode: r.customerCode }, { woNo: r.woNo, keepQty: true });
+    updateTotal();
+  }
+
   async function pick(p, { woNo = null, keepQty = false } = {}) {
     st.product = p;
     st.suggest = null;
+    if (!keepQty) st.cardSel = new Set();
     drawPicked();
     try {
       st.suggest = await api(`/api/planning/packing/suggest?${new URLSearchParams({ stockCode: p.stockCode })}`);
+      if (!keepQty) {
+        const prefill = woNo ?? prefillWoOf(st.suggest);
+        const matches = st.sheet.rows.filter((r) => r.stockCode === p.stockCode && (prefill == null || r.woNo === prefill));
+        if (matches.length === 1 && matches[0].id !== st.editing) { await enterEditRow(matches[0]); return; }
+      }
       drawSuggest(woNo);
       if (!keepQty && !form.elements.boxQty.value && st.suggest.boxQty != null) form.elements.boxQty.value = String(st.suggest.boxQty);
+      await syncCards(form.elements.woNo?.value ?? '');
       updateTotal();
     } catch (e) { err(e.message); }
   }
@@ -169,7 +227,7 @@ export async function renderPackingForm(host) {
     const box = $('results');
     if (q.length < 2) { box.hidden = true; return; }
     try {
-      const r = await api(`/api/planning/programs/product-search?${new URLSearchParams({ q, limit: 8 })}`);
+      const r = await api(`/api/planning/packing/product-search?${new URLSearchParams({ q, limit: 8 })}`);
       box.innerHTML = r.items.length === 0 ? '<p class="hint">Eşleşen ürün yok.</p>' :
         r.items.map((x) => `<button type="button" class="pk-result" data-code="${escapeHtml(x.stockCode)}"><b class="mono">${escapeHtml(x.stockCode)}</b> ${cellText(x.name)}` +
           `${x.customerCode ? ` <span class="hint mono">${escapeHtml(x.customerCode)}</span>` : ''}</button>`).join('');
@@ -195,6 +253,8 @@ export async function renderPackingForm(host) {
     st.product = null;
     st.suggest = null;
     st.editing = null;
+    st.cards = [];
+    st.cardSel = new Set();
     $('product-q').value = '';
     $('save').textContent = 'Satırı ekle';
     host.querySelector('[data-act="cancel"]').hidden = true;
@@ -214,7 +274,8 @@ export async function renderPackingForm(host) {
     if (t.dataset?.role === 'day') { st.day = t.value || null; loadSheet(); }
     else if (t.dataset?.role === 'air') {
       try { st.sheet = { ...st.sheet, ...(await put('/api/planning/packing/sheet/air', { day: st.day, shift: st.shift, airBar: t.value })) }; drawSheet(); note(null); } catch (e) { err(e.message); }
-    }
+    } else if (t.name === 'woNo') { st.cardSel = new Set(); await syncCards(t.value); }
+    else if (t.closest('.pk-card-chk')) { const id = Number(t.value); if (t.checked) st.cardSel.add(id); else st.cardSel.delete(id); }
   });
   host.addEventListener('click', async (ev) => {
     const el = ev.target.closest('button, a');
@@ -231,15 +292,7 @@ export async function renderPackingForm(host) {
     if (act === 'edit' && id) {
       const r = st.sheet.rows.find((x) => x.id === id);
       if (!r) return;
-      err(null); note(null);
-      st.editing = id;
-      const e = form.elements;
-      e.operator.value = r.operator; e.boxes.value = r.boxes || ''; e.boxQty.value = r.boxQty || ''; e.halfQty.value = r.halfQty ?? ''; e.scrapQty.value = r.scrapQty ?? '';
-      e.visualCheck.checked = r.visualCheck; e.note.value = r.note ?? '';
-      $('save').textContent = 'Satırı güncelle';
-      host.querySelector('[data-act="cancel"]').hidden = false;
-      await pick({ stockCode: r.stockCode, name: r.productName, customerCode: r.customerCode }, { woNo: r.woNo, keepQty: true });
-      updateTotal();
+      await enterEditRow(r);
       form.scrollIntoView({ block: 'nearest' });
     } else if (act === 'void' && id) {
       const r = st.sheet.rows.find((x) => x.id === id);
@@ -257,6 +310,7 @@ export async function renderPackingForm(host) {
     const body = {
       day: st.day, shift: st.shift, stockCode: st.product.stockCode, operator: e.operator.value, woNo: e.woNo?.value ?? '',
       boxes: num(e.boxes.value), boxQty: num(e.boxQty.value), halfQty: num(e.halfQty.value), scrapQty: num(e.scrapQty.value), visualCheck: e.visualCheck.checked, note: e.note.value,
+      crateIds: [...st.cardSel], // izlenebilirlik: bu adedin geldigi urun tanitim karti/kartlari (isteGe bagli)
       // Paketleme listesi (EYS.LS.005): yalniz urunun hic kaydi yoksa form bu alanlari gosterir (bkz. packingSpecBlock); varsa `e.X` yok, undefined gider, sunucu dokunmaz.
       musteri: e.musteri?.value, koliBoyutu: e.koliBoyutu?.value, kasaOzelligi: e.kasaOzelligi?.value,
       katSayisi: e.katSayisi?.value, koliEtiketi: e.koliEtiketi?.value, koliAgirligiKg: e.koliAgirligiKg?.value,

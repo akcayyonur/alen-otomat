@@ -175,6 +175,121 @@ test('GKK kalite raporu: RAPOR NUMARASINA gore eklenir (hammadde cinsine DEGIL);
   assert.equal(q.listGkk({ q: 'GK26.001' }).items[0].fileCount, 0, 'dosya kaldirildi');
 });
 
+test('GKK kalite raporu: kayit id\'sinden ekleme (elle "Duzenle" yuklemesi, 2026-12-03) - guncel dosya listesini doner, kaydin GUNCEL rapor numarasina gider, olmayan kayit 404', () => {
+  const { p } = kur();
+  const q = p.quality;
+  const a = q.createGkk({ material: 'AA24 X 13 - PB3', reportNo: 'GK26.010' }, { now: NOW });
+  const r1 = q.addGkkFileToRecord(a.id, { name: 'sertifika.pdf', data: pdf('SERT-A') }, { by: 'veli', now: NOW });
+  assert.deepEqual(r1.map((x) => x.name), ['sertifika.pdf']);
+  const r2 = q.addGkkFileToRecord(a.id, { name: 'ikinci.pdf', data: pdf('SERT-B') }, { now: NOW });
+  assert.deepEqual(r2.map((x) => x.name), ['sertifika.pdf', 'ikinci.pdf'], 'ikinci yukleme de ayni rapora eklenir');
+  assert.deepEqual(q.filesOfGkk(a.id).map((x) => x.name), ['sertifika.pdf', 'ikinci.pdf']);
+  assert.throws(() => q.addGkkFileToRecord(99999, { name: 'x.pdf', data: pdf('X') }, { now: NOW }), (e) => e.status === 404);
+});
+
+/* ================================================================== GKK kalite kontrol onayi (EYS.FR.006, dijital) */
+
+test('GKK onayı: hiç yoksa approval:null, öneri EYS.TL.001dan gelir, kaydet/üzerine yaz, onaylanıyorsa onaylayan adı gerekli, listede onay durumu', () => {
+  const { p } = kur();
+  const q = p.quality;
+  const g = q.createGkk({ material: 'YUV18 - PB2', reportNo: 'GK26.406' }, { now: NOW });
+  assert.equal(q.getGkkApproval(g.id).approval, null, 'henuz onay yok');
+  assert.throws(() => q.getGkkApproval(99999), (e) => e.status === 404);
+
+  const s = q.suggestGkkApproval(g.id, 'cubuk');
+  assert.equal(s.shape, 'YUV');
+  assert.deepEqual(s.criteria[0], { no: 1, nominal: 18, toleransAlt: -0.2, toleransUst: 0.2, name: 'Dış Çap Ölçüsü', kind: 'olcu', sonuc: null }, 'gercek YUV18-PB2 ornegiyle ayni oneri (2026-12-04: ad artik HER sekilde "Dis Cap Olcusu")');
+  assert.equal(s.criteria[1].nominal, null, 'cubukta ic cap onerisi yok');
+  assert.equal(q.suggestGkkApproval(g.id, 'boru').criteria[1].toleransAlt, -0.3, 'boru secilince ic cap toleransi onerilir');
+  assert.throws(() => q.suggestGkkApproval(99999, 'cubuk'), (e) => e.status === 404, 'olmayan kayit 404 firlatir');
+
+  const criteria = [1, 2, 3, 4, 5].map((no) => (no === 1
+    ? { no, nominal: 18, toleransAlt: -0.2, toleransUst: 0.2, bulunanMin: 17.88, bulunanMax: 17.9, manuelSonuc: null, olcumCihazi: 'Kumpas', aciklama: null }
+    : { no, nominal: null, toleransAlt: null, toleransUst: null, bulunanMin: null, bulunanMax: null, manuelSonuc: no > 2 ? 'ok' : null, olcumCihazi: null, aciklama: null }));
+  assert.throws(() => q.saveGkkApproval(g.id, { boruCubuk: 'cubuk', criteria, partiSonucu: 'kabul', ornekMiktari: 5, hataliUrunMiktari: 0 }, { by: 'veli', now: NOW }),
+    (e) => e.status === 400 && /onaylayan adı gerekli/.test(e.message), 'kabul/sartli kabulde onaylayan zorunlu');
+  assert.throws(() => q.saveGkkApproval(g.id, { boruCubuk: 'x', criteria, partiSonucu: 'kabul', onaylayan: 'Ceren' }, { now: NOW }), (e) => e.status === 400, 'gecersiz boru/cubuk');
+  assert.throws(() => q.saveGkkApproval(g.id, { boruCubuk: 'cubuk', criteria, partiSonucu: 'x', onaylayan: 'Ceren' }, { now: NOW }), (e) => e.status === 400, 'gecersiz parti sonucu');
+
+  const r = q.saveGkkApproval(g.id, {
+    tedarikciAdi: 'KAYMER METAL (ÜRETİCİ: SARBAK)', boruCubuk: 'cubuk', criteria, ornekMiktari: 5, hataliUrunMiktari: 0,
+    partiSonucu: 'kabul', kontrolEden: 'Aslan Emre Kılıç', onaylayan: 'Ceren Özyurt',
+  }, { by: 'veli', now: NOW });
+  assert.deepEqual([r.approval.partiSonucu, r.approval.onaylayan, r.approval.approved], ['kabul', 'Ceren Özyurt', true]);
+  assert.equal(r.approval.criteria[0].sonuc, 'ok', '17,88-17,90 → ±0,2 toleransinda');
+  assert.equal(r.approval.criteria[2].sonuc, 'ok', 'nitel satir: manuelSonuc aynen yansir');
+
+  // uzerine yaz (reddet) + onaylayan bosaltilabilir (RET icin zorunlu degil)
+  const r2 = q.saveGkkApproval(g.id, { boruCubuk: 'cubuk', criteria, ornekMiktari: 5, hataliUrunMiktari: 1, partiSonucu: 'ret', kontrolEden: 'X' }, { now: NOW + 1000 });
+  assert.deepEqual([r2.approval.partiSonucu, r2.approval.onaylayan, r2.approval.approved], ['ret', null, false]);
+  assert.equal(q.getGkkApproval(g.id).approval.hataliUrunMiktari, 1, 'yeniden okundugunda da ayni (upsert, tek kayit)');
+
+  // liste: onay durumu her satirda
+  const item = q.listGkk({}).items.find((x) => x.id === g.id);
+  assert.deepEqual([item.approval.partiSonucu, item.approval.approved], ['ret', false]);
+  const bos = q.createGkk({ material: 'AA24 - PB3' }, { now: NOW });
+  assert.equal(q.listGkk({}).items.find((x) => x.id === bos.id).approval, null, 'onay hic doldurulmadiysa null');
+
+  // kayit silinince bagli onay da silinir (sahipsiz kalmaz); GKK zaten gittigi icin onay da erisilemez olur
+  q.deleteGkk(g.id);
+  assert.throws(() => q.getGkkApproval(g.id), (e) => e.status === 404);
+});
+
+test('GKK onayı: tedarikçiye özel tolerans (öneri yerine elle değer) ve boru satırları', () => {
+  const { p } = kur();
+  const q = p.quality;
+  const g = q.createGkk({ material: '8 KÖŞE 46 X 27 - 602N', reportNo: 'GK26.427' }, { now: NOW });
+  const s = q.suggestGkkApproval(g.id, 'boru');
+  assert.equal(s.shape, 'SK');
+  assert.deepEqual([s.criteria[0].nominal, s.criteria[0].toleransUst], [46, 0], 'oneri: +0/-0,3 (talimat tablosu)');
+  // gercek raporda tedarikciye ozel ±0,5 kullanilmisti: form elle degistirilebilir
+  const criteria = s.criteria.map((c) => (c.no === 1
+    ? { ...c, toleransAlt: -0.5, toleransUst: 0.5, bulunanMin: 45.82, bulunanMax: 45.84, manuelSonuc: null, olcumCihazi: 'Kumpas', aciklama: null }
+    : c.no === 2
+      ? { ...c, bulunanMin: 27, bulunanMax: 27.05, manuelSonuc: null, olcumCihazi: 'Kumpas', aciklama: null }
+      : { ...c, manuelSonuc: 'ok', olcumCihazi: null, aciklama: null, bulunanMin: null, bulunanMax: null }));
+  const r = q.saveGkkApproval(g.id, { boruCubuk: 'boru', criteria, partiSonucu: 'kabul', onaylayan: 'Ceren Özyurt' }, { now: NOW });
+  assert.equal(r.approval.criteria[0].sonuc, 'ok', 'elle girilen ±0,5 tolerans ile 45,82-45,84 uygun');
+  assert.equal(r.approval.criteria[1].sonuc, 'ok', 'ic cap tablo onerisiyle (±0,3) uygun');
+});
+
+test('GKK onayı: klasörden ÖĞRENİLMİŞ tolerans (2026-12-04) EYS.TL.001 tablosundan ÖNCELİKLİDİR, suggestGkkApproval learnedFrom döner', () => {
+  const { p } = kur();
+  const q = p.quality;
+  const g = q.createGkk({ material: 'YUV18 - PB2', reportNo: 'GK26.500' }, { now: NOW });
+  assert.equal(q.suggestGkkApproval(g.id, 'cubuk').learnedFrom, null, 'henuz ogrenilmis veri yok');
+  assert.equal(q.suggestGkkApproval(g.id, 'cubuk').criteria[0].toleransAlt, -0.2, 'tablo degeri (ogrenilmis veri yokken)');
+  q.db.gkkLearnedToleranceUpsert('YUV18PB2', { material: 'YUV18 - PB2', outer: { lower: -0.5, upper: 0.5 }, inner: null, sourceFile: 'eski-rapor.xlsx' }, NOW);
+  const s = q.suggestGkkApproval(g.id, 'cubuk');
+  assert.deepEqual([s.criteria[0].nominal, s.criteria[0].toleransAlt, s.criteria[0].toleransUst, s.learnedFrom], [18, -0.5, 0.5, 'eski-rapor.xlsx'], 'nominal metinden, tolerans ogrenilmis dosyadan');
+});
+
+test('GKK onayı: kabul/şartlı kabul edilince yüklü kalite raporu PDF\'leri damgalanır — reddedilince DEĞİL, bir kez (tekrar kaydetmek ikinci kez damgalamaz)', () => {
+  const { p } = kur();
+  const q = p.quality;
+  const g = q.createGkk({ material: 'YUV18 - PB2', reportNo: 'GK26.600' }, { now: NOW });
+  q.addGkkFile(g.reportNo, { name: 'sertifika.pdf', data: pdf('SERTIFIKA') }, { now: NOW });
+  const criteria = [1, 2, 3, 4, 5].map((no) => ({
+    no, nominal: null, toleransAlt: null, toleransUst: null, bulunanMin: null, bulunanMax: null,
+    manuelSonuc: no > 2 ? 'ok' : null, olcumCihazi: null, aciklama: null,
+  }));
+
+  q.saveGkkApproval(g.id, { boruCubuk: 'cubuk', criteria, partiSonucu: 'ret' }, { now: NOW });
+  const dosyaId = q.listGkkFiles(g.reportNo)[0].id;
+  assert.equal(describePages(q.gkkFileData(dosyaId).data)[0].content.includes('Kontrol edildi'), false, 'ret: damgalanmadı');
+
+  q.saveGkkApproval(g.id, { boruCubuk: 'cubuk', criteria, partiSonucu: 'kabul', onaylayan: 'Ceren' }, { now: NOW + 1000 });
+  const stamped = q.gkkFileData(dosyaId).data;
+  const pageContent = describePages(stamped)[0].content;
+  assert.match(pageContent, /\(SERTIFIKA\)/, 'orijinal içerik AYNEN kaldı');
+  assert.match(pageContent, /\(Kontrol edildi\)/);
+  assert.match(pageContent, new RegExp(`\\(${g.reportNo.replace(/\./g, '\\.')}\\)`), 'GK numarası da damgada');
+
+  // tekrar kaydetmek (hala kabul) ikinci kez damgalamaz: dosya bayt bayt AYNI kalir
+  q.saveGkkApproval(g.id, { boruCubuk: 'cubuk', criteria, partiSonucu: 'kabul', onaylayan: 'Ceren', aciklama: 'not' }, { now: NOW + 2000 });
+  assert.deepEqual(q.gkkFileData(dosyaId).data, stamped, 'zaten damgalanmış dosya tekrar damgalanmaz');
+});
+
 /* ================================================================================ ilk onay */
 
 test('ilk onay: usta iş emrinden numara alır; iş emri alanı yazılır; ikinci kez onay ister; iptal edilen reddedilir', () => {
@@ -388,8 +503,12 @@ test('HTTP: GKK, ilk onay (operatör sınırı), çizim yükle / birleşik PDF i
     assert.deepEqual([liste.status, liste.json.total, liste.json.matches.map((x) => x.match)], [200, 1, ['tam']]);
     assert.equal((await j(`/api/planning/gkk/${g.json.id}`, 'PUT', { note: 'yeni' })).json.note, 'yeni');
 
-    // kalite raporu PDF'i (GK rapor numarasina gore; manuel yukleme uc'u YOK, yalniz klasorden - burada dogrudan Quality uzerinden eklenir)
-    const dosya = p.quality.addGkkFile(g.json.reportNo, { name: 'sertifika.pdf', data: pdf('HTTP-GKK') }, { now: NOW });
+    // kalite raporu PDF'i (GK rapor numarasina gore): manuel yukleme ("Duzenle" penceresi, POST .../gkk/:id/files, 2026-12-03)
+    const upload = await fetch(`${base}/api/planning/gkk/${g.json.id}/files?name=sertifika.pdf`, { method: 'POST', headers: { 'content-type': 'application/pdf' }, body: pdf('HTTP-GKK') });
+    assert.equal(upload.status, 201);
+    const uploaded = await upload.json();
+    assert.deepEqual(uploaded.map((f) => f.name), ['sertifika.pdf'], 'guncel dosya listesi doner');
+    const dosya = uploaded[0];
     const files = await j(`/api/planning/gkk/${g.json.id}/files`);
     assert.deepEqual([files.status, files.json.map((f) => f.name)], [200, ['sertifika.pdf']]);
     const gdl = await fetch(`${base}/api/planning/gkk-files/${dosya.id}`);
@@ -397,8 +516,23 @@ test('HTTP: GKK, ilk onay (operatör sınırı), çizim yükle / birleşik PDF i
     assert.equal(gdl.headers.get('content-type'), 'application/pdf');
     assert.ok((await gdl.arrayBuffer()).byteLength > 0);
     assert.equal((await fetch(`${base}/api/planning/gkk-files/999999`)).status, 404);
+    assert.equal((await fetch(`${base}/api/planning/gkk/999999/files?name=x.pdf`, { method: 'POST', headers: { 'content-type': 'application/pdf' }, body: pdf('X') })).status, 404, 'olmayan kayda yukleme');
     assert.equal((await j(`/api/planning/gkk-files/${dosya.id}`, 'DELETE')).status, 200);
     assert.equal((await j(`/api/planning/gkk/${g.json.id}/files`)).json.length, 0, 'kaldirildi');
+
+    // kalite kontrol onayi (EYS.FR.006, dijital)
+    const bosOnay = await j(`/api/planning/gkk/${g.json.id}/approval`);
+    assert.deepEqual([bosOnay.status, bosOnay.json.approval], [200, null]);
+    const oneri = await j(`/api/planning/gkk/${g.json.id}/approval/suggest?boruCubuk=cubuk`);
+    assert.equal(oneri.status, 200);
+    const onayliCriteria = oneri.json.criteria.map((c) => ({ no: c.no, nominal: c.nominal, toleransAlt: c.toleransAlt, toleransUst: c.toleransUst, bulunanMin: null, bulunanMax: null, manuelSonuc: c.no > 2 ? 'ok' : null, olcumCihazi: null, aciklama: null }));
+    const kaydet = await j(`/api/planning/gkk/${g.json.id}/approval`, 'PUT', { boruCubuk: 'cubuk', criteria: onayliCriteria, partiSonucu: 'kabul', onaylayan: 'Ceren Özyurt' });
+    assert.deepEqual([kaydet.status, kaydet.json.approval.partiSonucu, kaydet.json.approval.onaylayan, kaydet.json.approval.approved], [200, 'kabul', 'Ceren Özyurt', true]);
+    const yenidenOku = await j(`/api/planning/gkk/${g.json.id}/approval`);
+    assert.equal(yenidenOku.json.approval.onaylayan, 'Ceren Özyurt', 'kayitli onay geri okunur');
+    const listeOnayli = await j(`/api/planning/gkk?q=${encodeURIComponent('AA24 X 13 - PB3')}`);
+    assert.deepEqual(listeOnayli.json.items[0].approval, { partiSonucu: 'kabul', onaylayan: 'Ceren Özyurt', approved: true }, 'liste de onay durumunu dondurur');
+    assert.equal((await j(`/api/planning/gkk/99999/approval`)).status, 404);
 
     assert.equal((await j('/api/planning/gkk/sequence', 'PUT', { last: 'GK26.300' })).json.no, 'GK26.301');
     assert.equal((await j(`/api/planning/gkk/${g.json.id}`, 'DELETE')).status, 200);

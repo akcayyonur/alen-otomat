@@ -65,9 +65,9 @@ export function progressHtml(w) {
   const over = p.overBy > 0;
   const meterText = `${fmtNum(p.produced)} / ${fmtNum(w.targetQty)} adet · %${fmtDec(pct, 1)}${over ? ` · ${fmtNum(p.overBy)} fazla` : p.remaining > 0 ? ` · kalan ${fmtNum(p.remaining)}` : ''}`;
   const kpi = (label, value) => `<div class="pl-kpi"><span class="pl-kpi-l">${label}</span><span class="pl-kpi-v">${value}</span></div>`;
-  const eta = p.eta
-    ? `${escapeHtml(dateTimeText(p.eta.ms))} <small class="hint">(${BASIS_LABEL[p.eta.basis]})</small>${p.eta.lateRisk ? ` ${chip('bad', '▲', 'termin riski')}` : ''}`
-    : '<span class="is-null">—</span>';
+  // termin durumu IKI AYRI hal, birbirini DISLAR: "gecti" (kirmizi, termin tarihi coktan gecmis - eta hesaplanamasa bile) daha agir, "riskli" (turuncu, henuz gecmedi ama mevcut hizla +1 gun asilacak)
+  const terminChip = p.overdue ? ` ${chip('bad', '✕', 'termini geçmiş')}` : p.eta?.lateRisk ? ` ${chip('warn', '◔', 'termin riski')}` : '';
+  const eta = `${p.eta ? `${escapeHtml(dateTimeText(p.eta.ms))} <small class="hint">(${BASIS_LABEL[p.eta.basis]})</small>` : '<span class="is-null">—</span>'}${terminChip}`;
   return (
     '<section class="pl-prog" data-role="progress">' +
     `<h4 class="sub">Üretim · ${p.source === 'elle' || p.source === 'elle-adet' ? `adet elle girildi ${chip('warn', '✎', 'elle girildi')}` : p.frozen ? 'kapanışta dondurulmuş sonuç' : 'canlı (10 sn\'de bir tazelenir)'}</h4>` +
@@ -227,6 +227,115 @@ export async function openFinishDialog(no, onDone = () => {}) {
         '<p class="hint">Son kasa dolduysa kartını şimdi basabilirsiniz (iş emri bittikten sonra da Tezgah başı ekranından basılır).</p>' +
         '<div class="dt-actions"><button type="button" class="icon-btn" data-act="card">Son kasa için ürün tanıtım kartı bas</button><button type="button" class="icon-btn btn-primary" data-act="close">Kapat</button></div>';
       m.body.querySelector('[data-act="card"]').addEventListener('click', () => { m.close(); openIssueCard(r.no, () => onDone(r)); });
+      onDone(r);
+    } catch (e2) {
+      err.textContent = e2.message;
+      err.hidden = false;
+      btn.disabled = false;
+    }
+  });
+}
+
+/**
+ * Duraklat (ara verme): acil bir siparis gelince tezgahi ona ayirmak icin. Tezgah SERBEST kalir (baska is emri
+ * baslatilabilir); bu is emrinde sayim duraklama anina kadar dondurulur, "Devam ettir" ile ayni tezgahta kaldigi
+ * yerden surer (duraklama araligindaki uretim bu is emrine SAYILMAZ).
+ * @param {string} no @param {(w: object) => void} [onDone]
+ */
+export async function openPauseDialog(no, onDone = () => {}) {
+  const m = openModal({ title: `Duraklat · ${no}` });
+  m.body.innerHTML = '<p class="empty">Yükleniyor…</p>';
+  let w;
+  try {
+    w = await api(`/api/planning/work-orders/${encodeURIComponent(no)}`);
+  } catch (err) {
+    m.body.innerHTML = `<p class="notice notice-sim">Alınamadı: ${escapeHtml(err.message)}</p>`;
+    return;
+  }
+  if (w.status !== 'uretimde') {
+    m.body.innerHTML = '<p class="notice notice-sim">Bu iş emri üretimde değil; listeyi yenileyin.</p>';
+    return;
+  }
+  const p = w.progress;
+  m.body.innerHTML =
+    `<p class="pl-wohead"><b class="mono">${escapeHtml(w.no)}</b> · ${escapeHtml(w.stockCode)} ${escapeHtml(w.productName ?? '')} · ${escapeHtml(w.machineId)}</p>` +
+    `<p class="notice">Şu ana kadar <b>${fmtNum(p?.produced ?? 0)}</b> adet sayıldı. Duraklatınca ${escapeHtml(w.machineId)} SERBEST kalır ` +
+    '(başka bir iş emri başlatılabilir); bu süre bu iş emrine sayılmaz. "Devam ettir" ile aynı tezgahta kaldığı yerden sürer.</p>' +
+    '<form autocomplete="off"><div class="fld-grid">' +
+    '<label class="fld fld-touch pl-wide"><span>Not (isteğe bağlı, ör. "acil sipariş")</span><input name="note" maxlength="300" autocomplete="off"></label></div>' +
+    '<p class="notice notice-sim" data-role="err" hidden></p>' +
+    '<div class="dt-actions"><button type="button" class="icon-btn" data-act="close">Vazgeç</button><button type="submit" class="icon-btn btn-primary">Duraklat</button></div></form>';
+  const form = m.body.querySelector('form');
+  form.elements.note.focus();
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const err = m.body.querySelector('[data-role="err"]');
+    const btn = form.querySelector('[type="submit"]');
+    err.hidden = true;
+    btn.disabled = true;
+    try {
+      const r = await post(`/api/planning/work-orders/${encodeURIComponent(no)}/pause`, { note: form.elements.note.value });
+      m.body.innerHTML =
+        `<div class="notice"><b>Duraklatıldı:</b> <span class="mono">${escapeHtml(r.no)}</span> · ${escapeHtml(r.machineId)} serbest kaldı.</div>` +
+        warningsHtml(r.warnings ?? []) +
+        '<div class="dt-actions"><button type="button" class="icon-btn btn-primary" data-act="close">Kapat</button></div>';
+      onDone(r);
+    } catch (e2) {
+      err.textContent = e2.message;
+      err.hidden = false;
+      btn.disabled = false;
+    }
+  });
+}
+
+/**
+ * Devam ettir: duraklatilmis bir is emrini AYNI tezgahta yeniden uretimde yapar (farkli tezgaha tasima bu
+ * pencerede YOK - "Tezgahi duzelt" ayri bir islemdir).
+ * @param {string} no @param {(w: object) => void} [onDone]
+ */
+export async function openResumeDialog(no, onDone = () => {}) {
+  const m = openModal({ title: `Devam ettir · ${no}` });
+  m.body.innerHTML = '<p class="empty">Yükleniyor…</p>';
+  let w;
+  try {
+    w = await api(`/api/planning/work-orders/${encodeURIComponent(no)}`);
+  } catch (err) {
+    m.body.innerHTML = `<p class="notice notice-sim">Alınamadı: ${escapeHtml(err.message)}</p>`;
+    return;
+  }
+  if (w.status !== 'duraklatildi') {
+    m.body.innerHTML = '<p class="notice notice-sim">Bu iş emri duraklatılmış değil; listeyi yenileyin.</p>';
+    return;
+  }
+  const p = w.progress;
+  const last = w.pauses?.at(-1);
+  m.body.innerHTML =
+    `<p class="pl-wohead"><b class="mono">${escapeHtml(w.no)}</b> · ${escapeHtml(w.stockCode)} ${escapeHtml(w.productName ?? '')} · ${escapeHtml(w.machineId)}</p>` +
+    `<p class="notice">Şu ana kadar <b>${fmtNum(p?.produced ?? 0)}</b> adet sayıldı (hedef ${fmtNum(w.targetQty)})` +
+    `${last?.from ? ` · ${escapeHtml(dateTimeText(last.from))} itibarıyla duraklatılmıştı` : ''}${last?.reason ? ` · ${escapeHtml(last.reason)}` : ''}. ` +
+    `${escapeHtml(w.machineId)} şimdi boşsa (başka iş emri üretimde değilse) aynı tezgahta devam eder, sayım kaldığı yerden sürer.</p>` +
+    '<form autocomplete="off"><div class="fld-grid">' +
+    '<label class="fld fld-touch"><span>Devam zamanı</span><input name="resumeAt" type="datetime-local"><small class="hint">Boş bırakın: şimdi. Unuttuysanız en fazla 72 saat geriye alabilirsiniz.</small></label>' +
+    '<label class="fld fld-touch"><span>Yapan kişi (isteğe bağlı)</span><input name="person" maxlength="60" autocomplete="off"></label></div>' +
+    '<p class="notice notice-sim" data-role="err" hidden></p>' +
+    '<div class="dt-actions"><button type="button" class="icon-btn" data-act="close">Vazgeç</button><button type="submit" class="icon-btn btn-primary">Devam ettir</button></div></form>';
+  const form = m.body.querySelector('form');
+  form.elements.person.value = rememberedPerson();
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const err = m.body.querySelector('[data-role="err"]');
+    const btn = form.querySelector('[type="submit"]');
+    err.hidden = true;
+    btn.disabled = true;
+    rememberPerson(form.elements.person.value);
+    try {
+      const r = await post(`/api/planning/work-orders/${encodeURIComponent(no)}/resume`, {
+        ...(form.elements.resumeAt.value ? { resumeAt: form.elements.resumeAt.value } : {}), person: form.elements.person.value,
+      });
+      m.body.innerHTML =
+        `<div class="notice"><b>Devam ettirildi:</b> <span class="mono">${escapeHtml(r.no)}</span> · ${escapeHtml(r.machineId)}</div>` +
+        warningsHtml(r.warnings ?? []) +
+        '<div class="dt-actions"><button type="button" class="icon-btn btn-primary" data-act="close">Kapat</button></div>';
       onDone(r);
     } catch (e2) {
       err.textContent = e2.message;

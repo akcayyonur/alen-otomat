@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
-import { mergePdfs, inspectPdf, describePages, PdfError } from './pdf-merge.js';
+import { mergePdfs, inspectPdf, describePages, stampFirstPage, PdfError } from './pdf-merge.js';
 
 const content = (label) => `BT /F1 24 Tf 72 700 Td (${label}) Tj ET`;
 const latin1 = (s) => Buffer.from(s, 'latin1');
@@ -182,4 +182,53 @@ test('hasarlı dosya anlaşılır bir hata verir (çökmez); hata hangi dosyada 
 test('sayfası olmayan PDF reddedilir', () => {
   const zero = Buffer.from(classic(['A1']).buf.toString('latin1').replace('/Kids [4 0 R] /Count 1', '/Kids [] /Count 0'), 'latin1');
   assert.throws(() => inspectPdf(zero), (e) => e instanceof PdfError && /sayfa bulunamadı/.test(e.message));
+});
+
+/* ============================================================== stampFirstPage (GKK kalite kontrol onayı damgası) */
+
+test('stampFirstPage: sayfa 1\'e damga eklenir, orijinal içerik AYNEN kalır, diğer sayfalar etkilenmez', () => {
+  const { buf } = classic(['A1', 'A2']);
+  const out = stampFirstPage(buf, ['Kontrol edildi', 'GK26.001']);
+  assert.equal(inspectPdf(out).pages, 2, 'sayfa sayısı değişmez');
+  const pages = describePages(out);
+  assert.match(pages[0].content, /\(A1\)/, 'orijinal içerik aynen duruyor');
+  assert.match(pages[0].content, /\(Kontrol edildi\)/, 'damga metni sayfa 1\'de');
+  assert.match(pages[0].content, /\(GK26\.001\)/, 'GK numarası da damgada');
+  assert.doesNotMatch(pages[1].content, /Kontrol edildi/, '2. sayfa damgalanmaz');
+  assert.match(pages[1].content, /\(A2\)/, '2. sayfanın orijinal içeriği de aynen duruyor');
+});
+
+test('stampFirstPage: ortak nesneler (orijinal font, F1) korunur, yeni damga fontu AYRI bir anahtarla eklenir', () => {
+  const { buf } = classic(['A1']);
+  const out = stampFirstPage(buf, ['Kontrol edildi']).toString('latin1');
+  assert.ok(out.includes('/BaseFont /Helvetica>>'), 'orijinal font nesnesi hâlâ var (F1 hâlâ çalışır)');
+  assert.ok(out.includes('/BaseFont /Helvetica-Bold'), 'yeni damga fontu eklendi');
+  assert.ok(out.includes('/GkkStamp '), 'damga fontu benzersiz bir kaynak adıyla eklendi');
+});
+
+test('stampFirstPage: damga metni SOL ÜST köşeye konumlanır (MediaBox\'ın üst kenarına yakın, sol kenara yakın)', () => {
+  const { buf } = classic(['A1']); // MediaBox [0 0 595 842]
+  const out = stampFirstPage(buf, ['Kontrol edildi']).toString('latin1');
+  const m = /1 0 0 1 ([\d.]+) ([\d.]+) Tm/.exec(out);
+  assert.ok(m, 'Tm (metin konumu) operatörü bulundu');
+  const [x, y] = [Number(m[1]), Number(m[2])];
+  assert.ok(x > 0 && x < 100, `x sol kenara yakın olmalı (${x})`);
+  assert.ok(y > 700 && y < 842, `y (842 = sayfanın üst kenarı) üst kenara yakın olmalı (${y})`);
+});
+
+test('stampFirstPage: aynı anahtar sunucu dosyasında ikinci kez çağrılırsa (yeniden damgalama) yine geçerli PDF üretir', () => {
+  const { buf } = classic(['A1']);
+  const once = stampFirstPage(buf, ['Kontrol edildi', 'GK26.001']);
+  const twice = stampFirstPage(once, ['Kontrol edildi', 'GK26.002']); // gerçek akışta hiç olmaz (stamped bayrağı önler), ama fonksiyon kendi başına güvenli olmalı
+  assert.equal(inspectPdf(twice).pages, 1);
+  const p = describePages(twice)[0];
+  assert.match(p.content, /\(A1\)/);
+  assert.match(p.content, /\(GK26\.002\)/);
+});
+
+test('stampFirstPage: Türkçe\'ye özgü harf içeren metin sessizce \'?\' olur (patlamaz), boş metin reddedilir', () => {
+  const { buf } = classic(['A1']);
+  const out = stampFirstPage(buf, ['Şartlı']).toString('latin1');
+  assert.match(out, /\(\?artl\?\)/, 'Ş ve ı (Türkçe\'ye özgü) yerine ? geldi, aradaki a/r/t/l harfleri (ASCII) korundu');
+  assert.throws(() => stampFirstPage(buf, []), PdfError);
 });

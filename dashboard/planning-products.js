@@ -1,13 +1,24 @@
 /**
  * Planlama > Urunler: urun karti listesi, arama, duzenleme ve yeni urun.
  * Agirliklar kg saklanir, burada GRAM girilir/gosterilir. Elle duzenlenen kart, Excel iceri almasiyla ezilmez.
+ *
+ * Müşteriye göre GRUPLU liste (2026-12-07, kullanıcı isteği: "bunu ürün kartları için de yap" — Teknik resim
+ * takip ekranındaki AYNI gruplamayı burada da uygula). Program kütüphanesinin (`library-view.js`) klasöre-göre-
+ * gruplama deseni: `<details class="grp">`/`.grp-body`, grup başlığı `<müşteri> · N ürün`, açık/kapalı durum
+ * `openGroups` Seti ile hatırlanır, arama sırasında TÜM gruplar zorla açık. Grup anahtarı ürünün Alen kodunun
+ * SONUNDAKİ 3 hanesi (`groupByCustomer`, `planning-common.js`'te Teknik resim takip ekranıyla PAYLAŞILAN tek
+ * tanım — ikinci bir kopya İCAT EDİLMEDİ); biçime uymayan/bilinmeyen kod "Eşleşmeyen / diğer"e gider, listenin
+ * EN SONUNDA, diğer gruplar kanonik kod numarasına göre (001→019) sıralı. Eski offset-tabanlı sayfalama
+ * ("Daha fazla göster", `PAGE=100`) KALDIRILDI — gruplamak için önce TÜM veriye ihtiyaç var (kütüphane/teknik
+ * resim ekranıyla aynı yaklaşım); sunucu ucunun azami `limit`i bu yüzden 500'den 2000'e çıkarıldı
+ * (`backend/planning/routes.js`, bugünkü ürün sayısının — ~530 — çok üstünde).
  */
 import { escapeHtml } from './format.js';
 import { api, post } from './lib-common.js';
-import { put, del, cellText, fmtNum, gramText, dateTimeText, debounce, openModal, parseInput, gramToKg, chip, sizeText, isAdminRole, canWrite, truncCell } from './planning-common.js';
+import { put, del, cellText, fmtNum, gramText, dateTimeText, debounce, openModal, parseInput, gramToKg, chip, sizeText, isAdminRole, canWrite, truncCell, groupByCustomer } from './planning-common.js';
 import { openMeasurePlanDialog } from './planning-measure.js';
 
-const PAGE = 100;
+const LIMIT = 2000;
 const SOURCE = Object.freeze({ elle: 'elle', 'csv-isemri': 'iş emri CSV', 'csv-siparis': 'sipariş CSV' });
 
 /** Klasörden eşlenen dosyanın geldiği klasörün adı (etiketler müşteri klasörlerinde durur); kök dizindeyse boş. */
@@ -20,68 +31,95 @@ const planSummary = (plan) => (plan?.length
 
 /** @param {HTMLElement} host */
 export function renderProducts(host) {
-  const st = { q: '', items: [], total: 0, seq: 0 };
+  const st = { q: '', items: [], total: 0, seq: 0, openGroups: new Set(), groupsInit: false, groups: [] };
   const yazabilir = canWrite('urunler');
   host.innerHTML =
     '<div class="pl-bar"><input type="search" class="pl-search" data-role="q" placeholder="Stok kodu, ürün adı ya da müşteri kodu ara…" aria-label="Ürün ara">' +
     (yazabilir ? '<button type="button" class="icon-btn btn-primary" data-act="new">Yeni ürün</button>' : '') + '</div>' +
     '<p class="hint" data-role="count"></p>' +
-    '<div class="table-wrap table-wrap-tall" data-role="list"></div>' +
-    '<p class="pl-more" data-role="more" hidden><button type="button" class="icon-btn" data-act="more">Daha fazla göster</button></p>';
+    '<div data-role="list"></div>';
   const $ = (r) => host.querySelector(`[data-role="${r}"]`);
+
+  const tableOf = (list) =>
+    '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Stok kodu</th><th>Ürün adı</th><th>Müşteri kodu</th><th>Hammadde</th>' +
+    '<th class="num">Tam boy (mm)</th><th class="num">Net (g)</th><th class="num">Brüt (g)</th><th class="num">Planlanan (sn)</th>' +
+    '<th class="num" title="Koli içi adet (standart)">Koli içi</th><th class="num">Ölçü</th><th class="num">Program</th><th class="num" title="Ürün kartına bağlı teknik resim dosyası">Resim</th><th class="num" title="Ürün kartına bağlı kutu etiketi dosyası">Etiket</th><th>Kaynak</th></tr></thead><tbody>' +
+    list.map((p) =>
+      `<tr class="pl-row" data-code="${escapeHtml(p.stockCode)}" tabindex="0">` +
+      `<td class="mono"><b>${escapeHtml(p.stockCode)}</b></td><td class="trunc"${truncCell(p.name)}>${cellText(p.name)}</td><td class="mono">${cellText(p.customerCode)}</td>` +
+      `<td class="mono trunc"${truncCell(p.material)}>${cellText(p.material)}</td><td class="num">${fmtNum(p.lengthMm, 1)}</td><td class="num">${gramText(p.netKg)}</td>` +
+      `<td class="num">${gramText(p.grossKg)}</td><td class="num">${fmtNum(p.plannedSec, 1)}</td>` +
+      `<td class="num">${p.boxQty ? fmtNum(p.boxQty) : '<span class="is-null" title="Henüz paketlenmedi: ilk koli kaydedilince öğrenilir">—</span>'}</td>` +
+      `<td class="num">${p.measurePlan?.length > 0 ? fmtNum(p.measurePlan.length) : '<span class="is-null" title="Kalıcı ölçü planı tanımlı değil">—</span>'}</td>` +
+      `<td class="num">${p.programCount > 0 ? fmtNum(p.programCount) : '<span class="is-null" title="Hiçbir program bu ürüne eşlenmemiş">—</span>'}</td>` +
+      `<td class="num">${p.drawingCount > 0 ? fmtNum(p.drawingCount) : '<span class="is-null" title="Ürün kartına bağlı teknik resim yok">—</span>'}</td>` +
+      `<td class="num">${p.stickerCount > 0 ? fmtNum(p.stickerCount) : '<span class="is-null" title="Ürün kartına bağlı etiket dosyası yok">—</span>'}</td>` +
+      `<td>${p.edited ? chip('info', '✎', 'elle') : `<span class="hint" style="margin:0">${escapeHtml(SOURCE[p.source] ?? p.source)}</span>`}</td></tr>`).join('') +
+    '</tbody></table></div>';
+
+  /** Teknik resim takip ekranındaki `groupsHtml` ile AYNI desen (açık/kapalı hatırlama, arama sırasında zorla
+   * açık); gruplama/sıralama `groupByCustomer`'da PAYLAŞILIR. */
+  function groupsHtml() {
+    const entries = groupByCustomer(st.items, st.groups);
+    if (!st.groupsInit) {
+      st.groupsInit = true;
+      if (entries.length <= 3) for (const e of entries) st.openGroups.add(e.key);
+    }
+    const searching = st.q.trim() !== '';
+    const forceOpen = searching || entries.length === 1;
+    return entries.map(({ key, label, list }) => {
+      const open = forceOpen || st.openGroups.has(key);
+      return `<details class="grp" data-customer="${escapeHtml(key)}"${open ? ' open' : ''}>` +
+        `<summary><b>${escapeHtml(label)}</b> · ${fmtNum(list.length)} ürün</summary>` +
+        `<div class="grp-body">${tableOf(list)}</div></details>`;
+    }).join('');
+  }
 
   function draw() {
     $('count').textContent = st.total === 0
       ? (st.q ? 'Eşleşen ürün yok.' : 'Henüz ürün kartı yok. Sağ üstteki "Excel içeri al…" ile iş emirleri listesini ya da sipariş dosyasını (.xlsx ya da CSV) yükleyin, ya da "Yeni ürün" ile elle ekleyin.')
       : `${fmtNum(st.total)} ürün${st.items.length < st.total ? ` (ilk ${fmtNum(st.items.length)} gösteriliyor)` : ''}`;
-    $('list').innerHTML = st.items.length === 0 ? '' :
-      '<table class="tbl tbl-pl"><thead><tr><th>Stok kodu</th><th>Ürün adı</th><th>Müşteri kodu</th><th>Hammadde</th>' +
-      '<th class="num">Tam boy (mm)</th><th class="num">Net (g)</th><th class="num">Brüt (g)</th><th class="num">Planlanan (sn)</th>' +
-      '<th class="num" title="Koli içi adet (standart)">Koli içi</th><th class="num">Ölçü</th><th class="num">Program</th><th class="num" title="Ürün kartına bağlı teknik resim dosyası">Resim</th><th class="num" title="Ürün kartına bağlı kutu etiketi dosyası">Etiket</th><th>Kaynak</th></tr></thead><tbody>' +
-      st.items.map((p) =>
-        `<tr class="pl-row" data-code="${escapeHtml(p.stockCode)}" tabindex="0">` +
-        `<td class="mono"><b>${escapeHtml(p.stockCode)}</b></td><td class="trunc"${truncCell(p.name)}>${cellText(p.name)}</td><td class="mono">${cellText(p.customerCode)}</td>` +
-        `<td class="mono trunc"${truncCell(p.material)}>${cellText(p.material)}</td><td class="num">${fmtNum(p.lengthMm, 1)}</td><td class="num">${gramText(p.netKg)}</td>` +
-        `<td class="num">${gramText(p.grossKg)}</td><td class="num">${fmtNum(p.plannedSec, 1)}</td>` +
-        `<td class="num">${p.boxQty ? fmtNum(p.boxQty) : '<span class="is-null" title="Henüz paketlenmedi: ilk koli kaydedilince öğrenilir">—</span>'}</td>` +
-        `<td class="num">${p.measurePlan?.length > 0 ? fmtNum(p.measurePlan.length) : '<span class="is-null" title="Kalıcı ölçü planı tanımlı değil">—</span>'}</td>` +
-        `<td class="num">${p.programCount > 0 ? fmtNum(p.programCount) : '<span class="is-null" title="Hiçbir program bu ürüne eşlenmemiş">—</span>'}</td>` +
-        `<td class="num">${p.drawingCount > 0 ? fmtNum(p.drawingCount) : '<span class="is-null" title="Ürün kartına bağlı teknik resim yok">—</span>'}</td>` +
-        `<td class="num">${p.stickerCount > 0 ? fmtNum(p.stickerCount) : '<span class="is-null" title="Ürün kartına bağlı etiket dosyası yok">—</span>'}</td>` +
-        `<td>${p.edited ? chip('info', '✎', 'elle') : `<span class="hint" style="margin:0">${escapeHtml(SOURCE[p.source] ?? p.source)}</span>`}</td></tr>`).join('') +
-      '</tbody></table>';
-    $('more').hidden = st.items.length >= st.total;
+    $('list').innerHTML = st.items.length === 0 ? '' : groupsHtml();
   }
 
-  async function load(reset) {
+  async function loadGroups() {
+    try { st.groups = await api('/api/planning/samples/customer-groups'); } catch { st.groups = []; }
+  }
+
+  async function load() {
     const seq = ++st.seq;
-    const offset = reset ? 0 : st.items.length;
     try {
-      const r = await api(`/api/planning/products?${new URLSearchParams({ q: st.q, limit: PAGE, offset })}`);
+      const r = await api(`/api/planning/products?${new URLSearchParams({ q: st.q, limit: LIMIT, offset: 0 })}`);
       if (seq !== st.seq) return;
       st.total = r.total;
-      st.items = reset ? r.items : [...st.items, ...r.items];
+      st.items = r.items;
       draw();
     } catch (err) {
       if (seq === st.seq) $('count').textContent = `Ürünler alınamadı: ${err.message}`;
     }
   }
 
-  const search = debounce((value) => { st.q = value.trim(); load(true); }, 250);
+  const search = debounce((value) => { st.q = value.trim(); load(); }, 250);
   host.oninput = (ev) => { if (ev.target.dataset?.role === 'q') search(ev.target.value); };
   host.onclick = (ev) => {
     const act = ev.target.closest('[data-act]')?.dataset.act;
-    if (act === 'new') return openProductDialog(null, () => load(true));
-    if (act === 'more') return load(false);
+    if (act === 'new') return openProductDialog(null, () => load());
     const row = ev.target.closest('.pl-row');
-    if (row) openProductDialog(row.dataset.code, () => load(true));
+    if (row) openProductDialog(row.dataset.code, () => load());
   };
   host.onkeydown = (ev) => {
     if (ev.key !== 'Enter') return;
     const row = ev.target.closest?.('.pl-row');
-    if (row) openProductDialog(row.dataset.code, () => load(true));
+    if (row) openProductDialog(row.dataset.code, () => load());
   };
-  load(true);
+  // Grup açık/kapalı durumu hatırlanır (liste yenilense de kapanmaz); arama sırasında açılanlar kalıcı sayılmaz
+  // (Teknik resim takip ekranındaki AYNI desen).
+  host.addEventListener('toggle', (ev) => {
+    const d = ev.target;
+    if (!d.matches?.('details.grp') || st.q.trim() !== '') return;
+    if (d.open) st.openGroups.add(d.dataset.customer); else st.openGroups.delete(d.dataset.customer);
+  }, true);
+  loadGroups().then(load);
 }
 
 /** @param {string|null} code null = yeni urun */
@@ -118,6 +156,8 @@ export async function openProductDialog(code, onSaved = () => {}) {
     field('plannedSec', 'Planlanan çevrim (sn)', v(p?.plannedSec), ' inputmode="decimal"') +
     field('boxQty', 'Koli içi adet (standart)', v(p?.boxQty), ' inputmode="numeric" placeholder="ilk koliden öğrenilir"') +
     '</div><p class="hint">Koli içi adet: paketleme ilk koliyi kaydedince burası kendiliğinden dolar ve bir sonraki paketlemede öneri olarak gelir; buradan değiştirebilirsiniz.</p><p class="hint" data-role="dara"></p>' +
+    `<label class="chk"><input type="checkbox" name="hasExtraProcess"${p?.hasExtraProcess ? ' checked' : ''}> Ek işlem var (yıkama/kurutma/tavlama gibi tezgah dışında süren bir sonraki adım)</label>` +
+    '<p class="hint">İşaretliyse: "planlanan çevrim" genelde tezgah + ek işlemin TAMAMI için girilmiştir, ama tezgah yalnız kendi payını yapar; bu yüzden ölçülen verimlilik absürt yüksek çıkabilir. Verimlilik raporu bu durumda (bu ürünün toplam verimliliği %150 üzerine çıkarsa) planlanan süreyi yarıya indirerek hesaplar. Kartı basarken "Ek işlem var mı? Var" seçilince burası kendiliğinden işaretlenir (bir kez işaretlenince kalır); buradan elle de açılıp kapatılabilir.</p>' +
     `<label class="fld"><span>Not</span><input name="note" value="${escapeHtml(p?.note ?? '')}" maxlength="500" autocomplete="off"></label>` +
     (p ? `<p class="hint">Kaynak: ${escapeHtml(SOURCE[p.source] ?? p.source)} · son güncelleme ${escapeHtml(dateTimeText(p.updatedAt))}${p.updatedBy ? ` · ${escapeHtml(p.updatedBy)}` : ''}</p>` : '') +
     (p ? '<h4 class="sub">Ölçü satırları (ölçü kontrol föyü)</h4>' +
@@ -188,6 +228,7 @@ export async function openProductDialog(code, onSaved = () => {}) {
       name: form.elements.name.value, customerCode: form.customerCode.value, material: form.material.value, altMaterial: form.altMaterial.value,
       lengthMm: parseInput(form.lengthMm.value), netKg: gramToKg(parseInput(form.netG.value)), grossKg: gramToKg(parseInput(form.grossG.value)),
       plannedSec: parseInput(form.plannedSec.value), note: form.note.value, boxQty: parseInput(form.boxQty.value),
+      hasExtraProcess: form.hasExtraProcess.checked,
     };
     try {
       if (isNew) await post('/api/planning/products', { stockCode: form.stockCode.value.trim(), ...body });

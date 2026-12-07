@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS products (
   planned_sec   REAL,
   note          TEXT,
   box_qty       INTEGER,
+  has_extra_process TEXT NOT NULL DEFAULT 'hayir',
   measure_plan  TEXT,
   measure_plan_at INTEGER,
   source        TEXT    NOT NULL,
@@ -84,7 +85,13 @@ CREATE TABLE IF NOT EXISTS order_lines (
   due_date       INTEGER,
   material       TEXT,
   last_batch     INTEGER NOT NULL,
-  stale          INTEGER NOT NULL DEFAULT 0
+  stale          INTEGER NOT NULL DEFAULT 0,
+  -- Mikro'nun KENDI satir kimlikleri (yalniz MikroAPI kaynagindan gelir, Excel/CSV kaynaginda hep NULL):
+  -- revizyon GUNCELLEMESI icin (yeni evrak ACMADAN, var olan satiri hedeflemek) gerekli. Bkz. mikro-order.js.
+  evrak_seri     TEXT,
+  evrak_sira     INTEGER,
+  satir_no       INTEGER,
+  mikro_guid     TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_lines_cust_order ON order_lines (cust_order_key);
 CREATE INDEX IF NOT EXISTS idx_lines_doc ON order_lines (doc_key);
@@ -137,6 +144,8 @@ CREATE TABLE IF NOT EXISTS work_orders (
   fis_doc_no      TEXT,
   fis_kg          REAL,
   fis_note        TEXT,
+  fis_excluded_at INTEGER,
+  fis_excluded_by TEXT,
   created_at      INTEGER NOT NULL,
   created_by      TEXT,
   updated_at      INTEGER NOT NULL,
@@ -189,6 +198,8 @@ CREATE INDEX IF NOT EXISTS idx_downtime_reasons_machine ON downtime_reasons (mac
 -- kasa acilirken / kapanirken tezgahin parca sayaci kaydedilir (sayilan adet = telemetri tahmini), kesin adet paketlemede girilir (packed_qty).
 -- wash_* / dry_* / anneal_*: kartta isaretlenen islemler (karti basarken usta tikler): yikamaya gidecek / yikandi, kurutmaya gidecek / kurutuldu, tavlamaya gidecek / tavlandi (0/1).
 -- reject: kartta "URUN RET" tiki (0/1). Ret edilen kasa PAKETLEMEYE GITMEZ (tekrar isleme ya da hurdaya ayrilir): durumu 'ret', paketleme listesine dusmez.
+-- issue_reason / rework_qty / scrap_qty: kartta PROBLEM OLUNCA yazilan 3 istege bagli alan (2026-11-24, kullanici istegi);
+-- cogu zaman sorun kart basildiktan SONRA fark edilir (vardiya degisince), bu yuzden ayrica guncellenebilir.
 CREATE TABLE IF NOT EXISTS crates (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   seq           INTEGER NOT NULL UNIQUE,
@@ -218,7 +229,10 @@ CREATE TABLE IF NOT EXISTS crates (
   dry_done      INTEGER NOT NULL DEFAULT 0,
   anneal_to     INTEGER NOT NULL DEFAULT 0,
   anneal_done   INTEGER NOT NULL DEFAULT 0,
-  reject        INTEGER NOT NULL DEFAULT 0
+  reject        INTEGER NOT NULL DEFAULT 0,
+  issue_reason  TEXT,
+  rework_qty    INTEGER,
+  scrap_qty     INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_crates_wo ON crates (wo_no);
 
@@ -262,17 +276,20 @@ CREATE TABLE IF NOT EXISTS source_files (
   summary     TEXT
 );
 
--- Depo hammadde stogu (F asamasi): Mikro SQL sorgusunun Excel ciktisi, Kaynak klasorunden TAM DEGISTIRME (gecmis tutulmaz).
+-- Depo hammadde stogu (F asamasi): PER DEPO (Mikro'nun kendisi depo bazinda tutuyor, bkz. CLAUDE.md "Hammadde depo
+-- stogu - canli MikroAPI okuma" 2026-11-30 - fn_Stok_Depo_Dagilim ile dogrulandi). Iki kaynak PARALEL besler, her
+-- biri yalniz KENDI KAPSADIGI depo_no'lar icin TAM DEGISTIRME yapar (bkz. replaceMaterialStock): Kaynak klasoru
+-- (Excel "Fiili_Stok"/"Gecici_Stok") depo 1/2'yi, MikroAPI'nin canli sorgusu o anki HAREKETI OLAN depolari kapsar -
+-- biri digerinin GORMEDIGI bir depoyu SILMEZ.
 CREATE TABLE IF NOT EXISTS material_stock (
-  stock_code   TEXT PRIMARY KEY,
+  stock_code   TEXT NOT NULL,
+  depot_no     INTEGER NOT NULL,
   material_key TEXT NOT NULL,
   name         TEXT,
   on_hand_kg   REAL,
-  pending_kg   REAL,
-  net_kg       REAL,
-  tare_kg      REAL,
   imported_at  INTEGER NOT NULL,
-  updated_at   INTEGER NOT NULL
+  updated_at   INTEGER NOT NULL,
+  PRIMARY KEY (stock_code, depot_no)
 );
 CREATE INDEX IF NOT EXISTS idx_material_stock_key ON material_stock (material_key);
 
@@ -313,6 +330,7 @@ const productOut = (r) => (r == null ? null : {
   plannedSec: r.planned_sec,
   note: r.note,
   boxQty: r.box_qty == null ? null : Number(r.box_qty),
+  hasExtraProcess: r.has_extra_process === 'evet',
   measurePlan: r.measure_plan ? JSON.parse(r.measure_plan) : [],
   measurePlanAt: r.measure_plan_at == null ? null : Number(r.measure_plan_at),
   source: r.source,
@@ -342,20 +360,73 @@ export class PlanningDb {
       ['finished_at', 'INTEGER'], ['finished_by', 'TEXT'], ['finished_person', 'TEXT'], ['finish_total', 'INTEGER'], ['result_json', 'TEXT'],
       // D asamasi: Mikro sarfiyat fisi takibi (elle girildi isareti)
       ['fis_at', 'INTEGER'], ['fis_by', 'TEXT'], ['fis_doc_no', 'TEXT'], ['fis_kg', 'REAL'], ['fis_note', 'TEXT'],
+      // Sarfiyat/fis ekranindan "gizle" (2026-11-30, kullanici istegi): is emri SISTEMDE KALIR, yalniz bu raporda
+      // ve "Fisi bekleyenlerin hepsini sec" toplu isleminde gorunmez - yalniz fisi "bekliyor" olanlar gizlenebilir.
+      ['fis_excluded_at', 'INTEGER'], ['fis_excluded_by', 'TEXT'],
       // olcu kontrolu: is emrinin olcu plani (JSON: [{label, nominal, lower, upper}])
       ['measure_plan', 'TEXT'], ['measure_plan_at', 'INTEGER'],
+      // duraklat/devam ettir (2026-12-07): duraklama araliklari (JSON: [{from, to, by, reason, resumedBy}], son
+      // girdinin to:null olmasi su an duraklatilmis demek) - tezgah/baslangic DEGISMEZ, yalniz bu aralik urun
+      // sayimindan (excludePauses) ve verimlilik hesabindan (orderSegments) cikarilir.
+      ['pauses_json', 'TEXT'],
     ];
     for (const [name, type] of add) if (!have.has(name)) this.db.exec(`ALTER TABLE work_orders ADD COLUMN ${name} ${type}`);
 
     // urun karti: kalici olcu plani (her urunun olculeri farklidir; 3 olcu ya da 5 olcu olabilir)
     const haveP = new Set(this.db.prepare('PRAGMA table_info(products)').all().map((c) => c.name));
     for (const [name, type] of [['measure_plan', 'TEXT'], ['measure_plan_at', 'INTEGER'], ['box_qty', 'INTEGER']]) if (!haveP.has(name)) this.db.exec(`ALTER TABLE products ADD COLUMN ${name} ${type}`);
+    // ek islem (yikama/kurutma/tavlama gibi tezgah disi bir sonraki adimi) isaretli urun: verimlilik hesabinda
+    // "planlanan sure/2" duzeltmesi icin (2026-12-03, kullanici istegi) - eski veritabanlarinda bos = 'hayir'.
+    if (!haveP.has('has_extra_process')) this.db.exec("ALTER TABLE products ADD COLUMN has_extra_process TEXT NOT NULL DEFAULT 'hayir'");
 
     this.#backfillCustomerCodes();
 
     // kasa/kart: yikama, kurutma, tavlama isaretleri (eski veritabanlari bos = hicbiri isaretli degil)
     const haveC = new Set(this.db.prepare('PRAGMA table_info(crates)').all().map((c) => c.name));
     for (const name of [...CRATE_STEP_COLUMNS, 'reject']) if (!haveC.has(name)) this.db.exec(`ALTER TABLE crates ADD COLUMN ${name} INTEGER NOT NULL DEFAULT 0`);
+    // kasa/kart: problem oldugunda yazilan hata sebebi / yeniden islem / hurda adedi (eski veritabanlari bos = sorun yok)
+    if (!haveC.has('issue_reason')) this.db.exec('ALTER TABLE crates ADD COLUMN issue_reason TEXT');
+    if (!haveC.has('rework_qty')) this.db.exec('ALTER TABLE crates ADD COLUMN rework_qty INTEGER');
+    if (!haveC.has('scrap_qty')) this.db.exec('ALTER TABLE crates ADD COLUMN scrap_qty INTEGER');
+
+    // siparis satiri: Mikro'nun kendi satir kimlikleri (revizyon guncellemesi icin, bkz. order_lines yorumu)
+    const haveOl = new Set(this.db.prepare('PRAGMA table_info(order_lines)').all().map((c) => c.name));
+    for (const [name, type] of [['evrak_seri', 'TEXT'], ['evrak_sira', 'INTEGER'], ['satir_no', 'INTEGER'], ['mikro_guid', 'TEXT']]) {
+      if (!haveOl.has(name)) this.db.exec(`ALTER TABLE order_lines ADD COLUMN ${name} ${type}`);
+    }
+
+    this.#migrateMaterialStockDepot();
+  }
+
+  /**
+   * Eski `material_stock` semasi (stock_code TEK BASINA PK, tek satir: on_hand_kg="Fiili Stok" + pending_kg="Gecici
+   * Stok") artik PER DEPO (stock_code, depot_no PK) - bkz. yukaridaki tablo yorumu. SQLite PK degistiremez, bu
+   * yuzden `library-db.js#migrateLibraryColumn`'daki ayni desenle (yeni tablo -> kopyala -> sil -> yeniden adlandir)
+   * yeniden kurulur: her eski satir depo 1'e (eski on_hand_kg) ve - DOLUYSA - depo 2'ye (eski pending_kg, "Gecici
+   * Stok" zaten o depoya ozeldi) BOLUNUR; net_kg/tare_kg (hicbir yerde kullanilmiyordu) atilir.
+   */
+  #migrateMaterialStockDepot() {
+    const cols = this.db.prepare("PRAGMA table_info(material_stock)").all().map((c) => c.name);
+    if (cols.length === 0 || cols.includes('depot_no')) return; // tablo yok (SCHEMA zaten dogru kurar) ya da zaten yeni sema
+    const old = this.db.prepare('SELECT * FROM material_stock').all();
+    this.db.exec('BEGIN');
+    try {
+      this.db.exec(`CREATE TABLE material_stock_new (
+        stock_code TEXT NOT NULL, depot_no INTEGER NOT NULL, material_key TEXT NOT NULL, name TEXT,
+        on_hand_kg REAL, imported_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (stock_code, depot_no))`);
+      const ins = this.db.prepare('INSERT INTO material_stock_new (stock_code, depot_no, material_key, name, on_hand_kg, imported_at, updated_at) VALUES (?,?,?,?,?,?,?)');
+      for (const r of old) {
+        ins.run(r.stock_code, 1, r.material_key, r.name, r.on_hand_kg, r.imported_at, r.updated_at);
+        if (r.pending_kg != null) ins.run(r.stock_code, 2, r.material_key, r.name, r.pending_kg, r.imported_at, r.updated_at);
+      }
+      this.db.exec('DROP TABLE material_stock');
+      this.db.exec('ALTER TABLE material_stock_new RENAME TO material_stock');
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_material_stock_key ON material_stock (material_key)');
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   /**
@@ -415,6 +486,18 @@ export class PlanningDb {
   /** Standart koli ici adedi YOKSA yazar (paketleme ilk koliyi yapinca ogrenir); kart "elle duzenlendi" sayilmaz. @returns {boolean} yazildi mi */
   setBoxQtyIfEmpty(codeKey, qty, now = Date.now()) {
     return Number(this.db.prepare('UPDATE products SET box_qty = ?, updated_at = ? WHERE code_key = ? AND box_qty IS NULL').run(qty, now, codeKey).changes) > 0;
+  }
+
+  /** Urun tanitim karti "Ek islem var mi?" ile EVET isaretlenince KALICI yazilir (box_qty ogrenmesiyle AYNI desen:
+   * `edited`/`search_key`'e DOKUNMAZ, ustanin bir kartta "Var" demesi urun kartini "elle duzenlendi" saymaz).
+   * Yalniz POZITIF sinyal yazar - sonradan "Hayir" basarsa bu kayit SILINMEZ. @returns {boolean} yazildi mi (zaten 'evet' idiyse false) */
+  markExtraProcess(codeKey, now = Date.now()) {
+    return Number(this.db.prepare("UPDATE products SET has_extra_process = 'evet', updated_at = ? WHERE code_key = ? AND has_extra_process != 'evet'").run(now, codeKey).changes) > 0;
+  }
+
+  /** Ek islem isaretli urunlerin STOK KODLARI (verimlilik duzeltmesi icin, `efficiency.js#applyExtraProcessCorrection`). */
+  listExtraProcessStockCodes() {
+    return this.db.prepare("SELECT stock_code FROM products WHERE has_extra_process = 'evet'").all().map((r) => r.stock_code);
   }
 
   /** Urun kartinin olcu plani (JSON metni) ve zamani; yeni is emrine kopyalanir (is emrinin plani daha yeniyse o). */
@@ -553,22 +636,23 @@ export class PlanningDb {
       planned_sec: pick('plannedSec', 'planned_sec'),
       note: pick('note', 'note'),
       box_qty: pick('boxQty', 'box_qty'),
+      has_extra_process: 'hasExtraProcess' in fields ? (fields.hasExtraProcess ? 'evet' : 'hayir') : (cur?.has_extra_process ?? 'hayir'),
     };
     const searchKey = foldTr(`${next.stock_code} ${next.name ?? ''} ${next.customer_code ?? ''}`);
     const isEdited = edited ?? cur?.edited === 1;
     if (cur) {
       this.db.prepare(
         `UPDATE products SET stock_code=?, name=?, customer_code=?, material=?, alt_material=?, length_mm=?, net_kg=?, gross_kg=?,
-                planned_sec=?, note=?, box_qty=?, source=?, edited=?, search_key=?, updated_at=?, updated_by=? WHERE code_key=?`,
+                planned_sec=?, note=?, box_qty=?, has_extra_process=?, source=?, edited=?, search_key=?, updated_at=?, updated_by=? WHERE code_key=?`,
       ).run(next.stock_code, next.name, next.customer_code, next.material, next.alt_material, next.length_mm, next.net_kg, next.gross_kg,
-        next.planned_sec, next.note, next.box_qty, source, isEdited ? 1 : 0, searchKey, now, by, codeKey);
+        next.planned_sec, next.note, next.box_qty, next.has_extra_process, source, isEdited ? 1 : 0, searchKey, now, by, codeKey);
     } else {
       this.db.prepare(
         `INSERT INTO products (code_key, stock_code, name, customer_code, material, alt_material, length_mm, net_kg, gross_kg,
-                planned_sec, note, box_qty, source, edited, search_key, created_at, updated_at, updated_by)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                planned_sec, note, box_qty, has_extra_process, source, edited, search_key, created_at, updated_at, updated_by)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       ).run(codeKey, next.stock_code, next.name, next.customer_code, next.material, next.alt_material, next.length_mm, next.net_kg,
-        next.gross_kg, next.planned_sec, next.note, next.box_qty, source, isEdited ? 1 : 0, searchKey, now, now, by);
+        next.gross_kg, next.planned_sec, next.note, next.box_qty, next.has_extra_process, source, isEdited ? 1 : 0, searchKey, now, now, by);
     }
     return this.getProduct(codeKey);
   }
@@ -681,6 +765,7 @@ export class PlanningDb {
       packedQty: n(r.packed_qty), packedAt: n(r.packed_at), packedBy: r.packed_by, packedPerson: r.packed_person, note: r.note,
       voidedAt: n(r.voided_at), voidedBy: r.voided_by, voidReason: r.void_reason,
       reject: !!r.reject,
+      issueReason: r.issue_reason ?? null, reworkQty: n(r.rework_qty), scrapQty: n(r.scrap_qty),
       steps: { washTo: !!r.wash_to, washDone: !!r.wash_done, dryTo: !!r.dry_to, dryDone: !!r.dry_done, annealTo: !!r.anneal_to, annealDone: !!r.anneal_done },
       // kartta gorunen is emri bilgileri (is emrinin kopya degerleri)
       stockCode: r.stock_code ?? null, productName: r.product_name ?? null, customerCode: resolveCustomerCode(r.customer_code, r.product_name), gkkReportNo: r.gkk_report_no ?? null,
@@ -775,12 +860,14 @@ export class PlanningDb {
     const vals = [
       line.source, line.docNo, line.docKey, line.customer, line.customerKey, line.custOrderNo, line.custOrderKey,
       line.codeKey, line.stockCode, line.itemName, line.itemKey ?? '', line.orderDate, line.qty, line.shipped, line.remaining, line.dueDate, line.material,
+      line.evrakSeri ?? null, line.evrakSira ?? null, line.satirNo ?? null, line.mikroGuid ?? null,
     ];
     if (!cur) {
       this.db.prepare(
         `INSERT INTO order_lines (source, doc_no, doc_key, customer, customer_key, cust_order_no, cust_order_key, code_key, stock_code,
-                item_name, item_key, order_date, qty, shipped, remaining, due_date, material, line_key, last_batch, stale)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
+                item_name, item_key, order_date, qty, shipped, remaining, due_date, material, evrak_seri, evrak_sira, satir_no, mikro_guid,
+                line_key, last_batch, stale)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
       ).run(...vals, line.lineKey, batchId);
       return 'added';
     }
@@ -789,7 +876,8 @@ export class PlanningDb {
       && cur.cust_order_no === line.custOrderNo && cur.stale === 0;
     this.db.prepare(
       `UPDATE order_lines SET source=?, doc_no=?, doc_key=?, customer=?, customer_key=?, cust_order_no=?, cust_order_key=?, code_key=?,
-              stock_code=?, item_name=?, item_key=?, order_date=?, qty=?, shipped=?, remaining=?, due_date=?, material=?, last_batch=?, stale=0
+              stock_code=?, item_name=?, item_key=?, order_date=?, qty=?, shipped=?, remaining=?, due_date=?, material=?,
+              evrak_seri=?, evrak_sira=?, satir_no=?, mikro_guid=?, last_batch=?, stale=0
         WHERE line_key=?`,
     ).run(...vals, batchId, line.lineKey);
     return same ? 'unchanged' : 'updated';
@@ -913,7 +1001,9 @@ export class PlanningDb {
       startedAt: n(r.started_at), startedBy: r.started_by, startedPerson: r.started_person, startTotal: n(r.start_total),
       finishedAt: n(r.finished_at), finishedBy: r.finished_by, finishedPerson: r.finished_person, finishTotal: n(r.finish_total),
       result: r.result_json ? JSON.parse(r.result_json) : null,
+      pauses: r.pauses_json ? JSON.parse(r.pauses_json) : [],
       fisAt: n(r.fis_at), fisBy: r.fis_by, fisDocNo: r.fis_doc_no, fisKg: r.fis_kg, fisNote: r.fis_note,
+      fisExcludedAt: n(r.fis_excluded_at), fisExcludedBy: r.fis_excluded_by,
       createdAt: Number(r.created_at), createdBy: r.created_by, updatedAt: Number(r.updated_at), updatedBy: r.updated_by,
     };
   }
@@ -924,16 +1014,16 @@ export class PlanningDb {
 
   /**
    * @param {{q?: string, status?: string, machineId?: string, limit?: number, offset?: number}} [f]
-   *   status: 'aktif' (planlandi + uretimde) | 'uretimde-bitti' (karantina baglamak icin - henuz tashih/sevk
-   *   edilmemis is emirleri, bkz. planning-hurda.js is emri secici) | 'uretimde' | 'bitti' | 'planlandi' | 'iptal' | 'tumu'.
-   *   Uretimde olanlar listede en uste gelir.
+   *   status: 'aktif' (planlandi + uretimde + duraklatildi) | 'uretimde-bitti' (karantina baglamak icin - henuz
+   *   tashih/sevk edilmemis is emirleri, bkz. planning-hurda.js is emri secici) | 'uretimde' | 'duraklatildi' |
+   *   'bitti' | 'planlandi' | 'iptal' | 'tumu'. Uretimde olanlar listede en uste gelir.
    */
   listWorkOrders({ q = '', status = 'aktif', machineId = '', limit = 100, offset = 0 } = {}) {
     const conds = [];
     const args = [];
-    if (status === 'aktif') conds.push("status IN ('planlandi', 'uretimde')");
+    if (status === 'aktif') conds.push("status IN ('planlandi', 'uretimde', 'duraklatildi')");
     else if (status === 'uretimde-bitti') conds.push("status IN ('uretimde', 'bitti')");
-    else if (['planlandi', 'uretimde', 'bitti', 'iptal'].includes(status)) conds.push(`status = '${status}'`);
+    else if (['planlandi', 'uretimde', 'duraklatildi', 'bitti', 'iptal'].includes(status)) conds.push(`status = '${status}'`);
     if (machineId !== '') { conds.push('machine_id = ?'); args.push(machineId); }
     const key = foldTr(q);
     if (key !== '') {
@@ -956,11 +1046,11 @@ export class PlanningDb {
     }
   }
 
-  /** [fromMs, toMs] ile pencereleri KESISEN baslamis is emirleri (uretimde, biten, uretimdeyken iptal edilen); verimlilik raporu icin. */
+  /** [fromMs, toMs] ile pencereleri KESISEN baslamis is emirleri (uretimde, duraklatilmis, biten, uretimdeyken iptal edilen); verimlilik raporu icin. */
   listOrdersOverlapping(fromMs, toMs, machineId = '') {
     return this.db.prepare(
       `SELECT * FROM work_orders WHERE started_at IS NOT NULL AND started_at < ? AND COALESCE(finished_at, 9223372036854775807) > ?
-         AND status IN ('uretimde', 'bitti', 'iptal') ${machineId ? 'AND machine_id = ?' : ''} ORDER BY started_at, no`,
+         AND status IN ('uretimde', 'duraklatildi', 'bitti', 'iptal') ${machineId ? 'AND machine_id = ?' : ''} ORDER BY started_at, no`,
     ).all(...(machineId ? [toMs, fromMs, machineId] : [toMs, fromMs])).map((r) => this.#woOut(r));
   }
 
@@ -1060,49 +1150,94 @@ export class PlanningDb {
   /* --------------------------------------------------------------- depo stogu (F) */
 
   /**
-   * Excel'den gelen depo stogunu TAM DEGISTIRIR (dosyada olmayan stok kodu SILINIR; gecmis tutulmaz, yalniz en son goruntu).
-   * @param {{stockCode: string, materialKey: string, name?: string|null, onHandKg?: number|null, pendingKg?: number|null, netKg?: number|null, tareKg?: number|null}[]} rows
+   * Bir kaynagin (Excel "Kaynak klasoru" ya da MikroAPI'nin canli sorgusu) o calismada verdigi depo stogunu
+   * KENDI KAPSADIGI `depotNos` icinde TAM DEGISTIRIR (o depolar icin dosyada/sorguda olmayan (stok, depo) satiri
+   * SILINIR) - digerine HIC DOKUNMAZ, iki kaynak bu yuzden guvenle PARALEL kalabilir (biri 1/2'yi, digeri 1-5'i
+   * kapsayabilir; biri digerinin gormedigi bir depoyu SILMEZ, bkz. CLAUDE.md).
+   * @param {{stockCode: string, depotNo: number, materialKey: string, name?: string|null, onHandKg?: number|null}[]} rows
+   * @param {{depotNos: number[], now?: number}} opts `depotNos` BU CALISMANIN yetkili oldugu depo numaralari (bos ise hicbir sey silinmez/yazilmaz).
    */
-  replaceMaterialStock(rows, { now = Date.now() } = {}) {
+  replaceMaterialStock(rows, { depotNos = [], now = Date.now() } = {}) {
     const eq = (a, b) => (a ?? null) === (b ?? null);
+    const scope = new Set(depotNos);
     return this.tx(() => {
-      const have = new Map(this.db.prepare('SELECT * FROM material_stock').all().map((r) => [r.stock_code, r]));
+      const have = new Map(
+        this.db.prepare('SELECT * FROM material_stock').all()
+          .filter((r) => scope.has(r.depot_no))
+          .map((r) => [`${r.stock_code}\u0000${r.depot_no}`, r]),
+      );
       let added = 0;
       let updated = 0;
       let unchanged = 0;
       const seen = new Set();
       for (const row of rows) {
-        seen.add(row.stockCode);
-        const cur = have.get(row.stockCode);
+        if (!scope.has(row.depotNo)) continue; // depotNos disindaki bir satir gelirse (cagiran hatasi) sessizce atla, kapsam disina yazma
+        const key = `${row.stockCode}\u0000${row.depotNo}`;
+        seen.add(key);
+        const cur = have.get(key);
         if (!cur) {
           this.db.prepare(
-            `INSERT INTO material_stock (stock_code, material_key, name, on_hand_kg, pending_kg, net_kg, tare_kg, imported_at, updated_at)
-             VALUES (?,?,?,?,?,?,?,?,?)`,
-          ).run(row.stockCode, row.materialKey, row.name ?? null, row.onHandKg ?? null, row.pendingKg ?? null, row.netKg ?? null, row.tareKg ?? null, now, now);
+            'INSERT INTO material_stock (stock_code, depot_no, material_key, name, on_hand_kg, imported_at, updated_at) VALUES (?,?,?,?,?,?,?)',
+          ).run(row.stockCode, row.depotNo, row.materialKey, row.name ?? null, row.onHandKg ?? null, now, now);
           added += 1;
-        } else if (eq(cur.material_key, row.materialKey) && eq(cur.name, row.name) && eq(cur.on_hand_kg, row.onHandKg)
-          && eq(cur.pending_kg, row.pendingKg) && eq(cur.net_kg, row.netKg) && eq(cur.tare_kg, row.tareKg)) {
+        } else if (eq(cur.material_key, row.materialKey) && eq(cur.name, row.name) && eq(cur.on_hand_kg, row.onHandKg)) {
           unchanged += 1;
         } else {
           this.db.prepare(
-            'UPDATE material_stock SET material_key=?, name=?, on_hand_kg=?, pending_kg=?, net_kg=?, tare_kg=?, updated_at=? WHERE stock_code=?',
-          ).run(row.materialKey, row.name ?? null, row.onHandKg ?? null, row.pendingKg ?? null, row.netKg ?? null, row.tareKg ?? null, now, row.stockCode);
+            'UPDATE material_stock SET material_key=?, name=?, on_hand_kg=?, updated_at=? WHERE stock_code=? AND depot_no=?',
+          ).run(row.materialKey, row.name ?? null, row.onHandKg ?? null, now, row.stockCode, row.depotNo);
           updated += 1;
         }
       }
       let removed = 0;
-      for (const code of have.keys()) {
-        if (!seen.has(code)) { this.db.prepare('DELETE FROM material_stock WHERE stock_code = ?').run(code); removed += 1; }
+      for (const [key, r] of have) {
+        if (!seen.has(key)) { this.db.prepare('DELETE FROM material_stock WHERE stock_code = ? AND depot_no = ?').run(r.stock_code, r.depot_no); removed += 1; }
       }
       return { added, updated, unchanged, removed };
     });
   }
 
-  listMaterialStock() {
-    return this.db.prepare('SELECT * FROM material_stock ORDER BY stock_code COLLATE NOCASE').all().map((r) => ({
-      stockCode: r.stock_code, materialKey: r.material_key, name: r.name, onHandKg: r.on_hand_kg, pendingKg: r.pending_kg,
-      netKg: r.net_kg, tareKg: r.tare_kg, importedAt: Number(r.imported_at), updatedAt: Number(r.updated_at),
+  /** @param {{depotNo?: number|null}} [opts] verilirse yalnız o deponun satırları. */
+  listMaterialStock({ depotNo = null } = {}) {
+    const sql = `SELECT * FROM material_stock${depotNo == null ? '' : ' WHERE depot_no = ?'} ORDER BY stock_code COLLATE NOCASE, depot_no`;
+    const rows = depotNo == null ? this.db.prepare(sql).all() : this.db.prepare(sql).all(depotNo);
+    return rows.map((r) => ({
+      stockCode: r.stock_code, depotNo: r.depot_no, materialKey: r.material_key, name: r.name, onHandKg: r.on_hand_kg,
+      importedAt: Number(r.imported_at), updatedAt: Number(r.updated_at),
     }));
+  }
+
+  /** Tam Mikro stok kodu + depo (PK). Hammadde sayımı (`stock-count.js`) eşlemesi için: sayım HANGİ depoda yapıldıysa o depoyla karşılaştırılır. */
+  getMaterialStockByCode(stockCode, depotNo) {
+    const r = this.db.prepare('SELECT * FROM material_stock WHERE stock_code = ? AND depot_no = ?').get(stockCode, depotNo);
+    return r == null ? null : {
+      stockCode: r.stock_code, depotNo: r.depot_no, materialKey: r.material_key, name: r.name, onHandKg: r.on_hand_kg,
+      importedAt: Number(r.imported_at), updatedAt: Number(r.updated_at),
+    };
+  }
+
+  /** Aynı `materialKey` + depoya sahip TÜM satırlar (birden fazlaysa eşleşme 'belirsiz' sayılır, çağıran karar verir). */
+  listMaterialStockByKey(materialKey, depotNo) {
+    return this.db.prepare('SELECT * FROM material_stock WHERE material_key = ? AND depot_no = ? ORDER BY stock_code COLLATE NOCASE').all(materialKey, depotNo).map((r) => ({
+      stockCode: r.stock_code, depotNo: r.depot_no, materialKey: r.material_key, name: r.name, onHandKg: r.on_hand_kg,
+      importedAt: Number(r.imported_at), updatedAt: Number(r.updated_at),
+    }));
+  }
+
+  /**
+   * Hammadde sayımı (`stock-count.js`) Mikro'ya BAŞARIYLA gönderdikten SONRA tek bir (stok kodu, depo) satırının
+   * bilinen miktarını DOĞRUDAN günceller (bir sonraki Kaynak/Mikro yenilemesini beklemeden). `replaceMaterialStock`'un
+   * TAM DEĞİŞTİRME davranışından BİLEREK FARKLI: yalnız bu TEK satırı ekler/günceller, diğerlerine DOKUNMAZ.
+   */
+  setMaterialStockOnHand(stockCode, depotNo, { materialKey, name } = {}, onHandKg, { now = Date.now() } = {}) {
+    const cur = this.db.prepare('SELECT stock_code FROM material_stock WHERE stock_code = ? AND depot_no = ?').get(stockCode, depotNo);
+    if (!cur) {
+      this.db.prepare(
+        'INSERT INTO material_stock (stock_code, depot_no, material_key, name, on_hand_kg, imported_at, updated_at) VALUES (?,?,?,?,?,?,?)',
+      ).run(stockCode, depotNo, materialKey ?? stockCode, name ?? null, onHandKg, now, now);
+    } else {
+      this.db.prepare('UPDATE material_stock SET on_hand_kg=?, updated_at=? WHERE stock_code=? AND depot_no=?').run(onHandKg, now, stockCode, depotNo);
+    }
   }
 
   stats() {

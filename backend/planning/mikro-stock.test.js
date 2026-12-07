@@ -155,6 +155,13 @@ test('searchMaterials: SQL hammaddeyle (HM%) sinirlar, arama metnini LIKE ile ek
   assert.match(calls[0], /LIKE '%AA24; DROP TABLE STOKLAR; --%'/, 'tek tirnak (enjeksiyon karakteri) govdeden temizlenir, geri kalan metin aynen LIKE desenine girer');
 });
 
+test('searchMaterials: sto_kod sonunda BOSLUK gelse bile (STOKLAR\'da gercekten gorulup dogrulanan bir durum, bkz. mikro.js#MATERIAL_STOCK_SQL) stockCode TEMIZ donuyor - secilen kod sonraki tam-eslesme aramalarini bozmamali (2026-12-01)', async () => {
+  const { s, calls } = kur({ sqlQuery: async () => [{ sto_kod: 'HM614.YU23.00XYU16.00 ', sto_isim: 'YUVARLAK PİRİNÇ BORU', sto_birim1_ad: 'KG' }] });
+  const r = await s.searchMaterials('YU23');
+  assert.equal(r[0].stockCode, 'HM614.YU23.00XYU16.00', 'sonunda bosluk olmamali');
+  assert.match(calls[0], /RTRIM\(sto_kod\) AS sto_kod/, 'SQL da sonunda bosluk birakmayacak sekilde yazilmali');
+});
+
 test('HTTP: depo/hammadde listesi (GET) ve onizleme (POST) calisir; gonderme kapaliyken 409', async () => {
   const http = await import('node:http');
   const { createPlanningRoutes } = await import('./routes.js');

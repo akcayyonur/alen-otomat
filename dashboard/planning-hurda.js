@@ -272,6 +272,7 @@ export async function openQuarantineDialog(id, onDone = () => {}) {
         if (!v('productLabel')) autoFill.productLabel = `${picked.stockCode} ${picked.productName ?? ''}`.trim();
         if (!v('stockCode')) autoFill.stockCode = picked.stockCode;
         if (!v('customerCode') && picked.customerCode) autoFill.customerCode = picked.customerCode;
+        if (!v('customer') && picked.customer) autoFill.customer = picked.customer;
         draw();
       });
       return;

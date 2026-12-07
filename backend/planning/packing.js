@@ -10,6 +10,11 @@
  *   toplam = koli sayisi x koli ici adet + yarim koli adedi
  *
  * Kayit SILINMEZ: iptal edilen satir (neden, kim, ne zaman) sayfada gorunmez ama tabloda durur. Is emrine bagli satirlar is emri ayrintisinda toplanir.
+ *
+ * IZLENEBILIRLIK (crate_ids, 2026-11-27, kullanici istegi): "kasalara urun tanitim karti atiliyor, o kasadakiler paketleniyor; paketlemede sikinti
+ * olursa hangi tezgahtan geldigini bulmak icin" - satir, o adedin geldigi urun tanitim karti/kartlarina (crates.id) baglanabilir (isteGe bagli, cogu
+ * zaman tek kart). Is emri secilmeden kart secilemez (kart zaten bir is emrine aittir); secilen kart(lar) o is emrine ait olmali (`cardsForOrder`).
+ * Kart -> tezgah (crates.machine_id) zaten var, ayrica bir sey tutulmaz: satirdan karta, karttan tezgaha zincirle gidilir.
  */
 import { PlanningError } from './errors.js';
 import { SHIFTS, parseDateKey, shiftOf } from '../../shared/shifts.js';
@@ -41,6 +46,7 @@ CREATE TABLE IF NOT EXISTS packing_rows (
   visual_check  INTEGER NOT NULL DEFAULT 0,
   scrap_qty     INTEGER,
   note          TEXT,
+  crate_ids     TEXT,
   created_at    INTEGER NOT NULL,
   created_by    TEXT,
   updated_at    INTEGER NOT NULL,
@@ -79,9 +85,23 @@ function text(value, label, max) {
 const rowOut = (r) => ({
   id: Number(r.id), day: r.day, shift: r.shift, operator: r.operator, stockCode: r.stock_code, productName: r.product_name, customerCode: r.customer_code,
   woNo: r.wo_no, boxes: Number(r.boxes), boxQty: Number(r.box_qty), halfQty: r.half_qty == null ? null : Number(r.half_qty), visualCheck: r.visual_check === 1,
-  scrapQty: r.scrap_qty == null ? null : Number(r.scrap_qty), note: r.note, total: Number(r.boxes) * Number(r.box_qty) + (r.half_qty == null ? 0 : Number(r.half_qty)),
+  scrapQty: r.scrap_qty == null ? null : Number(r.scrap_qty), note: r.note, crateIds: r.crate_ids ? JSON.parse(r.crate_ids) : [],
+  total: Number(r.boxes) * Number(r.box_qty) + (r.half_qty == null ? 0 : Number(r.half_qty)),
   createdAt: Number(r.created_at), createdBy: r.created_by, updatedAt: Number(r.updated_at), updatedBy: r.updated_by,
 });
+
+/** Kart no (crates.id) dizisini dogrular: pozitif tam sayi, tekrarsiz. Bos/tanimsiz -> []. */
+function parseCrateIds(value) {
+  if (value === undefined || value === null || value === '') return [];
+  const arr = Array.isArray(value) ? value : [value];
+  const ids = [];
+  for (const v of arr) {
+    const n = Number(v);
+    if (!Number.isInteger(n) || n <= 0) throw new PlanningError('Ürün tanıtım kartı seçimi geçersiz.');
+    if (!ids.includes(n)) ids.push(n);
+  }
+  return ids;
+}
 
 export class Packing {
   /** @param {{planning: import('./planning.js').Planning}} deps */
@@ -89,6 +109,7 @@ export class Packing {
     this.planning = planning;
     this.db = planning.db.db;
     this.db.exec(SCHEMA);
+    if (!this.db.prepare('PRAGMA table_info(packing_rows)').all().some((c) => c.name === 'crate_ids')) this.db.exec('ALTER TABLE packing_rows ADD COLUMN crate_ids TEXT');
   }
 
   #shift(id) {
@@ -117,7 +138,7 @@ export class Packing {
   sheet(q = {}, { now = Date.now() } = {}) {
     const w = this.#where(q, now);
     const head = this.db.prepare('SELECT air_bar, updated_at, updated_by FROM packing_sheets WHERE day = ? AND shift = ?').get(w.day, w.shift);
-    const rows = this.db.prepare('SELECT * FROM packing_rows WHERE day = ? AND shift = ? AND voided_at IS NULL ORDER BY id').all(w.day, w.shift).map(rowOut);
+    const rows = this.db.prepare('SELECT * FROM packing_rows WHERE day = ? AND shift = ? AND voided_at IS NULL ORDER BY id').all(w.day, w.shift).map((r) => this.#decorate(rowOut(r)));
     return {
       ...w, airBar: head?.air_bar ?? null, airBarBy: head?.updated_by ?? null, rows,
       totals: {
@@ -166,13 +187,28 @@ export class Packing {
       if (w.codeKey !== product.codeKey) throw new PlanningError(`${woNo} iş emri başka bir ürüne ait (${w.stockCode}).`, 409, 'wo-mismatch');
       woNo = w.no;
     }
-    return { operator, boxes, boxQty, halfQty, scrapQty, visualCheck: input.visualCheck === true ? 1 : 0, note: text(input.note, 'Not', 200), woNo };
+    const crateIds = parseCrateIds(input.crateIds);
+    if (crateIds.length > 0) {
+      if (woNo === null) throw new PlanningError('Ürün tanıtım kartı seçmek için önce iş emri seçilmeli.');
+      const have = new Set(this.planning.db.cratesOfWo(woNo).map((c) => c.id));
+      for (const id of crateIds) if (!have.has(id)) throw new PlanningError(`Seçilen ürün tanıtım kartı (#${id}) ${woNo} iş emrine ait değil.`, 409, 'crate-mismatch');
+    }
+    return { operator, boxes, boxQty, halfQty, scrapQty, visualCheck: input.visualCheck === true ? 1 : 0, note: text(input.note, 'Not', 200), woNo, crateIds };
+  }
+
+  /** Satira (varsa) bagli urun tanitim kartlarinin kart no + tezgahini ekler: paketlemede sorun cikarsa satirdan karta, karttan tezgaha gidilir. */
+  #decorate(row) {
+    const crateCards = row.crateIds.map((id) => {
+      const c = this.planning.db.getCrate(id);
+      return c ? { id: c.id, cardNo: c.cardNo, state: c.state, machineId: c.machineId } : { id, cardNo: null, state: null, machineId: null };
+    });
+    return { ...row, crateCards };
   }
 
   /**
    * Sayfaya satir ekler. Urunun standart koli ici adedi yoksa ve en az bir tam koli yapildiysa BU degeri standart olarak urun kartina yazar (`learned`).
    * @param {{day?: string, shift?: string, stockCode: string, operator: string, woNo?: string, boxes?: number, boxQty?: number, halfQty?: number,
-   *          visualCheck?: boolean, scrapQty?: number, note?: string}} input
+   *          visualCheck?: boolean, scrapQty?: number, note?: string, crateIds?: number[]}} input
    */
   addRow(input, { by = null, now = Date.now() } = {}) {
     const w = this.#where(input, now);
@@ -180,10 +216,10 @@ export class Packing {
     const f = this.#fields(input, product);
     const id = Number(this.db.prepare(
       `INSERT INTO packing_rows (day, shift, operator, code_key, stock_code, product_name, customer_code, wo_no, boxes, box_qty, half_qty, visual_check, scrap_qty, note,
-                                 created_at, created_by, updated_at, updated_by)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                                 crate_ids, created_at, created_by, updated_at, updated_by)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     ).run(w.day, w.shift, f.operator, product.codeKey, product.stockCode, product.name, resolveCustomerCode(product.customerCode, product.name), f.woNo, f.boxes, f.boxQty,
-      f.halfQty, f.visualCheck, f.scrapQty, f.note, now, by, now, by).lastInsertRowid);
+      f.halfQty, f.visualCheck, f.scrapQty, f.note, f.crateIds.length ? JSON.stringify(f.crateIds) : null, now, by, now, by).lastInsertRowid);
     const learned = f.boxes >= 1 && f.boxQty > 0 && this.planning.db.setBoxQtyIfEmpty(product.codeKey, f.boxQty, now);
     try {
       // Paketleme listesi (EYS.LS.005): ilk kez paketlenen bir urunun bos kalan alanlarini ogrenir (satir-duzeyi
@@ -193,7 +229,7 @@ export class Packing {
         koliIciAdet: f.boxQty > 0 ? f.boxQty : null, koliEtiketi: input.koliEtiketi, koliAgirligiKg: input.koliAgirligiKg,
       }, { by, now });
     } catch { /* yan ogrenme adimi; satir kaydi zaten tamamlandi */ }
-    return { ...rowOut(this.db.prepare('SELECT * FROM packing_rows WHERE id = ?').get(id)), learned, standardBoxQty: this.planning.db.getProduct(product.codeKey).boxQty };
+    return { ...this.#decorate(rowOut(this.db.prepare('SELECT * FROM packing_rows WHERE id = ?').get(id))), learned, standardBoxQty: this.planning.db.getProduct(product.codeKey).boxQty };
   }
 
   #row(id) {
@@ -208,9 +244,9 @@ export class Packing {
     const product = this.planning.db.getProduct(cur.code_key) ?? this.#product(cur.stock_code);
     const f = this.#fields({ ...rowOut(cur), operator: cur.operator, ...input }, product);
     this.db.prepare(
-      `UPDATE packing_rows SET operator=?, wo_no=?, boxes=?, box_qty=?, half_qty=?, visual_check=?, scrap_qty=?, note=?, updated_at=?, updated_by=? WHERE id=?`,
-    ).run(f.operator, f.woNo, f.boxes, f.boxQty, f.halfQty, f.visualCheck, f.scrapQty, f.note, now, by, cur.id);
-    return rowOut(this.db.prepare('SELECT * FROM packing_rows WHERE id = ?').get(cur.id));
+      `UPDATE packing_rows SET operator=?, wo_no=?, boxes=?, box_qty=?, half_qty=?, visual_check=?, scrap_qty=?, note=?, crate_ids=?, updated_at=?, updated_by=? WHERE id=?`,
+    ).run(f.operator, f.woNo, f.boxes, f.boxQty, f.halfQty, f.visualCheck, f.scrapQty, f.note, f.crateIds.length ? JSON.stringify(f.crateIds) : null, now, by, cur.id);
+    return this.#decorate(rowOut(this.db.prepare('SELECT * FROM packing_rows WHERE id = ?').get(cur.id)));
   }
 
   /** Satiri iptal eder (silinmez). */
@@ -219,6 +255,17 @@ export class Packing {
     const why = text(reason, 'Neden', 200);
     this.db.prepare('UPDATE packing_rows SET voided_at = ?, voided_by = ?, void_reason = ? WHERE id = ?').run(now, by, why, cur.id);
     return { id: cur.id, voided: true };
+  }
+
+  /**
+   * Secilen is emrindeki (iptal haric) urun tanitim kartlari: satiri bir/birden fazla karta baglamak icin (izlenebilirlik).
+   * DAR, ekrana ozel uc - `GET /api/planning/crates`'in `tezgahbasi` yetkisine BAGIMLI degil (bkz. `product-search` ile ayni ilke).
+   */
+  cardsForOrder(woNo) {
+    const w = text(woNo, 'İş emri no', 10);
+    if (w === null) return [];
+    if (!this.planning.db.getWorkOrder(w)) throw new PlanningError(`İş emri bulunamadı: ${w}`, 404);
+    return this.planning.db.cratesOfWo(w).map((c) => ({ id: c.id, cardNo: c.cardNo, state: c.state, machineId: c.machineId, countedQty: c.countedQty, approxQty: c.approxQty, packedQty: c.packedQty }));
   }
 
   /**

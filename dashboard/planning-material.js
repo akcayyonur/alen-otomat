@@ -7,7 +7,8 @@
  */
 import { escapeHtml } from './format.js';
 import { api, post } from './lib-common.js';
-import { cellText, fmtNum, fmtDec, dateText, dateTimeText, openModal, chip, sectionClosed, truncCell, debounce, parseInput, canWrite, RANGE_PRESETS as PRESETS } from './planning-common.js';
+import { cellText, fmtNum, fmtDec, dateText, dateTimeText, openModal, chip, sectionClosed, truncCell, debounce, parseInput, canWrite, put, RANGE_PRESETS as PRESETS } from './planning-common.js';
+import { showMikroStatus, runMikroRefresh } from './planning-mikro.js';
 
 const kg = (v) => (v == null ? '<span class="is-null">—</span>' : `${fmtDec(v, 3)}`);
 
@@ -58,14 +59,22 @@ export function materialPanelHtml(w) {
 /** @param {HTMLElement} host */
 export async function renderMaterial(host) {
   const now = new Date();
-  const st = { view: 'sarfiyat', preset: 'ay', from: PRESETS[1].range(now)[0], to: PRESETS[1].range(now)[1], fis: 'tumu', data: null, need: null, stock: null, quarantine: null, selected: new Set(), seq: 0 };
+  const st = { view: 'sarfiyat', preset: 'ay', from: PRESETS[1].range(now)[0], to: PRESETS[1].range(now)[1], fis: 'tumu', data: null, need: null, stock: null, quarantine: null, sayim: null, selected: new Set(), seq: 0 };
   host.innerHTML =
     '<div class="seg pl-tabs" role="group" aria-label="Hammadde bölümleri" data-role="views">' +
     '<button type="button" data-view="sarfiyat">Sarfiyat ve fiş</button><button type="button" data-view="ihtiyac">İhtiyaç</button><button type="button" data-view="stok">Depo stoğu</button>' +
-    '<button type="button" data-view="karantina">Karantina</button></div>' +
-    '<div class="pl-bar"><button type="button" class="icon-btn" data-act="transfer-dialog">Depolar arası sevkiyat (Mikro)…</button></div>' +
+    '<button type="button" data-view="sayim">Sayım</button><button type="button" data-view="karantina">Karantina</button></div>' +
+    '<div class="pl-bar"><button type="button" class="icon-btn" data-act="transfer-dialog">Depolar arası sevkiyat (Mikro)…</button>' +
+    // Genel-amaçlı, bos formlu virman fisi (2026-12-01, kullanici bulgusu "nereden yapicam" - eskiden bu dialog
+    // yalniz Sarfiyat ve fis tablosundaki bir is emri satirinin "Virman fisi kes…" dugmesinden, o is emrinin
+    // hammaddesi/kg'si ONCEDEN DOLU acilabiliyordu; Mikro'da hic hareketi olmayan/sayimla bulunan bagimsiz bir
+    // hammadde icin (is emrine bagli olmayan) tek giris yolu yoktu. Ayni openStockMoveDialog('virman', {}) - bos
+    // baslangicla - var olan "virman-dialog" olay dinleyicisi zaten bunu destekliyor, yeni kod gerekmedi.
+    '<button type="button" class="icon-btn" data-act="virman-dialog">Sarfiyat (virman) fişi kes (Mikro)…</button>' +
+    '<button type="button" class="icon-btn btn-primary" data-act="hammadde-mikro-refresh">Mikro\'dan yenile</button><p class="hint-meta" data-role="mikro-status"></p></div>' +
     '<div data-role="body"></div>';
   const $ = (r) => host.querySelector(`[data-role="${r}"]`);
+  showMikroStatus(host);
 
   const setViewButtons = () => {
     for (const b of host.querySelectorAll('[data-view]')) {
@@ -101,10 +110,11 @@ export async function renderMaterial(host) {
         '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Hammadde</th><th class="num">İş emri</th><th class="num">Adet</th><th class="num">Sarfiyat (kg)</th><th class="num">Çubuk</th><th class="num">Beklenen talaş (kg)</th><th class="num">Fişi bekleyen (kg)</th></tr></thead><tbody>' +
         d.byMaterial.map((g) => `<tr><td class="mono trunc"${truncCell(g.material)}><b>${cellText(g.material)}</b></td><td class="num">${fmtNum(g.orders)}</td><td class="num">${fmtNum(g.qty)}</td><td class="num"><b>${kg(g.kg)}</b>${g.unknownKg ? ` <small class="hint">+${g.unknownKg} ağırlıksız</small>` : ''}</td>` +
           `<td class="num">${fmtDec(g.bars, 2)}</td><td class="num">${kg(g.scrapKg)}</td><td class="num">${g.pendingKg > 0 ? `<b>${kg(g.pendingKg)}</b>` : '0'}</td></tr>`).join('') + '</tbody></table></div>') +
-      '<h4 class="sub">İş emri bazında</h4>' +
+      `<h4 class="sub">İş emri bazında${t.hidden > 0 ? ` <button type="button" class="icon-btn icon-btn-sm" data-act="show-hidden">Gizlenenler (${t.hidden})…</button>` : ''}</h4>` +
       (d.rows.length === 0 ? '' :
         (canWrite('hammadde')
           ? `<div class="pl-bar"><button type="button" class="icon-btn btn-primary" data-act="mark"${st.selected.size === 0 ? ' disabled' : ''}>Seçilenleri Mikro'ya girildi işaretle (${st.selected.size})…</button>` +
+            `<button type="button" class="icon-btn" data-act="hide-selected"${st.selected.size === 0 ? ' disabled' : ''}>Seçilenleri gizle (${st.selected.size})…</button>` +
             '<button type="button" class="icon-btn" data-act="select-pending">Fişi bekleyenlerin hepsini seç</button><button type="button" class="icon-btn" data-act="select-none">Seçimi temizle</button></div>'
           : '') +
         '<div class="table-wrap table-wrap-tall"><table class="tbl tbl-pl"><thead><tr><th></th><th>İş emri</th><th>Bitiş</th><th>Tezgah</th><th>Ürün</th><th>Hammadde</th><th class="num">Adet</th><th class="num">Sarfiyat (kg)</th><th class="num">Çubuk</th><th class="num">Talaş (kg)</th><th>Mikro fişi</th><th></th></tr></thead><tbody>' +
@@ -117,7 +127,8 @@ export async function renderMaterial(host) {
             `<td class="num"><b>${kg(r.kg)}</b></td><td class="num">${r.bars == null ? cellText(null) : fmtDec(r.bars, 2)}</td><td class="num">${kg(r.scrapKg)}</td>` +
             `<td>${done ? `${chip('ok', '✓', 'girildi')} ${r.fis.docNo ? `<span class="mono">${escapeHtml(r.fis.docNo)}</span>` : ''}<br><small class="hint">${kg(r.fis.kg)} kg</small>` : chip('none', '◔', 'bekliyor')}</td>` +
             `<td class="nowrap">${!yazabilir ? '' : done ? '<button type="button" class="icon-btn icon-btn-sm" data-act="undo">Geri al</button>' : '<button type="button" class="icon-btn icon-btn-sm" data-act="mark-one">Girildi…</button>'}` +
-            `${r.kg != null && yazabilir ? ` <button type="button" class="icon-btn icon-btn-sm" data-act="virman-dialog" data-material="${escapeHtml(r.material ?? '')}" data-kg="${r.kg}">Virman fişi kes (Mikro)…</button>` : ''}</td></tr>`;
+            `${r.kg != null && yazabilir ? ` <button type="button" class="icon-btn icon-btn-sm" data-act="virman-dialog" data-material="${escapeHtml(r.material ?? '')}" data-kg="${r.kg}">Virman fişi kes (Mikro)…</button>` : ''}` +
+            `${!done && yazabilir ? ` <button type="button" class="icon-btn icon-btn-sm" data-act="hide-one">Gizle…</button>` : ''}</td></tr>`;
         }).join('') + '</tbody></table></div>') +
       (d.inProgress.length === 0 ? '' :
         '<h4 class="sub">Üretimdeki iş emirleri (henüz fiş yok)</h4><div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>İş emri</th><th>Tezgah</th><th>Ürün</th><th>Hammadde</th><th class="num">Şimdiye kadar adet</th><th class="num">Sarfiyat (kg)</th></tr></thead><tbody>' +
@@ -182,11 +193,11 @@ export async function renderMaterial(host) {
     const d = st.stock;
     const t = d.totals;
     return (
-      '<p class="hint">Mikro\'daki hammadde deposu (Kaynak klasöründen gelen en son görüntü) eksi üretime <b>ayrılan</b> ve Mikro\'ya <b>henüz girilmemiş</b> tüketim = <b>serbest</b> (kullanılabilir) kg. ' +
-      'Depo miktarı yalnızca "Kaynak dosyadan yenile" ile tazelenir; iş emri bitip fiş Mikro\'ya girilince bir sonraki yenilemede kendiliğinden düşer.</p>' +
+      '<p class="hint">Mikro\'daki hammadde deposu (<b>yalnız MERKEZ depo</b>, canlı "Mikro\'dan yenile" ya da Kaynak klasöründen gelen son görüntü — Geçici depo bitmiş ürün akışının kendi deposudur, hammaddede sayılmaz) eksi üretime <b>ayrılan</b> ve Mikro\'ya <b>henüz girilmemiş</b> tüketim = <b>serbest</b> (kullanılabilir) kg. ' +
+      'İş emri bitip fiş Mikro\'ya girilince bir sonraki yenilemede kendiliğinden düşer.</p>' +
       `<div class="pl-kpis"><div class="pl-kpi"><span class="pl-kpi-l">Toplam serbest</span><span class="pl-kpi-v">${kg(t.freeKg)} kg</span><small class="hint">${fmtNum(t.materials)} hammadde</small></div></div>` +
-      (t.unmatched > 0 ? `<p class="notice notice-sim"><b>${t.unmatched} hammaddenin</b> rezervasyonu var ama depo stoğunda eşleşen kodu yok (satırlarda işaretli): hammadde kodu yazım farkı olabilir, Kaynak klasöründeki stok dosyasını ya da iş emrindeki hammadde kodunu kontrol edin.</p>` : '') +
-      (d.rows.length === 0 ? '<p class="empty">Depo stoğu henüz içeri alınmadı (Kaynak klasöründen "Kaynak dosyadan yenile").</p>' :
+      (t.unmatched > 0 ? `<p class="notice notice-sim"><b>${t.unmatched} hammaddenin</b> rezervasyonu var ama depo stoğunda eşleşen kodu yok (satırlarda işaretli): hammadde kodu yazım farkı olabilir, iş emrindeki hammadde kodunu kontrol edin.</p>` : '') +
+      (d.rows.length === 0 ? '<p class="empty">Depo stoğu henüz içeri alınmadı ("Mikro\'dan yenile" ya da Kaynak klasöründen "Kaynak dosyadan yenile").</p>' :
         '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Hammadde</th><th class="num">Mikro\'daki stok (kg)</th><th class="num">Ayrılan (üretimde)</th><th class="num">Mikro\'ya girilmemiş</th><th class="num">Serbest</th></tr></thead><tbody>' +
         d.rows.map((r) => `<tr><td class="mono trunc"${truncCell(r.name ? `${r.materialKey} · ${r.name}` : r.materialKey)}><b>${cellText(r.name ? `${r.materialKey} · ${r.name}` : r.materialKey)}</b>${r.stockKg == null ? ` ${chip('bad', '▲', 'depoda eşleşmedi')}` : ''}</td>` +
           `<td class="num">${kg(r.stockKg)}</td><td class="num">${r.reservedKg > 0 ? kg(r.reservedKg) : '0'}</td><td class="num">${r.unenteredKg > 0 ? kg(r.unenteredKg) : '0'}</td>` +
@@ -201,6 +212,262 @@ export async function renderMaterial(host) {
     } catch (err) {
       $('body').innerHTML = `<p class="notice notice-sim">Depo stoğu alınamadı: ${escapeHtml(err.message)}</p>`;
     }
+  }
+
+  /* ------------------------------------------------------------ hammadde sayimi (fiziksel sayim -> onay -> Mikro) */
+
+  const SAYIM_MATCH_CHIP = {
+    tam: (l) => chip('ok', '✓', l.matchedStockCode),
+    belirsiz: (l) => chip('warn', '▲', `belirsiz (${fmtNum(l.candidateCount)} aday)`),
+    yok: () => chip('bad', '✕', 'eşleşmedi'),
+  };
+  const SAYIM_STATUS_CHIP = { bekliyor: chip('warn', '◔', 'bekliyor'), onaylandi: chip('ok', '✓', 'onaylandı'), reddedildi: chip('bad', '✕', 'reddedildi') };
+  const SAYIM_SENT_CHIP = { gonderilmedi: '', basarisiz: chip('bad', '✕', 'gönderilemedi'), gonderildi: chip('ok', '✓', 'gönderildi') };
+
+  function sayimHtml() {
+    const rows = st.sayim ?? [];
+    return (
+      '<p class="hint">Fiziksel sayımın Excel dosyasını yükleyin: her satır bir hammadde — sayılan kg, bilinen depo stoğuyla (Depo stoğu sekmesi) karşılaştırılır. ' +
+      'Onaylanan farklar Mikro\'ya stok virman fişiyle yazılır; başarılı gönderimden hemen sonra Depo stoğu sekmesi GÜNCEL kg\'ı gösterir.</p>' +
+      '<div class="pl-bar"><button type="button" class="icon-btn btn-primary" data-act="sayim-upload">Sayım dosyası yükle…</button></div>' +
+      (rows.length === 0 ? '<p class="empty">Henüz sayım yüklenmedi.</p>' :
+        '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Dosya</th><th>Depo</th><th class="num">Bekliyor</th><th class="num">Onaylandı</th><th class="num">Reddedildi</th><th>Yüklendi</th><th></th></tr></thead><tbody>' +
+        rows.map((b) => `<tr class="pl-row" data-id="${b.id}" tabindex="0"><td class="trunc"${truncCell(b.filename)}>${cellText(b.filename)}</td>` +
+          `<td>${cellText(b.depotName)} <span class="hint">(${b.depotNo})</span></td><td class="num">${fmtNum(b.counts.bekliyor)}</td><td class="num">${fmtNum(b.counts.onaylandi)}</td>` +
+          `<td class="num">${fmtNum(b.counts.reddedildi)}</td><td>${escapeHtml(dateTimeText(b.createdAt))}</td>` +
+          `<td><button type="button" class="icon-btn icon-btn-sm" data-act="sayim-sil" data-id="${b.id}" data-name="${escapeHtml(b.filename ?? '')}" data-total="${b.counts.bekliyor + b.counts.onaylandi + b.counts.reddedildi}">Sil…</button></td></tr>`).join('') + '</tbody></table></div>')
+    );
+  }
+
+  async function loadSayim() {
+    try {
+      st.sayim = (await api('/api/planning/material/stock-count')).batches;
+      if (st.view === 'sayim') $('body').innerHTML = sayimHtml();
+    } catch (err) {
+      $('body').innerHTML = `<p class="notice notice-sim">Sayım listesi alınamadı: ${escapeHtml(err.message)}</p>`;
+    }
+  }
+
+  /** Sayım Excel'i yükleme penceresi: depo seçimi ZORUNLU (fiziksel sayımın yapıldığı depo; Depo stoğu'nun
+   * hangi depoyu/depoları yansıttığı kesin değildir, bu yüzden varsayılmaz — admin bilinçli seçer). */
+  function openStockCountUploadDialog(onDone) {
+    const m = openModal({ title: 'Sayım dosyası yükle' });
+    const dst = { depots: null };
+    let busy = false;
+    let error = null;
+
+    function draw() {
+      const depotOpt = (dst.depots ?? []).map((d) => `<option value="${d.depotNo}">${escapeHtml(d.name)} (${d.depotNo})</option>`).join('');
+      m.body.innerHTML =
+        '<p class="hint">Fiziksel sayımın yapıldığı depoyu seçin, sonra Excel dosyasını yükleyin. Her satır bir hammadde: stok kodu + sayılan miktar (kg).</p>' +
+        '<form autocomplete="off"><div class="fld-grid">' +
+        `<label class="fld"><span>Depo *</span><select name="depotNo" required${busy ? ' disabled' : ''}><option value="">Seçin…</option>${depotOpt}</select></label>` +
+        `<label class="fld pl-wide"><span>Not (isteğe bağlı)</span><input name="note" maxlength="200"${busy ? ' disabled' : ''}></label>` +
+        '</div>' +
+        `<input type="file" accept=".xlsx" name="file"${busy ? ' disabled' : ''}>` +
+        (error ? `<p class="notice notice-sim">${escapeHtml(error)}</p>` : '') +
+        '<div class="dt-actions"><button type="button" class="icon-btn" data-act="close">Kapat</button></div></form>';
+    }
+
+    async function loadDepots() {
+      try { dst.depots = (await api('/api/planning/material/mikro/depots')).items; } catch (err) { error = err.message; }
+      draw();
+    }
+
+    draw();
+    loadDepots();
+    m.body.addEventListener('click', (ev) => { if (ev.target.closest('[data-act="close"]')) m.close(); });
+    m.body.addEventListener('change', async (ev) => {
+      if (ev.target.name === 'file') {
+        const file = ev.target.files?.[0];
+        if (!file) return;
+        const form = m.body.querySelector('form');
+        const depotNo = form.elements.depotNo.value;
+        if (!depotNo) { error = 'Önce depo seçin.'; draw(); form.elements.file.value = ''; return; }
+        const depotName = dst.depots.find((d) => String(d.depotNo) === depotNo)?.name ?? '';
+        busy = true; error = null; draw();
+        try {
+          const params = new URLSearchParams({ depotNo, depotName, filename: file.name ?? '', note: form.elements.note.value });
+          const batch = await api(`/api/planning/material/stock-count?${params}`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: await file.arrayBuffer() });
+          m.close();
+          openStockCountBatchDialog(batch.id, onDone);
+          return;
+        } catch (e) { error = e.message; }
+        busy = false; draw();
+      }
+    });
+  }
+
+  /** Bir sayımın satırlarını gösterir: eşleşme + bilinen/sayılan kg + fark; satır başına düzelt/onayla/reddet (bekleyen)
+   * ya da önizle/gönder (onaylı). Toplu: tam eşleşenleri onayla, onaylı farkları tümünü gönder. */
+  function openStockCountBatchDialog(id, onDone) {
+    const m = openModal({ title: 'Hammadde sayımı', wide: true });
+    m.body.innerHTML = '<p class="empty">Yükleniyor…</p>';
+    let b = null;
+    let error = null;
+    let busyAll = false;
+
+    function diffCell(l) {
+      if (l.diffKg == null) return '<span class="is-null">—</span>';
+      if (l.diffKg === 0) return '<span class="hint">fark yok</span>';
+      return l.diffKg > 0 ? `${chip('info', '▲', 'giren')} +${fmtDec(Math.abs(l.diffKg), 3)}` : `${chip('warn', '▼', 'çıkan')} −${fmtDec(Math.abs(l.diffKg), 3)}`;
+    }
+
+    function actions(l) {
+      const attr = `data-id="${l.id}"`;
+      if (l.status === 'bekliyor') {
+        const approveBtn = l.matchStatus === 'tam'
+          ? `<button type="button" class="icon-btn icon-btn-sm" data-act="approve" ${attr}>Onayla</button>`
+          : `<button type="button" class="icon-btn icon-btn-sm" data-act="pick" ${attr}>Hammadde seç ve onayla…</button>`;
+        return `${approveBtn} <button type="button" class="icon-btn icon-btn-sm" data-act="edit" ${attr}>Düzenle…</button> ` +
+          `<button type="button" class="icon-btn icon-btn-sm" data-act="reject" ${attr}>Reddet</button>`;
+      }
+      if (l.status === 'onaylandi' && l.sent.status !== 'gonderildi' && l.diffKg != null && l.diffKg !== 0) {
+        return `<button type="button" class="icon-btn icon-btn-sm" data-act="mikro" ${attr}>Mikro'ya gönder…</button>`;
+      }
+      return '';
+    }
+
+    function draw() {
+      const approved = b.lines.filter((l) => l.status === 'onaylandi');
+      const canSendCount = approved.filter((l) => l.sent.status !== 'gonderildi' && l.diffKg != null && l.diffKg !== 0).length;
+      const canApproveCount = b.lines.filter((l) => l.status === 'bekliyor' && l.matchStatus === 'tam').length;
+      m.body.innerHTML =
+        `<p class="pl-wohead"><b>${cellText(b.filename)}</b> · ${cellText(b.depotName)} <span class="hint">(depo ${b.depotNo})</span></p>` +
+        (b.note ? `<p class="hint">${cellText(b.note)}</p>` : '') +
+        '<p class="hint">Fark = sayılan − <b>bu sayımın deposuna özel</b> bilinen depo stoğu; bilinen stoğun ne zaman tazelendiği ("Mikro\'dan yenile" ya da Kaynak dosyadan yenile) her satırda görünür — göndermeden önce taze olduğundan emin olun.</p>' +
+        (error ? `<p class="notice notice-sim">${escapeHtml(error)}</p>` : '') +
+        '<p class="pl-bar">' +
+        (canApproveCount > 0 ? `<button type="button" class="icon-btn" data-act="approve-matched">Tam eşleşenleri toplu onayla (${canApproveCount})…</button>` : '') +
+        (canSendCount > 0 ? `<button type="button" class="icon-btn btn-primary" data-act="send-all"${busyAll ? ' disabled' : ''}>Onaylı ${canSendCount} farkı Mikro'ya gönder…</button>` : '') +
+        '</p>' +
+        (b.lines.length === 0 ? '<p class="empty">Satır okunamadı.</p>' :
+          '<div class="table-wrap table-wrap-tall"><table class="tbl tbl-pl"><thead><tr><th>#</th><th>Kod</th><th>Ad</th><th class="num">Sayılan (kg)</th>' +
+          '<th class="num">Bilinen (kg)</th><th>Fark</th><th>Eşleşme</th><th>Durum</th><th>Mikro</th><th>İşlem</th></tr></thead><tbody>' +
+          b.lines.map((l) =>
+            `<tr><td>${l.rowNo}</td><td class="mono">${cellText(l.rawCode)}</td><td class="trunc"${truncCell(l.rawName)}>${cellText(l.rawName)}</td>` +
+            `<td class="num">${l.countedKg == null ? '<span class="is-null">—</span>' : fmtDec(l.countedKg, 3)}</td>` +
+            `<td class="num">${l.knownKg == null ? '<span class="is-null">—</span>' : `${fmtDec(l.knownKg, 3)} <small class="hint">${escapeHtml(dateTimeText(l.knownAt))}</small>`}</td>` +
+            `<td>${diffCell(l)}</td><td>${(SAYIM_MATCH_CHIP[l.matchStatus] ?? (() => cellText(l.matchStatus)))(l)}</td>` +
+            `<td>${SAYIM_STATUS_CHIP[l.status] ?? l.status}</td><td>${SAYIM_SENT_CHIP[l.sent.status] ?? ''}${l.sent.error ? `<br><small class="hint">${escapeHtml(l.sent.error)}</small>` : ''}</td>` +
+            `<td class="nowrap">${actions(l)}</td></tr>`).join('') + '</tbody></table></div>');
+    }
+
+    async function reload() { b = await api(`/api/planning/material/stock-count/${id}`); draw(); }
+
+    async function run(fn) {
+      error = null;
+      try { await fn(); onDone(); } catch (e) { error = e.message; }
+      await reload();
+    }
+
+    (async () => { try { b = await api(`/api/planning/material/stock-count/${id}`); draw(); } catch (e) { m.body.innerHTML = `<p class="notice notice-sim">Alınamadı: ${escapeHtml(e.message)}</p>`; } })();
+
+    m.body.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-act]');
+      if (!btn) return;
+      const { act, id: lineId } = btn.dataset;
+      if (act === 'approve') run(() => post(`/api/planning/material/stock-count/lines/${lineId}/approve`, {}));
+      else if (act === 'reject') run(() => post(`/api/planning/material/stock-count/lines/${lineId}/reject`, {}));
+      else if (act === 'pick') openSayimMaterialPicker((stockCode) => run(() => post(`/api/planning/material/stock-count/lines/${lineId}/approve`, { stockCode })));
+      else if (act === 'edit') openSayimLineEditDialog(b.lines.find((x) => x.id === Number(lineId)), () => run(() => Promise.resolve()));
+      else if (act === 'mikro') openSayimSendDialog(Number(lineId), () => run(() => Promise.resolve()));
+      else if (act === 'approve-matched') run(() => post(`/api/planning/material/stock-count/${id}/approve-matched`, {}));
+      else if (act === 'send-all') {
+        if (!window.confirm('Onaylı tüm farkları SIRAYLA Mikro\'ya gönder? Her biri AYRI bir stok virman fişi olarak gider, geri alınamaz.')) return;
+        busyAll = true; draw();
+        run(async () => {
+          const r = await post(`/api/planning/material/stock-count/${id}/send-all`, {});
+          if (r.failed > 0) error = `${r.sent} satır gönderildi, ${r.failed} satır başarısız oldu (satırlardaki hata mesajlarına bakın).`;
+        }).finally(() => { busyAll = false; });
+      }
+    });
+  }
+
+  /** Bekleyen bir satırın sayılan kg'ını düzeltir (çıkarım kesin değildir). */
+  function openSayimLineEditDialog(line, onSaved) {
+    const m = openModal({ title: `Satır #${line.rowNo}'ı düzenle` });
+    m.body.innerHTML =
+      '<form autocomplete="off"><div class="fld-grid">' +
+      `<label class="fld"><span>Sayılan miktar (kg)</span><input name="countedKg" inputmode="decimal" value="${line.countedKg == null ? '' : escapeHtml(String(line.countedKg).replace('.', ','))}"></label></div>` +
+      '<p class="notice notice-sim" data-role="err" hidden></p>' +
+      '<div class="dt-actions"><button type="button" class="icon-btn" data-act="close">Vazgeç</button><button type="submit" class="icon-btn btn-primary">Kaydet</button></div></form>';
+    const form = m.body.querySelector('form');
+    form.elements.countedKg.focus();
+    m.body.querySelector('[data-act="close"]').addEventListener('click', () => m.close());
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const err = m.body.querySelector('[data-role="err"]');
+      const btn = form.querySelector('[type="submit"]');
+      err.hidden = true; btn.disabled = true;
+      try {
+        const v = form.elements.countedKg.value.trim();
+        await put(`/api/planning/material/stock-count/lines/${line.id}`, { countedKg: v === '' ? null : v.replace(',', '.') });
+        m.close();
+        onSaved();
+      } catch (e) { err.textContent = e.message; err.hidden = false; btn.disabled = false; }
+    });
+  }
+
+  /** Eşleşmemiş/belirsiz bir satır için Mikro'da (HM%) canlı hammadde arama — "Depolar arası sevkiyat" penceresiyle AYNI uç. */
+  function openSayimMaterialPicker(onPick) {
+    const m = openModal({ title: 'Hangi hammadde?' });
+    m.body.innerHTML = '<input type="search" class="pl-search" data-role="q" placeholder="Kod ya da ad ara…" aria-label="Hammadde ara"><div data-role="res" class="pl-picker"><p class="empty">Aramaya başlayın.</p></div>';
+    const q = m.body.querySelector('[data-role="q"]');
+    const res = m.body.querySelector('[data-role="res"]');
+    const search = debounce(async () => {
+      const txt = q.value.trim();
+      if (txt === '') { res.innerHTML = '<p class="empty">Aramaya başlayın.</p>'; return; }
+      try {
+        const r = await api(`/api/planning/material/mikro/materials?${new URLSearchParams({ q: txt, limit: 30 })}`);
+        res.innerHTML = r.items.length === 0 ? '<p class="empty">Eşleşen hammadde yok.</p>' :
+          '<table class="tbl"><tbody>' + r.items.map((x) => `<tr class="pl-row" data-code="${escapeHtml(x.stockCode)}" tabindex="0"><td class="mono">${escapeHtml(x.stockCode)}</td><td>${cellText(x.name)}</td></tr>`).join('') + '</tbody></table>' +
+          '<p class="hint">Not: hammadde <b>bu sayımın deposunda</b> Depo stoğunda henüz kayıtlı değilse (o depo hiç "Mikro\'dan yenile" ya da "Kaynak dosyadan yenile" görmedi) bu listede çıksa bile seçilemez.</p>';
+      } catch (err) { res.innerHTML = `<p class="notice notice-sim">${escapeHtml(err.message)}</p>`; }
+    }, 300);
+    q.addEventListener('input', search);
+    const choose = (ev) => { const row = ev.target.closest?.('.pl-row'); if (!row) return; m.close(); onPick(row.dataset.code); };
+    res.addEventListener('click', choose);
+    q.focus();
+  }
+
+  /** Onaylı bir satır için Mikro'ya gönder: önce "Önizle" ile tam gövdeyi gösterir, sonra "Gönder". */
+  function openSayimSendDialog(lineId, onDone) {
+    const m = openModal({ title: 'Mikro\'ya gönder (stok virman fişi)' });
+    const st2 = { preview: null, busy: false, error: null, sent: null };
+
+    function draw() {
+      m.body.innerHTML =
+        (st2.error ? `<p class="notice notice-sim">${escapeHtml(st2.error)}</p>` : '') +
+        (st2.preview
+          ? (st2.preview.writeEnabled
+              ? '<p class="notice">Mikro\'ya gerçek yazma AÇIK: "Gönder" gerçekten fiş oluşturur.</p>'
+              : '<p class="notice notice-sim">Mikro\'ya gerçek yazma şu an KAPALI (yönetici ile birlikte doğrulanana kadar): "Gönder" yine de denenir ama 409 ile reddedilir.</p>') +
+            `<p class="hint"><b>Gönderilecek gövde</b> (${escapeHtml(st2.preview.endpoint)}):</p><pre class="code-view">${escapeHtml(JSON.stringify(st2.preview.body, null, 2))}</pre>`
+          : '<p class="hint">Yükleniyor…</p>') +
+        (st2.sent ? `<p class="notice${st2.sent.ok ? '' : ' notice-sim'}">${escapeHtml(st2.sent.text)}</p>` : '') +
+        '<div class="dt-actions"><button type="button" class="icon-btn" data-act="close">Kapat</button>' +
+        `<button type="button" class="icon-btn btn-primary" data-act="send"${st2.busy || !st2.preview ? ' disabled' : ''}>Gönder</button></div>`;
+    }
+
+    async function loadPreview() {
+      try { st2.preview = await api(`/api/planning/material/stock-count/lines/${lineId}/preview`); } catch (err) { st2.error = err.message; }
+      draw();
+    }
+
+    async function send() {
+      st2.busy = true; st2.error = null; draw();
+      try { await post(`/api/planning/material/stock-count/lines/${lineId}/send`, {}); st2.sent = { ok: true, text: 'Gönderildi.' }; onDone(); }
+      catch (err) { st2.sent = { ok: false, text: err.message }; }
+      st2.busy = false; draw();
+    }
+
+    m.body.addEventListener('click', (ev) => {
+      if (ev.target.closest('[data-act="close"]')) { m.close(); return; }
+      if (ev.target.closest('[data-act="send"]')) send();
+    });
+    draw();
+    loadPreview();
   }
 
   /* ------------------------------------------------- hammadde karantinasi (yanlis teslimat) */
@@ -383,6 +650,41 @@ export async function renderMaterial(host) {
     });
   }
 
+  /**
+   * "Gizlenenler" incelemesi: seçili tarih aralığındaki (st.from/to), gizlenmiş iş emirlerini listeler, tek tek ya
+   * da toplu "Geri göster" ile sarfiyat/fiş listesine döndürür. İş emri KAYDI zaten hiç silinmedi — bu yalnız
+   * `fis_excluded_at`'i temizler (bkz. backend/planning/planning.js#unhideConsumption).
+   */
+  function openHiddenConsumptionDialog() {
+    const m = openModal({ title: 'Gizlenenler', wide: true });
+    const draw = (rows) => {
+      m.body.innerHTML = rows.length === 0 ? '<p class="empty">Bu aralıkta gizlenmiş iş emri yok.</p>' :
+        `<div class="pl-bar"><button type="button" class="icon-btn btn-primary" data-act="unhide-all">Hepsini geri göster (${rows.length})</button></div>` +
+        '<div class="table-wrap"><table class="tbl"><thead><tr><th>İş emri</th><th>Bitiş</th><th>Ürün</th><th>Hammadde</th><th class="num">Sarfiyat (kg)</th><th></th></tr></thead><tbody>' +
+        rows.map((r) => `<tr data-no="${escapeHtml(r.no)}"><td class="mono"><b>${escapeHtml(r.no)}</b></td><td>${escapeHtml(dateTimeText(r.finishedAt))}</td>` +
+          `<td class="prod-cell"><span class="mono">${escapeHtml(r.stockCode)}</span> <span class="prod-name"${truncCell(r.productName)}>${cellText(r.productName)}</span></td>` +
+          `<td class="mono trunc"${truncCell(r.material)}>${cellText(r.material)}</td><td class="num">${kg(r.kg)}</td>` +
+          '<td><button type="button" class="icon-btn icon-btn-sm" data-act="unhide-one">Geri göster</button></td></tr>').join('') + '</tbody></table></div>';
+    };
+    const load = async () => {
+      try { draw((await api(`/api/planning/material/consumption?${qs()}&hidden=1`)).rows); }
+      catch (e) { m.body.innerHTML = `<p class="notice notice-sim">${escapeHtml(e.message)}</p>`; }
+    };
+    m.body.innerHTML = '<p class="hint">Yükleniyor…</p>';
+    load();
+    m.body.addEventListener('click', async (ev) => {
+      const act = ev.target.closest('[data-act]')?.dataset.act;
+      if (!act) return;
+      if (act === 'unhide-one') {
+        const no = ev.target.closest('tr[data-no]').dataset.no;
+        try { await post('/api/planning/material/consumption/unhide', { orders: [no] }); await load(); await loadConsumption(); } catch (e) { window.alert(e.message); }
+      } else if (act === 'unhide-all') {
+        const nos = [...m.body.querySelectorAll('tr[data-no]')].map((tr) => tr.dataset.no);
+        try { await post('/api/planning/material/consumption/unhide', { orders: nos }); await load(); await loadConsumption(); } catch (e) { window.alert(e.message); }
+      }
+    });
+  }
+
   /* ------------------------------------- depolar arasi sevkiyat / sarfiyat (virman) fisi: Mikro YAZMA (G asamasi) */
 
   /**
@@ -532,6 +834,7 @@ export async function renderMaterial(host) {
     $('body').innerHTML = '<p class="empty">Yükleniyor…</p>';
     if (view === 'sarfiyat') await loadConsumption();
     else if (view === 'stok') await loadStock();
+    else if (view === 'sayim') await loadSayim();
     else if (view === 'karantina') await loadQuarantine();
     else await loadNeed();
   }
@@ -547,10 +850,23 @@ export async function renderMaterial(host) {
       await loadConsumption();
       return;
     }
+    if (st.view === 'sayim') {
+      const row = ev.target.closest('.pl-row[data-id]');
+      if (row && !ev.target.closest('[data-act]')) { openStockCountBatchDialog(Number(row.dataset.id), loadSayim); return; }
+    }
     const act = ev.target.closest('[data-act]')?.dataset.act;
     if (!act) return;
     const no = ev.target.closest('tr[data-no]')?.dataset.no;
     if (act === 'transfer-dialog') openStockMoveDialog('transfer', {});
+    else if (act === 'hammadde-mikro-refresh') runMikroRefresh({ onDone: () => { showMikroStatus(host); show(st.view); } });
+    else if (act === 'sayim-upload') openStockCountUploadDialog(loadSayim);
+    else if (act === 'sayim-sil') {
+      const btn = ev.target.closest('[data-act="sayim-sil"]');
+      const id = btn.dataset.id;
+      if (!window.confirm(`"${btn.dataset.name || 'bu sayım'}" dosyası (${btn.dataset.total} satır) KALICI olarak silinsin mi? Mikro'ya hiçbir şey yazılmadı; bu yalnız bu listeden/taslaklardan siler.`)) return;
+      try { await api(`/api/planning/material/stock-count/${id}`, { method: 'DELETE' }); await loadSayim(); }
+      catch (e) { window.alert(e.message); }
+    }
     else if (act === 'virman-dialog') {
       const btn = ev.target.closest('[data-act="virman-dialog"]');
       const kgAttr = btn.dataset.kg;
@@ -562,7 +878,14 @@ export async function renderMaterial(host) {
     else if (act === 'undo') {
       if (!window.confirm(`${no} için "Mikro fişi girildi" işareti geri alınsın mı? (Mikro'daki fişi silmez; yalnız bu ekrandaki işareti kaldırır.)`)) return;
       try { await post('/api/planning/material/fis/undo', { orders: [no] }); await loadConsumption(); } catch (e) { window.alert(e.message); }
-    } else if (act === 'q-transfer-dialog') openMaterialQuarantineDialog();
+    } else if (act === 'hide-one') {
+      if (!window.confirm(`${no} bu sarfiyat/fiş listesinden gizlensin mi? (İş emri, kasa/kart, ölçümler vb. SİLİNMEZ — yalnız bu rapordan ve "Fişi bekleyenlerin hepsini seç"ten çıkar; "Gizlenenler" ile geri getirilebilir.)`)) return;
+      try { await post('/api/planning/material/consumption/hide', { orders: [no] }); st.selected.delete(no); await loadConsumption(); } catch (e) { window.alert(e.message); }
+    } else if (act === 'hide-selected') {
+      if (!window.confirm(`Seçilen ${st.selected.size} iş emri bu sarfiyat/fiş listesinden gizlensin mi? (İş emirleri SİLİNMEZ — yalnız bu rapordan çıkar; "Gizlenenler" ile geri getirilebilir.)`)) return;
+      try { await post('/api/planning/material/consumption/hide', { orders: [...st.selected] }); st.selected.clear(); await loadConsumption(); } catch (e) { window.alert(e.message); }
+    } else if (act === 'show-hidden') openHiddenConsumptionDialog();
+    else if (act === 'q-transfer-dialog') openMaterialQuarantineDialog();
     else if (act === 'q-retry' || act === 'q-return' || act === 'q-delete') {
       const id = ev.target.closest('tr[data-id]')?.dataset.id;
       if (!id) return;

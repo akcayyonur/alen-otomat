@@ -8,7 +8,9 @@
  */
 import { escapeHtml } from './format.js';
 import { api, post } from './lib-common.js';
-import { put, del, cellText, fmtNum, dateText, debounce, openModal, chip, canWrite, isAdminRole, isoDate } from './planning-common.js';
+import { put, del, cellText, fmtNum, dateText, debounce, openModal, chip, canWrite, isAdminRole, isoDate, printModal } from './planning-common.js';
+
+const FORM_NO = 'EYS.FR.016';
 
 const DUE_CHIP = Object.freeze({
   tamam: chip('ok', '✓', 'tamam'),
@@ -19,6 +21,8 @@ const ROW_CLASS = Object.freeze({ tamam: 'pl-done', yaklasiyor: 'pl-waiting', ge
 const UNIT_LABEL = Object.freeze({ vardiya: 'Vardiya', gun: 'Gün', hafta: 'Hafta', ay: 'Ay', yil: 'Yıl' });
 const REQUIRES_LABEL = Object.freeze({ hayir: 'Kayıt tutulmaz', degisimde: 'Değişim olursa not', her_zaman: 'Her zaman kayıt' });
 const MONTH_NAMES = Object.freeze(['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık']);
+/** Bir kaydın GERÇEKTEN ne zaman oluştuğu (`createdAt`) — `doneOn` yalnız TARİH tutar (kağıt formla aynı), saat buradan gelir (ör. otomatik tikte rastgele seçilen saat). */
+const timeText = (ms) => (ms == null ? '—' : new Date(ms).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }));
 
 function assetLabel(a) {
   const parts = [];
@@ -48,20 +52,15 @@ function periodText(it) {
 
 /** @param {HTMLElement} host */
 export async function renderMaintenance(host) {
-  const st = { q: '', types: [], openTypes: new Set(), openAssets: new Set(), seq: 0, autoTick: null };
+  const st = { q: '', types: [], openTypes: new Set(), openAssets: new Set(), seq: 0 };
   host.innerHTML =
     '<div class="pl-bar"><input type="search" class="pl-search" data-role="q" placeholder="Makine tipi, sicil no, marka/model ara…" aria-label="Bakım ara">' +
-    (isAdminRole() ? '<button type="button" class="icon-btn" data-act="import">Excel\'den içeri aktar…</button>' : '') +
+    (isAdminRole() ? '<button type="button" class="icon-btn" data-act="import-maintenance">Excel\'den içeri aktar…</button>' : '') +
     (isAdminRole() ? '<button type="button" class="icon-btn" data-act="new-type">Yeni tip ekle…</button>' : '') +
     (isAdminRole() ? '<button type="button" class="icon-btn btn-primary" data-act="new-asset">Yeni makine ekle…</button>' : '') +
     '</div>' +
-    // Usta bu ekrani gunluk kullanmiyor - tikler yalniz denetimde dolduruluyordu (kullanici bulgusu); bu yuzden
-    // sistem periyodu gelince KENDISI, her makine icin BAGIMSIZ rastgele bir saatte tik atar. Anahtar yalniz
-    // yoneticiye: "ayarlar sayfasi" burasi - Bakim ayri bir Planlama Ayarlari ekrani yok (bkz. CLAUDE.md).
-    (isAdminRole()
-      ? '<p class="hint"><label class="chk"><input type="checkbox" data-role="auto-tick" disabled> ' +
-        'Otomatik tik (periyodu gelince sistem her makine için rastgele bir saatte kendisi tik atar)</label></p>'
-      : '') +
+    // Otomatik tik anahtari artik burada DEGIL: Telemetri > Ayarlar ekranina tasindi (2026-11-24, kullanici istegi)
+    // - orasi zaten tek "yonetici ayarlari" sayfasi, bu ekranin kendi ayri bir Ayarlar'i yok (bkz. config-view.js).
     '<p class="hint" data-role="count"></p><div data-role="list"></div>';
   const $ = (r) => host.querySelector(`[data-role="${r}"]`);
 
@@ -131,18 +130,6 @@ export async function renderMaintenance(host) {
     }
   }
 
-  /** Otomatik tik anahtarının şu anki durumu (yalnız yönetici görür/değiştirir). */
-  async function loadAutoTick() {
-    const box = $('auto-tick');
-    if (!box) return;
-    try {
-      const r = await api('/api/planning/maintenance/auto-tick');
-      st.autoTick = r.enabled;
-      box.checked = r.enabled;
-      box.disabled = false;
-    } catch { /* yuklenemedi: kutu devre disi kalir, bir sonraki "load()"da yeniden denenir */ }
-  }
-
   const findAsset = (id) => {
     for (const t of st.types) { const a = t.assets.find((x) => x.id === id); if (a) return { type: t, asset: a }; }
     return null;
@@ -154,15 +141,6 @@ export async function renderMaintenance(host) {
 
   const search = debounce((value) => { st.q = value.trim(); load(); }, 250);
   host.oninput = (ev) => { if (ev.target.dataset?.role === 'q') search(ev.target.value); };
-  host.addEventListener('change', async (ev) => {
-    if (ev.target.dataset?.role !== 'auto-tick') return;
-    const box = ev.target;
-    const next = box.checked;
-    box.disabled = true;
-    try { await put('/api/planning/maintenance/auto-tick', { enabled: next }); st.autoTick = next; }
-    catch (e) { box.checked = !next; window.alert(`Kaydedilemedi: ${e.message}`); }
-    box.disabled = false;
-  });
   host.addEventListener('toggle', (ev) => {
     const d = ev.target;
     if (d.matches?.('details.mnt-grp')) { const id = Number(d.dataset.type); if (d.open) st.openTypes.add(id); else st.openTypes.delete(id); }
@@ -170,7 +148,7 @@ export async function renderMaintenance(host) {
   }, true);
   host.onclick = (ev) => {
     if (ev.target.closest('[data-act="retry"]')) { load(); return; }
-    if (ev.target.closest('[data-act="import"]')) { openImportDialog(load); return; }
+    if (ev.target.closest('[data-act="import-maintenance"]')) { openImportDialog(load); return; }
     if (ev.target.closest('[data-act="new-type"]')) { openTypeCreateDialog(load); return; }
     const newAssetBtn = ev.target.closest('[data-act="new-asset"]');
     if (newAssetBtn) { openAssetDialog(null, st.types, load, { defaultTypeId: newAssetBtn.dataset.type ? Number(newAssetBtn.dataset.type) : null }); return; }
@@ -181,12 +159,11 @@ export async function renderMaintenance(host) {
     const tickBtn = ev.target.closest('[data-act="tick"]');
     if (tickBtn) { const hit = findItem(Number(tickBtn.dataset.asset), Number(tickBtn.dataset.item)); if (hit?.item) openTickDialog(hit.asset, hit.item, load); return; }
     const historyBtn = ev.target.closest('[data-act="history"]');
-    if (historyBtn) { const hit = findItem(Number(historyBtn.dataset.asset), Number(historyBtn.dataset.item)); if (hit?.item) openHistoryDialog(hit.asset, hit.item); return; }
+    if (historyBtn) { const hit = findItem(Number(historyBtn.dataset.asset), Number(historyBtn.dataset.item)); if (hit?.item) openHistoryDialog(hit.asset, hit.item, hit.type); return; }
     const freeLogBtn = ev.target.closest('[data-act="free-log"]');
     if (freeLogBtn) { const hit = findAsset(Number(freeLogBtn.dataset.asset)); if (hit) openFreeLogDialog(hit.asset, freeLogBtn.dataset.kind, load); }
   };
   await load();
-  loadAutoTick();
 }
 
 /* ============================================================================================== tik at / rutin-arizi */
@@ -253,19 +230,109 @@ function openFreeLogDialog(asset, kind, onDone) {
   });
 }
 
-/** @param {object} asset @param {object} item */
-async function openHistoryDialog(asset, item) {
-  const m = openModal({ title: `Geçmiş · ${item.description}`, wide: true });
+const MIN_GRID_YEAR = 2000;
+
+/** Bir kutunun ipucu metni (hafta: tarih aralığı, ay: ay adı), sunucudaki hesapla AYNI basit (takvim haftası
+ * DEĞİL, 1 Ocak'tan başlayan 7 günlük dilimler) — bkz. `backend/planning/maintenance.js` `yearGrid`. */
+function gridBoxTitle(unit, i, year) {
+  if (unit === 'ay') return `${MONTH_NAMES[i]} ${year}`;
+  const fmt = (d) => d.toLocaleDateString('tr-TR', { day: '2-digit', month: 'short' });
+  const start = new Date(year, 0, 1 + i * 7);
+  const end = new Date(year, 0, 7 + i * 7);
+  return `Hafta ${i + 1} · ${fmt(start)} – ${fmt(end)} ${year}`;
+}
+
+/** Bir yıl için hafta/ay kutularını 26'lık (hafta) ya da 12'lik (ay) tek satırlık tablo satırlarına böler —
+ * kağıt EYS.FR.016'daki "1-26 / 27-52" iki satırlı düzenin BİREBİR aynısı. */
+function gridRows(unit, boxes) {
+  return unit === 'hafta' ? [boxes.slice(0, 26), boxes.slice(26, 52)] : [boxes];
+}
+
+/**
+ * "Geçmiş" penceresinin yerine (2026-12-03, kullanıcı isteği — "paketlemedeki gibi görsel bir form istiyorum,
+ * aynı zamanda yazdırılabilir de olmalı"): EYS.FR.016 "Bakım Kayıt Formu"nun kağıttaki düzenini birebir izleyen,
+ * BASILABİLİR bir form — `planning-packing-form.js`'teki "Formu yazdır…" ile AYNI desen (`.pl-form-dlg`,
+ * `printModal`, `.pl-form-actions` yazdırmada gizlenir). Kalemin periyoduna göre 52 haftalık ya da 12 aylık
+ * numaralı kutu, seçili yılda en az bir "kontrol" tiki varsa SİYAH DOLU (renk değil — B/W yazıcıda da ayırt
+ * edilsin); sunucu yalnız boolean dizi döner (`backend/planning/maintenance.js` `yearGrid`). ◀ ▶ ile yıl
+ * değiştirilebilir (yazdırmada gizlenir, `.pl-form-actions`); altta o yılın kayıtlı tikleri (tarih/saat/kim/
+ * firma/not/değişim) basılı tabloda.
+ * @param {object} asset @param {object} item @param {object} type
+ */
+async function openHistoryDialog(asset, item, type) {
+  const m = openModal({ title: `Yazdır · ${item.description}`, wide: true });
+  m.dlg.classList.add('pl-form-dlg');
   m.body.innerHTML = '<p class="empty">Yükleniyor…</p>';
-  try {
-    const r = await api(`/api/planning/maintenance/assets/${asset.id}/logs?${new URLSearchParams({ itemId: item.id, limit: 100 })}`);
-    m.body.innerHTML = r.items.length === 0 ? '<p class="empty">Hiç tik yok.</p>' :
-      '<table class="tbl tbl-pl"><thead><tr><th>Tarih</th><th>Kim</th><th>Firma</th><th>Not</th><th>Değişim</th></tr></thead><tbody>' +
-      r.items.map((l) => `<tr><td>${dateText(l.doneOn)}</td><td>${cellText(l.person)}</td><td>${cellText(l.company)}</td><td>${cellText(l.description)}</td><td>${l.changed ? chip('warn', '!', 'evet') : ''}</td></tr>`).join('') +
+  const gridUnit = (item.periodUnit === 'ay' || item.periodUnit === 'yil') ? 'ay' : 'hafta';
+  const st = { year: new Date().getFullYear(), grid: null, gridErr: null, logs: null, logsErr: null };
+
+  function gridTableHtml() {
+    if (st.gridErr) return `<p class="notice notice-sim">${escapeHtml(st.gridErr)}</p>`;
+    if (st.grid == null) return '<p class="hint">Yükleniyor…</p>';
+    return `<table class="pl-mnt-grid">${gridRows(gridUnit, st.grid.boxes).map((row, ri) =>
+      `<tr>${row.map((on, i) => {
+        const n = ri * 26 + i + 1;
+        return `<td class="${on ? 'is-on' : ''}" title="${escapeHtml(gridBoxTitle(gridUnit, n - 1, st.year))}">${n}</td>`;
+      }).join('')}</tr>`).join('')}</table>`;
+  }
+
+  function logsTableHtml() {
+    if (st.logsErr) return `<p class="notice notice-sim">${escapeHtml(st.logsErr)}</p>`;
+    if (st.logs == null) return '<p class="hint">Yükleniyor…</p>';
+    if (st.logs.length === 0) return '<p class="hint">Bu yıl hiç tik yok.</p>';
+    // Saat, `doneOn`dan DEGIL `createdAt`'ten gelir: `doneOn` yalniz TARIH tutar (kagit formla ayni, usta bir
+    // gecmis tarihi secebilir); `createdAt` kaydin GERCEKTEN ne zaman olustugudur (otomatik tikte rastgele secilen saat).
+    return '<table class="pl-mnt-log"><thead><tr><th>Tarih</th><th>Saat</th><th>Kim</th><th>Firma</th><th>Not</th><th>Değişim</th></tr></thead><tbody>' +
+      st.logs.map((l) => `<tr><td>${dateText(l.doneOn)}</td><td>${timeText(l.createdAt)}</td><td>${cellText(l.person)}</td><td>${cellText(l.company)}</td><td>${cellText(l.description)}</td><td>${l.changed ? '✓' : ''}</td></tr>`).join('') +
       '</tbody></table>';
-  } catch (e) { m.body.innerHTML = `<p class="notice notice-sim">Alınamadı: ${escapeHtml(e.message)}</p>`; }
-  m.body.insertAdjacentHTML('beforeend', '<div class="dt-actions"><button type="button" class="icon-btn" data-act="close">Kapat</button></div>');
-  m.body.addEventListener('click', (ev) => { if (ev.target.closest('[data-act="close"]')) m.close(); });
+  }
+
+  function draw() {
+    m.body.innerHTML =
+      '<div class="dt-actions pl-form-actions"><button type="button" class="icon-btn btn-primary" data-act="print">Yazdır</button></div>' +
+      '<p class="hint pl-form-actions">A4 dikey. Yıl, kutuların ve kayıt tablosunun hangi yıla ait olduğunu belirler.</p>' +
+      '<div class="pl-mnt">' +
+      '<div class="pl-mnt-head"><div class="pl-mnt-title">BAKIM KAYIT FORMU</div>' +
+      `<div class="pl-mnt-no"><span class="pl-f-label">${FORM_NO}</span> · ${escapeHtml(new Date().toLocaleDateString('tr-TR'))}</div></div>` +
+      '<div class="pl-mnt-meta">' +
+      `<div><span class="pl-f-label">Makine adı</span> <b>${escapeHtml(type.name)}</b></div>` +
+      `<div><span class="pl-f-label">Makina no</span> <b>${cellText(asset.assetNo)}</b></div>` +
+      `<div><span class="pl-f-label">Sicil kart no</span> <b>${cellText(asset.sicilNo)}</b></div>` +
+      '</div>' +
+      `<p class="pl-mnt-item"><span class="pl-f-label">Bakım</span> <b>${escapeHtml(item.description)}</b> <span class="hint">· ${escapeHtml(periodText(item))}</span></p>` +
+      `<div class="pl-mnt-sub"><span>${gridUnit === 'hafta' ? 'Haftalık Bakım Takip Çizelgesi' : 'Aylık Bakım Takip Çizelgesi'}</span>` +
+      '<span class="pl-form-actions">' +
+      `<button type="button" class="icon-btn icon-btn-sm" data-act="year-prev"${st.year <= MIN_GRID_YEAR ? ' disabled' : ''} aria-label="Önceki yıl">◀</button>` +
+      ` <span class="pl-mnt-year">${st.year}</span> ` +
+      `<button type="button" class="icon-btn icon-btn-sm" data-act="year-next"${st.year >= new Date().getFullYear() ? ' disabled' : ''} aria-label="Sonraki yıl">▶</button>` +
+      '</span></div>' +
+      gridTableHtml() +
+      '<div class="pl-mnt-sub">Kayıtlar</div>' +
+      logsTableHtml() +
+      `<p class="pl-mnt-foot">${FORM_NO} · Sistemden basıldı ${escapeHtml(new Date().toLocaleString('tr-TR', { hour12: false }))}</p>` +
+      '</div>';
+  }
+
+  async function load() {
+    st.grid = null; st.gridErr = null; st.logs = null; st.logsErr = null;
+    draw();
+    const yearStart = `${st.year}-01-01`;
+    const yearEnd = `${st.year}-12-31`;
+    await Promise.all([
+      api(`/api/planning/maintenance/assets/${asset.id}/items/${item.id}/grid?${new URLSearchParams({ year: st.year })}`)
+        .then((r) => { st.grid = r; }).catch((e) => { st.gridErr = e.message; }),
+      api(`/api/planning/maintenance/assets/${asset.id}/logs?${new URLSearchParams({ itemId: item.id, kind: 'kontrol', from: yearStart, to: yearEnd, limit: 1000 })}`)
+        .then((r) => { st.logs = r.items; }).catch((e) => { st.logsErr = e.message; }),
+    ]);
+    draw();
+  }
+
+  m.body.addEventListener('click', (ev) => {
+    if (ev.target.closest('[data-act="print"]')) { printModal(); return; }
+    if (ev.target.closest('[data-act="year-prev"]:not([disabled])')) { st.year -= 1; load(); return; }
+    if (ev.target.closest('[data-act="year-next"]:not([disabled])')) { st.year += 1; load(); }
+  });
+  await load();
 }
 
 /* ============================================================================================== tip / plan (yalniz yonetici) */

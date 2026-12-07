@@ -84,6 +84,30 @@ export const machineOptions = (machines, selected = '', blank = '— seçin —'
   `<option value="">${blank}</option>` + machines.map((m) =>
     `<option value="${escapeHtml(m.id)}"${m.id === selected ? ' selected' : ''}>${escapeHtml(m.id)}${m.name && m.name !== m.id ? ` · ${escapeHtml(m.name)}` : ''}</option>`).join('');
 
+/** Ürünleri Alen kodunun SONUNDAKİ 3 HANESİNE göre gruplar — Numune Takip'in (EYS.FR.012) yeni ürün kodu üretme
+ * akışıyla PAYLAŞILAN AYNI 19 sabit müşteri grubu (`GET /api/planning/samples/customer-groups`, backend'de
+ * `backend/planning/sample-customer-groups.js`; ikinci bir liste İCAT EDİLMEDİ). Ürün kartları ve Teknik resim
+ * takip ekranları bunu PAYLAŞIR (tek tanım burada; `backend/planning/incoming-orders.js`'teki
+ * `customerGroupOfStockCode` ile AYNI mantık — dashboard backend dosyalarını import edemediği için tekrarlanır).
+ * Biçime uymayan (`.NNN` sonu yok) ya da bilinen 19 gruptan birine düşmeyen kodlar "Eşleşmeyen / diğer"e gider. */
+export const UNMATCHED_GROUP = '__esleşmeyen__';
+export function groupOfStockCode(stockCode, groups) {
+  const m = /\.(\d{3})$/.exec(String(stockCode ?? '').trim());
+  return m ? (groups.find((g) => g.code === m[1]) ?? null) : null;
+}
+/** `getCode(item)` öğenin Alen kodunu döner (vars. `item.stockCode`). Kanonik kod numarasına göre (001→019)
+ * sıralı, "Eşleşmeyen / diğer" en sonda, `[{key, label, list}]` döner. */
+export function groupByCustomer(items, groups, getCode = (p) => p.stockCode) {
+  const map = new Map();
+  for (const item of items) {
+    const g = groupOfStockCode(getCode(item), groups);
+    const key = g ? g.code : UNMATCHED_GROUP;
+    if (!map.has(key)) map.set(key, { key, label: g ? g.name : 'Eşleşmeyen / diğer', order: g ? Number(g.code) : Infinity, list: [] });
+    map.get(key).list.push(item);
+  }
+  return [...map.values()].sort((a, b) => a.order - b.order);
+}
+
 /** Yerel gun anahtari 'YYYY-MM-DD' (rapor araliklari). */
 export const dateKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 /** Rapor araligi hazir secimleri (Hammadde, Verimlilik): range(simdi) -> [baslangic, bitis] 'YYYY-MM-DD'. */
@@ -121,7 +145,8 @@ export const fmtDec = (v, d = 2) => (v === null || v === undefined ? '' : new In
 
 /** Is emri durumu rozeti: renk tek basina anlam tasimaz, ikon + etiket her zaman var. */
 const WO_STATUS = Object.freeze({
-  planlandi: ['warn', '◔', 'planlandı'], uretimde: ['info', '▶', 'üretimde'], bitti: ['ok', '✓', 'bitti'], iptal: ['bad', '✕', 'iptal'],
+  planlandi: ['warn', '◔', 'planlandı'], uretimde: ['info', '▶', 'üretimde'], duraklatildi: ['warn', '⏸', 'duraklatıldı'],
+  bitti: ['ok', '✓', 'bitti'], iptal: ['bad', '✕', 'iptal'],
 });
 export const woStatusChip = (s) => chip(...(WO_STATUS[s] ?? ['none', '?', String(s)]));
 
@@ -134,7 +159,16 @@ export const canWrite = (screenId) => { const u = getSession()?.user; return !!u
 /** Bu bolum bu kurulumda KAPALI mi (sunucu uclarini da reddeder)? Ekranlar kapali bolumun bilgisini gostermez. */
 export const sectionClosed = (key) => closedSections().includes(key);
 
-/** Acik .pl-form-dlg penceresini tarayicinin yazdir penceresiyle basar (styles.css: body.pl-printing). */
+/**
+ * Acik .pl-form-dlg penceresini tarayicinin yazdir penceresiyle basar (styles.css: body.pl-printing).
+ * **2026-11-25: dialog'u modal'dan cikarip (`close()`+`show()`) geri modal'a dondurme (`showModal()`) denemesi
+ * GERI ALINDI** - gercek testte iki yeni bozukluk cikardi: masaustunde kart 1 sayfadan 2 sayfaya bolundu
+ * (muhtemelen non-modal <dialog>'un olculen yuksekligi modal halinden farkli - top-layer/normal-akis sigdirma
+ * farkli containing block kullanabiliyor) VE iPhone/Safari'de popup `close()`'tan sonra hic `show()` ile
+ * yeniden ACILMADI (kart penceresi kapaniyor, yazdirma sayfasi hic cikmiyor) - yani duzeltme ispatlanmadan
+ * ikisinde de zarar verdi. Asil iPhone sorunu (bkz. CLAUDE.md "Mobilde otomatik yazdirma") HALA COZULMEDI,
+ * ayri bir yaklasimla ele alinmali.
+ */
 export function printModal() {
   document.body.classList.add('pl-printing');
   const done = () => { document.body.classList.remove('pl-printing'); window.removeEventListener('afterprint', done); };

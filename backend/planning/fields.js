@@ -37,6 +37,24 @@ export function number(value, label, { max, integer = false, allowZero = false }
   return n;
 }
 
+/**
+ * `readXlsx`'ten gelen GERÇEK sayısal hücre metnini ayrıştırır. `number()`'ın aksine "." BURADA binlik ayracı
+ * SAYILMAZ: `readXlsx` gerçek sayısal Excel hücrelerini zaten nokta-ondalık METNE çevirir (binlik gruplama hiç
+ * eklemez), bu yüzden "17.55" burada zaten 17,55'tir — `number()`'a verilirse "1755" olup sessizce bozulur ya da
+ * sınırı aşıp reddedilir (2026-11-26, `packing-specs.js`'teki gerçek EYS.LS.005 "Koli ağırlığı" hatasıyla
+ * bulundu; `maintenance.js`'teki motor gücü alanı da AYNI nedenle bu kuralı ayrıca, kendi kopyasında uyguluyordu
+ * — ikisi burada birleştirildi). Hata FIRLATMAZ: çağıran, geçersiz değerde satırın TAMAMINI mı düşüreceğine
+ * (`PlanningError` fırlatarak) yoksa yalnız bu alanı mı atlayıp uyaracağına kendisi karar verir.
+ * @returns {{ok: boolean, value: number|null}} `ok:false` → geçersiz/aralık dışı (`value` her zaman `null`'dur,
+ *          boş girdide de `ok:true, value:null` döner — "boş" ile "geçersiz" ayrı durumlardır).
+ */
+export function xlsxDecimal(raw, { max }) {
+  if (raw === undefined || raw === null || raw === '') return { ok: true, value: null };
+  const n = Number(String(raw).trim().replace(',', '.'));
+  if (!Number.isFinite(n) || n <= 0 || n > max) return { ok: false, value: null };
+  return { ok: true, value: n };
+}
+
 /** ms / 'yyyy-aa-gg' / 'gg.aa.yyyy' → yerel gece yarısı (ms) | null; geçersizse hata. */
 export function day(value, label) {
   if (value === undefined || value === null || value === '') return null;

@@ -189,6 +189,65 @@ test('log: baska tipe ait bir kalem bu makineye tiklenemez', () => {
   p.close();
 });
 
+/* ====================================================================================== yearGrid: EYS.FR.016 haftalik/aylik tik kutulari */
+
+test('yearGrid: vardiya/gun/hafta kalemi -> 52 haftalik kutu, yalniz TIKLENEN haftalar isaretli', () => {
+  const p = kur();
+  const t = p.maintenance.createType({ name: 'CNC Torna' }, { now: at(10) });
+  const it = p.maintenance.createItem(t.id, { description: 'Talaşın temizlenmesi', periodUnit: 'vardiya', timesPerPeriod: 2 }, { now: at(10) });
+  const a = p.maintenance.createAsset({ typeId: t.id }, { now: at(10) });
+  // Hafta 1 = 1-7 Ocak (idx 0), Hafta 6 = 36-42. gun (idx 5). Ayni haftaya 2 tik atsa bile TEK kutu isaretlenir.
+  p.maintenance.addLog(a.id, { itemId: it.id, doneOn: ms(2026, 1, 3) }, { now: at(10) }); // hafta 1
+  p.maintenance.addLog(a.id, { itemId: it.id, doneOn: ms(2026, 1, 5) }, { now: at(10) }); // yine hafta 1 (ikinci vardiya)
+  p.maintenance.addLog(a.id, { itemId: it.id, doneOn: ms(2026, 2, 10) }, { now: at(10) }); // gun 41 -> hafta 6 (idx 5)
+  const r = p.maintenance.yearGrid(a.id, it.id, 2026);
+  assert.equal(r.unit, 'hafta');
+  assert.equal(r.boxes.length, 52);
+  assert.deepEqual(r.boxes.map((b, i) => (b ? i + 1 : null)).filter((x) => x !== null), [1, 6]);
+  p.close();
+});
+
+test('yearGrid: ay/yil kalemi -> 12 aylik kutu', () => {
+  const p = kur();
+  const t = p.maintenance.createType({ name: 'CNC Torna' }, { now: at(10) });
+  const it = p.maintenance.createItem(t.id, { description: 'Yağ değişimi', periodUnit: 'ay' }, { now: at(10) });
+  const a = p.maintenance.createAsset({ typeId: t.id }, { now: at(10) });
+  p.maintenance.addLog(a.id, { itemId: it.id, doneOn: ms(2026, 3, 15) }, { now: at(10) }); // Mart
+  p.maintenance.addLog(a.id, { itemId: it.id, doneOn: ms(2026, 11, 2) }, { now: at(10) }); // Kasım
+  const r = p.maintenance.yearGrid(a.id, it.id, 2026);
+  assert.equal(r.unit, 'ay');
+  assert.equal(r.boxes.length, 12);
+  assert.deepEqual(r.boxes.map((b, i) => (b ? i + 1 : null)).filter((x) => x !== null), [3, 11]);
+  p.close();
+});
+
+test('yearGrid: baska yila ait tikler SAYILMAZ, yil degisince izgara da degisir', () => {
+  const p = kur();
+  const t = p.maintenance.createType({ name: 'CNC Torna' }, { now: at(10) });
+  const it = p.maintenance.createItem(t.id, { description: 'x', periodUnit: 'hafta' }, { now: at(10) });
+  const a = p.maintenance.createAsset({ typeId: t.id }, { now: at(10) });
+  p.maintenance.addLog(a.id, { itemId: it.id, doneOn: ms(2025, 12, 31) }, { now: at(10) }); // onceki yilin son gunu
+  p.maintenance.addLog(a.id, { itemId: it.id, doneOn: ms(2027, 1, 1) }, { now: at(10) }); // sonraki yilin ilk gunu
+  p.maintenance.addLog(a.id, { itemId: it.id, doneOn: ms(2026, 1, 2) }, { now: at(10) }); // 2026 hafta 1
+  const r2025 = p.maintenance.yearGrid(a.id, it.id, 2025);
+  const r2026 = p.maintenance.yearGrid(a.id, it.id, 2026);
+  const r2027 = p.maintenance.yearGrid(a.id, it.id, 2027);
+  assert.ok(r2026.boxes[0] && r2026.boxes.filter(Boolean).length === 1, '2026: yalniz hafta 1 isaretli');
+  assert.ok(r2025.boxes.every((b) => !b), '2025: 31 Aralik 365. gun (idx=52), 52 kutunun DISINDA kaliyor (bilerek)');
+  assert.ok(r2027.boxes[0] && r2027.boxes.filter(Boolean).length === 1, '2027: yalniz hafta 1 (1 Ocak) isaretli');
+  p.close();
+});
+
+test('yearGrid: olmayan makine/kalem 404', () => {
+  const p = kur();
+  const t = p.maintenance.createType({ name: 'CNC Torna' }, { now: at(10) });
+  const it = p.maintenance.createItem(t.id, { description: 'x', periodUnit: 'gun' }, { now: at(10) });
+  const a = p.maintenance.createAsset({ typeId: t.id }, { now: at(10) });
+  assert.throws(() => p.maintenance.yearGrid(99999, it.id, 2026), /bulunamadı/);
+  assert.throws(() => p.maintenance.yearGrid(a.id, 99999, 2026), /bulunamadı/);
+  p.close();
+});
+
 /* ====================================================================================== genel görünüm (overview) */
 
 test('overview: durum hesaplanir, arama suzer, en kotu durum tip/makine seviyesine yukarı taşır', () => {
@@ -389,7 +448,7 @@ test('otomatik tik: vade gelince HER MAKİNE için BAĞIMSIZ rastgele bir an pla
   assert.deepEqual(r2, { scheduled: 0, fired: 0 });
   assert.equal(p.maintenance.listLogs(a1.id, { itemId: it.id }).length, 0, 'hedef anina kadar GERCEK bir tik olusmaz');
 
-  // asset1'in hedef anina gelince GERCEK bir tik olusur ('kontrol', kayit sahibi 'Otomatik'); asset2 hala bekliyor
+  // asset1'in hedef anina gelince GERCEK bir tik olusur ('kontrol', kayit sahibi AUTO_PERSON = 'admin'); asset2 hala bekliyor
   const afterTarget1 = Number(row1.target_at) + 1;
   const r3 = p.maintenance.runAutoTick({ now: afterTarget1 });
   assert.deepEqual(r3, { scheduled: 0, fired: 1 });
@@ -497,6 +556,15 @@ test('HTTP: tip/kalem/makine olustur, genel gorunum, tik at, gecmis, Excel iceri
 
     const gecmis = await j(`/api/planning/maintenance/assets/${makine.json.id}/logs?itemId=${kalem.json.id}`);
     assert.equal(gecmis.json.items.length, 1);
+
+    // EYS.FR.016 haftalik/aylik tik kutulari (2026-12-03): "ay" birimli kalem -> 12 kutu, 12.10.2026 Ekim ayini isaretler
+    const grid = await j(`/api/planning/maintenance/assets/${makine.json.id}/items/${kalem.json.id}/grid?year=2026`);
+    assert.equal(grid.status, 200);
+    assert.equal(grid.json.unit, 'ay');
+    assert.deepEqual(grid.json.boxes.map((b, i) => (b ? i + 1 : null)).filter((x) => x !== null), [10]);
+    assert.equal((await j(`/api/planning/maintenance/assets/${makine.json.id}/items/${kalem.json.id}/grid?year=2025`)).json.boxes.some(Boolean), false, 'baska yilda hic tik yok');
+    assert.equal((await j(`/api/planning/maintenance/assets/99999/items/${kalem.json.id}/grid?year=2026`)).status, 404);
+    assert.equal((await j(`/api/planning/maintenance/assets/${makine.json.id}/items/99999/grid?year=2026`)).status, 404);
 
     const buf = xlsxOf([{ name: 'BS.900', rows: bakimKartiRows({ typeName: 'KOMPRESÖR', sicilNo: 'BS.900', assetNo: 'KOM3', brand: 'EKOMAK', model: 'X', items: [['Hava filtresi', 'Haftalık', 'Bakım Operatörü', 'Kayıt tutulmaz']] }) }]);
     const rImport = await fetch(`${base}/api/planning/maintenance/import`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: buf });

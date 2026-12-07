@@ -45,7 +45,11 @@ function listBlock(title, items, total, fmt) {
 function mikroResultHtml(r) {
   const t = r.totals;
   const c = r.changes;
-  const changed = t.lines.added + t.lines.updated + t.lines.removed + t.products.added + t.products.updated;
+  // DUZELTME (2026-12-01, gercek kullanimda bulundu): "changed" eskiden yalniz lines/products'a bakiyordu,
+  // t.stock (hammadde depo stogu, mikro.js#refresh'in STOK_SQL'i) HIC sayilmiyordu - hammadde tarafinda gercekten
+  // satir eklenmis/guncellenmis olsa bile banner "degisiklik cikmadi" diyordu (yanlis, kullanici kafasi karisti).
+  const stockChanged = t.stock.added + t.stock.updated + t.stock.removed;
+  const changed = t.lines.added + t.lines.updated + t.lines.removed + t.products.added + t.products.updated + stockChanged;
   let head;
   if (r.rows === 0) head = '<div class="notice notice-sim"><b>Mikro\'dan hiç satır gelmedi.</b> SIPARISLER sorgusu boş döndü.</div>';
   else if (changed === 0) head = `<div class="notice"><b>${n(r.rows)} satır okundu</b>, uygulamadaki kayıtlarda değişiklik çıkmadı.</div>`;
@@ -57,6 +61,7 @@ function mikroResultHtml(r) {
     // onemli degil, "N satir artik yok" bilgisi yeterli).
     t.lines.removed > 0 ? `<b>${n(t.lines.removed)}</b> sipariş satırı artık Mikro'da yok (silinmiş görünüyor, listeden kaldırıldı).` : '',
     t.products.added + t.products.updated > 0 ? `Ürün kartları: <b>${n(t.products.added)}</b> yeni, <b>${n(t.products.updated)}</b> güncellendi.` : '',
+    stockChanged > 0 ? `Hammadde depo stoğu: <b>${n(t.stock.added)}</b> yeni, <b>${n(t.stock.updated)}</b> güncellendi${t.stock.removed > 0 ? `, <b>${n(t.stock.removed)}</b> artık yok` : ''}.` : '',
   ].filter(Boolean).join(' ')}</div>`;
 
   const protectedBlock = t.products.protected > 0

@@ -13,6 +13,7 @@ import http from 'node:http';
 import { Planning } from './planning.js';
 import { createPlanningRoutes } from './routes.js';
 import { xlsxOf, serial } from './test/xlsx-fixture.js';
+import { pdf } from './test/doc-fixture.js';
 
 const at = (h, m = 0, d = 12) => new Date(2026, 9, d, h, m).getTime();
 
@@ -79,6 +80,55 @@ test('doc-folder.js kancasi: ilk esleme rev_no artirmaz, klasorden DEGISEN dosya
   assert.equal(p.drawingTracking.list({ q: 'SR001.013' }).items[0].revNo, 0, 'had=false: ilk ekleme, artmadi');
   p.drawingTracking.recordDrawingChange('SR001.013', { isRevision: true, now: at(10) });
   assert.equal(p.drawingTracking.list({ q: 'SR001.013' }).items[0].revNo, 1, 'had=true (update dali): gercek revizyon, artti');
+  p.close();
+});
+
+/* ====================================================================================== elle PDF yukleme (planning.js#addProductDrawing, "Duzenle" penceresi) */
+
+test('addProductDrawing: ilk yukleme rev no artirmaz, kaynagi "elle"dir; ikinci (farkli icerikli) yukleme gercek revizyon sayilir', () => {
+  const p = kur();
+  const once = p.addProductDrawing('SR001.013', { name: 'resim.pdf', data: pdf('birinci') }, { now: at(9) });
+  assert.equal(once.kind, 'cizim');
+  assert.equal(once.source, 'elle');
+  let a = p.drawingTracking.list({ q: 'SR001.013' }).items[0];
+  assert.equal(a.drawingCount, 1);
+  assert.equal(a.revNo, 0, 'ilk dijital esleme: artmadi');
+
+  p.addProductDrawing('SR001.013', { name: 'resim-v2.pdf', data: pdf('ikinci') }, { now: at(10) });
+  a = p.drawingTracking.list({ q: 'SR001.013' }).items[0];
+  assert.equal(a.drawingCount, 2, 'ayni urune farkli icerikli ikinci dosya da baglanir');
+  assert.equal(a.revNo, 1, 'zaten resmi olan urune EKLENEN yeni dosya gercek revizyon sayilir');
+  p.close();
+});
+
+test('addProductDrawing: urun karti yoksa 404; aynı PDF iki kez yuklenemez (duplicate)', () => {
+  const p = kur();
+  assert.throws(() => p.addProductDrawing('OLMAYAN-URUN', { name: 'x.pdf', data: pdf('x') }), /bulunamadı/);
+  const buf = pdf('ayni');
+  p.addProductDrawing('SR001.013', { name: 'a.pdf', data: buf }, { now: at(9) });
+  assert.throws(() => p.addProductDrawing('SR001.013', { name: 'b.pdf', data: buf }), /zaten ekli/);
+  p.close();
+});
+
+test('addProductDrawing: urune yeni baglanan resim, henuz resmi olmayan BITMEMIS is emrine de otomatik baglanir', () => {
+  const p = kur();
+  const wo = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 10 }, { by: 'test' });
+  assert.equal(p.quality.listDrawings(wo.no).length, 0, 'henuz urunde de is emrinde de resim yok');
+  p.addProductDrawing('SR001.013', { name: 'c.pdf', data: pdf('ucuncu') }, { now: at(10) });
+  assert.equal(p.quality.listDrawings(wo.no).length, 1, 'yeni eklenen resim bitmemis is emrine de baglandi (doc-folder.js\'teki ayni yan etki)');
+  p.close();
+});
+
+test('productDrawingFiles: DAR uc yalniz cizim dosyalarini doner (etiket haric), "urunler" ekranina bagimli degil; urun karti yoksa 404', () => {
+  const p = kur();
+  assert.throws(() => p.productDrawingFiles('OLMAYAN-URUN'), /bulunamadı/);
+  assert.deepEqual(p.productDrawingFiles('SR001.013'), []);
+  p.addProductDrawing('SR001.013', { name: 'a.pdf', data: pdf('a') }, { now: at(9) });
+  const codeKey = p.getProduct('SR001.013').codeKey;
+  p.quality.addProductFile(codeKey, 'etiket', { name: 'etiket.docx', data: Buffer.from([0x50, 0x4b, 3, 4, 0, 0]) });
+  const files = p.productDrawingFiles('SR001.013');
+  assert.equal(files.length, 1, 'yalniz cizim donuyor, etiket yok');
+  assert.equal(files[0].name, 'a.pdf');
   p.close();
 });
 
@@ -269,6 +319,26 @@ test('HTTP: listele, duzenle, Excel iceri aktar', async () => {
     assert.deepEqual(musteriyeGore.json.items.map((x) => x.stockCode), ['SR001.013']);
 
     assert.equal((await j('/api/planning/drawing-tracking/OLMAYAN', 'PUT', { musteri: 'x' })).status, 404);
+
+    // "Duzenle" penceresinden ELLE PDF yukleme (2026-11-25): /api/planning/products/:kod/drawings
+    const rUp = await fetch(`${base}/api/planning/products/SR001.013/drawings?${new URLSearchParams({ name: 'elle.pdf' })}`, {
+      method: 'POST', headers: { 'content-type': 'application/pdf' }, body: pdf('elle yuklenen'),
+    });
+    assert.equal(rUp.status, 201);
+    const upJson = await rUp.json();
+    assert.equal(upJson.kind, 'cizim');
+    assert.equal(upJson.source, 'elle');
+    assert.equal((await j('/api/planning/drawing-tracking?q=SR001.013')).json.items[0].drawingCount, 1);
+    const rFile = await fetch(`${base}/api/planning/product-files/${upJson.id}`);
+    assert.equal(rFile.status, 200);
+    assert.equal(rFile.headers.get('content-type'), 'application/pdf');
+    assert.equal((await j('/api/planning/products/OLMAYAN-URUN/drawings', 'POST')).status, 404);
+
+    // DAR dosya listesi ucu ("Duzenle" penceresi ve satira basinca PDF acma bunu kullanir, 'urunler' GEREKMEZ)
+    const dosyalar = await j('/api/planning/drawing-tracking/SR001.013/files');
+    assert.equal(dosyalar.status, 200);
+    assert.deepEqual(dosyalar.json.items.map((f) => f.name), ['elle.pdf']);
+    assert.equal((await j('/api/planning/drawing-tracking/OLMAYAN-URUN/files')).status, 404);
 
     const buf = xlsxOf([{ name: 'Sayfa1', rows: [DRAWING_HEADERS, drawingRow({ alenCode: 'SR002.014', musteri: 'HTTP TEST' })] }]);
     const rImport = await fetch(`${base}/api/planning/drawing-tracking/import`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: buf });

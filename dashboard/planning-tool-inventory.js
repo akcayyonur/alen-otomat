@@ -20,7 +20,7 @@ export async function renderToolInventory(host) {
   host.innerHTML =
     '<div class="pl-bar"><input type="search" class="pl-search" data-role="q" placeholder="Kategori, marka, kod ya da tanım ara…" aria-label="Takım/pens ara">' +
     '<button type="button" class="icon-btn" data-act="print">Listeyi yazdır</button>' +
-    (isAdminRole() ? '<button type="button" class="icon-btn" data-act="import">Excel\'den içeri aktar…</button>' : '') +
+    (isAdminRole() ? '<button type="button" class="icon-btn" data-act="import-tools">Excel\'den içeri aktar…</button>' : '') +
     (canEdit ? '<button type="button" class="icon-btn btn-primary" data-act="new">Yeni kayıt ekle</button>' : '') + '</div>' +
     '<p class="hint" data-role="count"></p>' +
     '<div class="table-wrap table-wrap-tall" data-role="list"></div>';
@@ -62,7 +62,7 @@ export async function renderToolInventory(host) {
   host.onclick = (ev) => {
     if (ev.target.closest('[data-act="retry"]')) { load(); return; }
     if (ev.target.closest('[data-act="new"]')) { openToolDialog(null, st.categories, () => { load(); loadCategories(); }); return; }
-    if (ev.target.closest('[data-act="import"]')) { openImportDialog(() => { load(); loadCategories(); }); return; }
+    if (ev.target.closest('[data-act="import-tools"]')) { openImportDialog(() => { load(); loadCategories(); }); return; }
     if (ev.target.closest('[data-act="print"]')) {
       openListPrint({
         title: 'PENS VE TAKIM TAKİP LİSTESİ', formNo: 'EYS.LS.026',

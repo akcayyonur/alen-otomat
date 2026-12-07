@@ -54,14 +54,13 @@
  *   AYNI PDF'i paylaşan bir iş emri resmi silinince numunenin blob'u da yanlışlıkla silinebilirdi — bu, kod
  *   incelemesinde bulunup `quality-db.js`/`price-studies.js`'te de düzeltildi).
  */
-import { createHash } from 'node:crypto';
 import { PlanningError } from './errors.js';
 import { foldTr } from './normalize.js';
 import { text, number, day } from './fields.js';
 import { dateKey, parseDateKey, addDays, daysBetween } from '../../shared/shifts.js';
 import { SAMPLE_CUSTOMER_GROUPS, SAMPLE_CODE_PREFIXES, sampleGroupByCode } from './sample-customer-groups.js';
-import { inspectPdf, PdfError } from '../pdf-merge.js';
 import { MAX_DRAWINGS, MAX_DRAWING_BYTES } from './quality.js';
+import { listLinkedFiles, addLinkedFile, deleteLinkedFile, linkedFileData } from './quality-db.js';
 
 export const STATUS = Object.freeze(['bekliyor', 'onaylandi', 'reddedildi']);
 
@@ -487,16 +486,13 @@ export class SampleTracking {
   /* -------------------------------------------------------------------------------- teknik resimler (PDF) */
 
   #drawingsRaw(id) {
-    return this.db.prepare(
-      `SELECT d.id, d.name, d.sha, d.sort, d.added_at, d.added_by, f.size, f.pages
-         FROM sample_drawings d JOIN drawing_files f ON f.sha = d.sha WHERE d.sample_id = ? ORDER BY d.sort, d.id`,
-    ).all(Number(id)).map((r) => ({
+    return listLinkedFiles(this.db, 'sample_drawings', 'sample_id', id).map((r) => ({
       id: Number(r.id), name: r.name, sha: r.sha, sort: Number(r.sort), size: Number(r.size), pages: Number(r.pages),
       addedAt: Number(r.added_at), addedBy: r.added_by,
     }));
   }
 
-  /** Numuneye yüklenen PDF'ler (içerik olmadan). */
+  /** Numuneye yüklenen PDF'ler (içerik olmadan). Paylaşılan desen: `quality-db.js#listLinkedFiles` (bkz. oradaki açıklama). */
   listDrawings(id) {
     this.get(id); // 404 yoksa
     return this.#drawingsRaw(id).map(({ sha, ...d }) => d);
@@ -504,47 +500,28 @@ export class SampleTracking {
 
   /**
    * Numuneye PDF ekler. Geçerli, şifresiz, sayfası olan PDF olmalı; aynı dosya aynı numuneye ikinci kez eklenmez.
+   * `measuring-devices.js#addFile` ile PAYLAŞILAN desen (`quality-db.js#addLinkedFile`).
    * @param {number} id @param {{name?: string, data: Buffer}} file
    */
-  addDrawing(id, { name, data }, { by = null, now = Date.now() } = {}) {
+  addDrawing(id, { name, data }, opts = {}) {
     this.get(id);
-    if (!Buffer.isBuffer(data) || data.length === 0) throw new PlanningError('Dosya boş.');
-    if (data.length > MAX_DRAWING_BYTES) throw new PlanningError(`PDF çok büyük (en fazla ${Math.round(MAX_DRAWING_BYTES / 1048576)} MB).`, 413);
-    const have = this.#drawingsRaw(id);
-    if (have.length >= MAX_DRAWINGS) throw new PlanningError(`Bir numuneye en çok ${MAX_DRAWINGS} PDF eklenebilir.`, 409, 'too-many');
-    let info;
-    try { info = inspectPdf(data); } catch (err) {
-      if (err instanceof PdfError) throw new PlanningError(`PDF kabul edilmedi: ${err.message}`, 422, 'bad-pdf');
-      throw err;
-    }
-    const sha = createHash('sha256').update(data).digest('hex');
-    if (have.some((d) => d.sha === sha)) throw new PlanningError('Bu PDF zaten ekli.', 409, 'duplicate');
-    this.db.prepare('INSERT OR IGNORE INTO drawing_files (sha, size, pages, data, created_at) VALUES (?,?,?,?,?)').run(sha, data.length, info.pages, data, now);
-    const clean = (String(name ?? '').split(/[\\/]/).pop() ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 120) || 'teknik-resim.pdf';
-    const sort = Number(this.db.prepare('SELECT COALESCE(MAX(sort), 0) + 1 AS s FROM sample_drawings WHERE sample_id = ?').get(Number(id)).s);
-    this.db.prepare('INSERT INTO sample_drawings (sample_id, name, sha, sort, added_at, added_by) VALUES (?,?,?,?,?,?)').run(Number(id), clean, sha, sort, now, by);
+    addLinkedFile(this.db, 'sample_drawings', 'sample_id', id, { name, data }, opts, {
+      maxBytes: MAX_DRAWING_BYTES, maxCount: MAX_DRAWINGS,
+      tooManyMessage: `Bir numuneye en çok ${MAX_DRAWINGS} PDF eklenebilir.`,
+      defaultName: 'teknik-resim.pdf',
+    });
     return this.listDrawings(id);
   }
 
-  /** Dosyayı numuneden kaldırır; başka hiçbir iş emri/ürün/fiyat çalışması/numune aynı içeriği kullanmıyorsa blob da silinir. */
+  /** Dosyayı numuneden kaldırır; başka hiçbir tüketici (iş emri/ürün/fiyat çalışması/GKK/ölçüm cihazı/numune) aynı içeriği kullanmıyorsa blob da silinir. */
   deleteDrawing(id, drawingId) {
-    const d = this.db.prepare('SELECT * FROM sample_drawings WHERE id = ? AND sample_id = ?').get(Number(drawingId), Number(id));
-    if (!d) throw new PlanningError('Çizim bulunamadı.', 404);
-    this.db.prepare('DELETE FROM sample_drawings WHERE id = ?').run(d.id);
-    const used = Number(this.db.prepare(
-      `SELECT (SELECT COUNT(*) FROM wo_drawings WHERE sha=?) + (SELECT COUNT(*) FROM product_files WHERE sha=?) +
-              (SELECT COUNT(*) FROM price_studies WHERE sha=?) + (SELECT COUNT(*) FROM sample_drawings WHERE sha=?) AS n`,
-    ).get(d.sha, d.sha, d.sha, d.sha).n);
-    if (used === 0) this.db.prepare('DELETE FROM drawing_files WHERE sha = ?').run(d.sha);
+    deleteLinkedFile(this.db, 'sample_drawings', 'sample_id', id, drawingId, 'Çizim bulunamadı.');
     return this.listDrawings(id);
   }
 
   /** PDF içeriği (görüntüleme için; sendProductFile ile aynı biçimde kullanılır). */
   drawingData(drawingId) {
-    const r = this.db.prepare('SELECT name, sha FROM sample_drawings WHERE id = ?').get(Number(drawingId));
-    if (!r) throw new PlanningError('Çizim bulunamadı.', 404);
-    const f = this.db.prepare('SELECT data FROM drawing_files WHERE sha = ?').get(r.sha);
-    return { name: r.name, data: Buffer.from(f.data) };
+    return linkedFileData(this.db, 'sample_drawings', drawingId, 'Çizim bulunamadı.');
   }
 
   /** Müşteriden gelen karar (e-posta ile gelir, elle girilir): onaylandı ya da onaylanmadı. @param {{status: 'onaylandi'|'reddedildi', decidedOn?: any, note?: string}} input */

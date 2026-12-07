@@ -48,6 +48,27 @@ test('parseEmailTable: taninan baslik yoksa null doner (giris disi metin/duz tab
   assert.equal(parseEmailTable('<table><tr><td>A</td><td>B</td></tr></table>'), null);
 });
 
+// GERCEK bir revizyon e-postasinin ham HTML'inden alinan yapi (2026-11-25, kullanici kendi Outlook'undan
+// Ctrl+C/Ctrl+V ile pasted; bir tani sayfasiyla ham HTML goruldu): basligin SONUNDA etiketsiz, BOS bir <td>
+// var (revizyon sutununun kendi basligi hic yazilmamis) VE vurgu hucrenin KENDI <td>'sinde DEGIL, icindeki
+// <p><span style="...background: yellow;">...</span></p>'de. Bu gercek dosya once HICBIR satirda revizyon
+// algilamiyordu (headerWidth bos basligi da saydigi icin "fazladan hucre" hic True olmuyordu VE vurgu <td>
+// seviyesinde aranip hic bulunamiyordu) - ikisi de duzeltildi, bu test o GERCEK bicimi yeniden uretir.
+test('parseEmailTable: basligin SONUNDA etiketsiz BOS bir <td> olsa bile (gercek Outlook e-postasi) revizyon dogru algilanir', () => {
+  const cell = (v) => `<td><p class="MsoNormal"><span style="color: black;">${v}</span></p></td>`;
+  const revCell = (v) => `<td><p class="MsoNormal"><span style="color: black; background: yellow;">${v}</span></p></td>`;
+  const html = `<table><tbody>
+    <tr><td><p><b><span style="color: white;">TESLİM TARİHİ</span></b></p></td><td><p><b><span style="color: white;">SİPARİŞ NUMARASI</span></b></p></td><td><p><b><span style="color: white;">MALZEME KODU</span></b></p></td><td><p><b><span style="color: white;">MALZEME AÇIKLAMASI</span></b></p></td><td><p><b><span style="color: white;">SIPARIS MIKTARI</span></b></p></td><td></td></tr>
+    <tr>${cell('15.12.2026')}${cell('211112069')}${cell('140100253')}${cell('DAIKIN 4P332131-1 Pirinç')}${cell('1.500')}${revCell('İPTAL')}</tr>
+    <tr>${cell('1.12.2026')}${cell('211112069')}${cell('140100185')}${cell('D.DÖKÜM TEK KULAKLI NİPEL 0020291359')}${cell('1.000')}${revCell('2500')}</tr>
+    <tr>${cell('20.11.2026')}${cell('211112069')}${cell('140100297')}${cell('degismeyen satir')}${cell('100')}<td></td></tr>
+  </tbody></table>`;
+  const rows = parseEmailTable(html);
+  // ucuncu satirin da (gercek tablo gibi) bos bir 6. hucresi var - revizyon YOK ama grid tutarli kalsin diye;
+  // `''` falsy oldugu icin caginin `if (row.revisionNote)` kontrolu bunu `null` ile AYNI sekilde (revizyon yok) isler.
+  assert.deepEqual(rows.map((r) => [r.qty, r.revisionNote]), [['1.500', 'İPTAL'], ['1.000', '2500'], ['100', '']]);
+});
+
 function planlama() {
   return new Planning({ dbFile: ':memory:' });
 }
@@ -166,6 +187,84 @@ test('revizyon: GERCEK musteri e-postasi (2026-11-19, kullanicinin kendi ornegi)
   // 211015073'teki 4 satirin HICBIRI birbirinin existingLineId'sini almadi (yanlislikla karismadi)
   const ids = new Set([ring, nut, bafle, rak].map((l) => l.existingLineId));
   assert.equal(ids.size, 4, 'ayni siparis no icindeki 4 farkli urun 4 farkli var olan kayda baglandi');
+  p.close();
+});
+
+/* ===================================================================================== ayni (musteri siparis no, stok kodu) ile BIRDEN FAZLA satir */
+/* 2026-11-24, kullanici istegi: "aynı ürün olması aynı demek değil, terminleri veya adetleri farklı olabilir" -
+ * GERCEK SPR-715'te SR001.013 UC kez gorulmustu (farkli teslim tarihleriyle). Once teslim tarihine, o da ayniysa
+ * adete bakilarak alt kirilima inilir; ikisi de ayniysa (gercekten ayirt edilemez) hangisi secilirse secilsin
+ * sonuc aynidir. */
+
+test('revizyon: AYNI stok kodu AYNI siparişte İKİ FARKLI teslim tarihinde — doğru satır TARİH ile ayırt edilir', () => {
+  const p = planlama();
+  const urun = p.createProduct({ stockCode: 'SR001.013', name: 'TEST ÇİFT TARİH', customerCode: '140100999' });
+  const ins = (dueMs, qty) => p.db.db.prepare(
+    `INSERT INTO order_lines (line_key, source, doc_no, doc_key, customer, customer_key, cust_order_no, cust_order_key,
+      code_key, stock_code, item_name, item_key, order_date, qty, shipped, remaining, due_date, material, last_batch, stale)
+     VALUES (?,'test','','','K','K','211000001','211000001',?,?,?,'',0,?,0,?,?,'',1,0)`,
+  ).run(`k-${dueMs}`, urun.codeKey, 'SR001.013', 'SR001.013', qty, qty, dueMs);
+  const d1 = new Date(2026, 10, 3).getTime();
+  const d2 = new Date(2026, 10, 24).getTime();
+  ins(d1, 15288);
+  ins(d2, 11760);
+
+  // Revizyon: 24.11.2026 tarihli satırın adedi değişiyor (11760 -> 20000) - "SIPARIS MIKTARI" sütunu ESKİ değer.
+  const html = `<table>
+    <tr><th>TESLİM TARİHİ</th><th>SİPARİŞ NUMARASI</th><th>MALZEME KODU</th><th>MALZEME AÇIKLAMASI</th><th>SIPARIS MIKTARI</th></tr>
+    <tr><td>24.11.2026</td><td>211000001</td><td>140100999</td><td>TEST ÇİFT TARİH</td><td>11760</td><td>20000</td></tr>
+  </table>`;
+  const batch = p.incomingOrders.importEmailTable(html, { kind: 'revizyon' });
+  const [line] = batch.lines;
+  assert.equal(line.qty, 20000, 'yeni hedef');
+  assert.equal(line.existingQty, 11760, '3.11 tarihli (15288 adet) DEĞİL, 24.11 tarihli (11760 adet) satır bulundu — tarihle ayırt edildi');
+  assert.equal(new Date(line.existingDueDate).toDateString(), new Date(2026, 10, 24).toDateString());
+  p.close();
+});
+
+test('revizyon: AYNI stok kodu AYNI tarihte DE birden fazla satır — ADET ile ayırt edilir (alt kırılım)', () => {
+  const p = planlama();
+  const urun = p.createProduct({ stockCode: 'SR001.013', name: 'TEST ÇİFT ADET', customerCode: '140100998' });
+  const sameDue = new Date(2026, 10, 24).getTime();
+  const ins = (qty) => p.db.db.prepare(
+    `INSERT INTO order_lines (line_key, source, doc_no, doc_key, customer, customer_key, cust_order_no, cust_order_key,
+      code_key, stock_code, item_name, item_key, order_date, qty, shipped, remaining, due_date, material, last_batch, stale)
+     VALUES (?,'test','','','K','K','211000002','211000002',?,?,?,'',0,?,0,?,?,'',1,0)`,
+  ).run(`k-${qty}`, urun.codeKey, 'SR001.013', 'SR001.013', qty, qty, sameDue);
+  ins(11760); // birinci satir (ayni urun, ayni tarih, FARKLI adet)
+  ins(7056);  // ikinci satir - revizyon BUNU hedefliyor
+
+  const html = `<table>
+    <tr><th>TESLİM TARİHİ</th><th>SİPARİŞ NUMARASI</th><th>MALZEME KODU</th><th>MALZEME AÇIKLAMASI</th><th>SIPARIS MIKTARI</th></tr>
+    <tr><td>24.11.2026</td><td>211000002</td><td>140100998</td><td>TEST ÇİFT ADET</td><td>7056</td><td>8000</td></tr>
+  </table>`;
+  const batch = p.incomingOrders.importEmailTable(html, { kind: 'revizyon' });
+  const [line] = batch.lines;
+  assert.equal(line.qty, 8000, 'yeni hedef');
+  assert.equal(line.existingQty, 7056, '11760 adetlik satır DEĞİL, 7056 adetlik (e-postadaki ESKİ değerle eşleşen) satır bulundu');
+  p.close();
+});
+
+test('revizyon: AYNI stok kodu + AYNI tarih + AYNI adet (gerçekten ayırt edilemez) — hata vermez, biri seçilir', () => {
+  const p = planlama();
+  const urun = p.createProduct({ stockCode: 'SR001.013', name: 'TEST İKİZ', customerCode: '140100997' });
+  const sameDue = new Date(2026, 10, 24).getTime();
+  const ins = () => p.db.db.prepare(
+    `INSERT INTO order_lines (line_key, source, doc_no, doc_key, customer, customer_key, cust_order_no, cust_order_key,
+      code_key, stock_code, item_name, item_key, order_date, qty, shipped, remaining, due_date, material, last_batch, stale)
+     VALUES (?,'test','','','K','K','211000003','211000003',?,?,?,'',0,5000,0,5000,?,'',1,0)`,
+  ).run(`k-ikiz-${Math.random()}`, urun.codeKey, 'SR001.013', 'SR001.013', sameDue);
+  ins(); ins(); // iki satir, HER ACIDAN (tarih+adet) ayirt edilemez - gercekten birbirinin kopyasi
+
+  const html = `<table>
+    <tr><th>TESLİM TARİHİ</th><th>SİPARİŞ NUMARASI</th><th>MALZEME KODU</th><th>MALZEME AÇIKLAMASI</th><th>SIPARIS MIKTARI</th></tr>
+    <tr><td>24.11.2026</td><td>211000003</td><td>140100997</td><td>TEST İKİZ</td><td>5000</td><td>6000</td></tr>
+  </table>`;
+  const batch = p.incomingOrders.importEmailTable(html, { kind: 'revizyon' });
+  const [line] = batch.lines;
+  assert.equal(line.qty, 6000);
+  assert.equal(line.existingQty, 5000, 'ikisi de 5000 - hangisi secilirse secilsin sonuc ayni, hata vermez');
+  assert.ok(line.existingLineId != null);
   p.close();
 });
 

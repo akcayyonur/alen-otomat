@@ -18,7 +18,7 @@ const plainDate = (ms) => (ms ? new Date(ms).toLocaleDateString('tr-TR') : '');
  * parçasına yapıştırılan A5 yapışkan etiket — EYS.FR.013'ün KENDİ verisidir (ayrı bir kayıt/kod İCAT EDİLMEDİ),
  * yalnız tek-kayıtlık görünümü farklı. Ürün Tanıtım Kartı'yla (`planning-card.js` `cardHtml`) AYNI A5 boyut ve
  * `.pl-card`/`.pl-c-table`/`page:kart` CSS'i yeniden kullanılır — ayrı bir stil İCAT EDİLMEDİ.
- * @param {{approvedOn?: number|null, code: string, customerCode?: string|null, woNo?: string|null, gkCode?: string|null, operator?: string|null, cncNo?: number|null}} a
+ * @param {{approvedOn?: number|null, code: string, stockCode?: string|null, customerCode?: string|null, woNo?: string|null, gkCode?: string|null, operator?: string|null, cncNo?: number|null}} a
  */
 export function approvalLabelHtml(a) {
   const row = (label, value) => `<tr><th scope="row">${label}</th><td>${value == null || value === '' ? '&nbsp;' : escapeHtml(String(value))}</td></tr>`;
@@ -28,6 +28,7 @@ export function approvalLabelHtml(a) {
     '<table class="pl-c-table"><tbody>' +
     row('TARİH', plainDate(a.approvedOn)) +
     row('İLK BASKI / NUMUNE NO', a.code) +
+    row('ALEN ÜRÜN KODU', a.stockCode) +
     row('MÜŞTERİ ÜRÜN KODU', a.customerCode) +
     row('İŞ EMRİ NO', a.woNo) +
     row('GKK RAPOR NO', a.gkCode) +
@@ -37,6 +38,22 @@ export function approvalLabelHtml(a) {
     `<p class="pl-c-foot">EYS.FR.013 · Sistemden basıldı ${escapeHtml(new Date().toLocaleString('tr-TR', { hour12: false }))}</p>` +
     '</div>'
   );
+}
+
+/**
+ * Kayıtlı bir ilk onay için etiketi (yeniden) yazdırır (2026-12-07, kullanıcı isteği): listedeki her satırdan,
+ * numara alındığı andan sonra da — yazıcı/çıktı kaçırılmış ya da kart kaybolmuşsa — aynı etiket yeniden basılabilir.
+ * @param {object} a listeden gelen ilk onay kaydı (customerCode/cncNo dahil, bkz. `#approvalView`)
+ */
+function openApprovalLabel(a) {
+  const m = openModal({ title: `İlk onay etiketi · ${a.code}` });
+  m.dlg.classList.add('pl-form-dlg'); // etiketi yazdirabilmek icin (styles.css body.pl-printing)
+  m.body.innerHTML =
+    '<div class="pl-form-actions"><div class="dt-actions">' +
+    '<button type="button" class="icon-btn btn-primary" data-act="print">Yazdır</button>' +
+    '<button type="button" class="icon-btn" data-act="close">Kapat</button>' +
+    '</div></div>' + approvalLabelHtml(a);
+  m.body.addEventListener('click', (ev) => { if (ev.target.closest('[data-act="print"]')) printModal(); });
 }
 
 /** @param {HTMLElement} host */
@@ -59,11 +76,12 @@ export function renderApprovals(host) {
       ? (st.q || st.year ? 'Eşleşen kayıt yok.' : `Henüz kayıt yok.${yazabilir ? ' İlk parça ölçülünce "İş emrinden numara al…" ile ilk numarayı alın.' : ''}`)
       : `${fmtNum(st.total)} kayıt · sıradaki kod <b class="mono">${escapeHtml(st.next?.code ?? '—')}</b>`;
     $('list').innerHTML = st.items.length === 0 ? '' :
-      '<table class="tbl tbl-pl"><thead><tr><th>İlk baskı onay kodu</th><th>Ürün kodu</th><th>GK- kodu</th><th>İş emri no</th><th>Tarih</th><th>Operatör</th><th class="num">CNC no</th>' + (admin ? '<th></th>' : '') + '</tr></thead><tbody>' +
+      '<table class="tbl tbl-pl"><thead><tr><th>İlk baskı onay kodu</th><th>Ürün kodu</th><th>GK- kodu</th><th>İş emri no</th><th>Tarih</th><th>Operatör</th><th class="num">CNC no</th><th></th></tr></thead><tbody>' +
       st.items.map((a) =>
         `<tr><td class="mono pl-gk-no"><b>${escapeHtml(a.code)}</b></td><td class="mono"><b>${cellText(a.stockCode)}</b></td><td class="mono">${cellText(a.gkCode)}</td>` +
         `<td class="mono">${cellText(a.woNo)}</td><td>${dateText(a.approvedOn)}</td><td>${cellText(a.operator)}</td><td class="num">${a.cncNo ?? cellText(null)}</td>` +
-        (admin ? `<td class="nowrap"><button type="button" class="icon-btn icon-btn-sm" data-act="edit" data-id="${a.id}">Düzenle</button> <button type="button" class="icon-btn icon-btn-sm" data-act="delete" data-id="${a.id}">Sil</button></td>` : '') + '</tr>').join('') +
+        `<td class="nowrap"><button type="button" class="icon-btn icon-btn-sm" data-act="label" data-id="${a.id}">Etiketi yazdır</button>` +
+        (admin ? ` <button type="button" class="icon-btn icon-btn-sm" data-act="edit" data-id="${a.id}">Düzenle</button> <button type="button" class="icon-btn icon-btn-sm" data-act="delete" data-id="${a.id}">Sil</button>` : '') + '</td></tr>').join('') +
       '</tbody></table>';
     const ySel = $('year');
     ySel.innerHTML = '<option value="">Tümü</option>' + st.years.map((y) => `<option value="${y}"${String(y) === st.year ? ' selected' : ''}>${y}</option>`).join('');
@@ -91,6 +109,7 @@ export function renderApprovals(host) {
     const act = b.dataset.act;
     if (act === 'from-wo') openApprovalFromWo(load);
     else if (act === 'manual') openApprovalForm(null, load);
+    else if (act === 'label' && item) openApprovalLabel(item);
     else if (act === 'edit' && item) openApprovalForm(item, load);
     else if (act === 'delete' && item) {
       if (!window.confirm(`${item.code} kaydı silinsin mi?${item.woNo ? ` ${item.woNo} numaralı iş emrindeki ilk onay rapor no alanı da boşalır.` : ''} Bu işlem geri alınamaz.`)) return;
@@ -159,7 +178,10 @@ export async function createFirstApproval(woNo, onDone = () => {}) {
         approvalLabelHtml(a);
       m.body.addEventListener('click', (ev) => { if (ev.target.closest('[data-act="print"]')) printModal(); });
       onDone(a);
-      setTimeout(printModal, 80); // etiket çizildikten sonra çıktı doğrudan alınır (ürün tanıtım kartıyla AYNI desen)
+      // DOGRUDAN cagrilir, setTimeout ile DEGIL (2026-11-25). iPhone/Safari'de hala sorunlu olabilir - bkz.
+      // planning-common.js printModal()'daki ve CLAUDE.md "Mobilde otomatik yazdirma" bolumundeki not: bir
+      // onceki duzeltme denemesi (dialog'u non-modal'a indirme) GERI ALINDI, baska bir bozukluk cikardi.
+      printModal();
     } catch (e2) {
       err.textContent = e2.message;
       err.hidden = false;

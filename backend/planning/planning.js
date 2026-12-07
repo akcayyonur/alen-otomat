@@ -9,7 +9,7 @@ import { PlanningDb } from './planning-db.js';
 import { PlanningError } from './errors.js';
 import { Quality } from './quality.js';
 import { buildWorkOrderFormPdf } from './wo-form-pdf.js';
-import { parseSteps, parseReject, stepsToColumns, stepsText } from './card-steps.js';
+import { parseSteps, parseReject, stepsToColumns, stepsText, parseIssueFields, issueFieldsToColumns, issueFieldsText, parseHasExtraProcess } from './card-steps.js';
 import { mergePdfs, PdfError } from '../pdf-merge.js';
 import { importFile, importParsed, detectFormat } from './importers.js';
 import { isZip, readXlsx } from './xlsx-read.js';
@@ -19,7 +19,7 @@ import { Mikro } from './mikro.js';
 import { MikroClient } from './mikro-client.js';
 import { MikroStock } from './mikro-stock.js';
 import { MikroOrders } from './mikro-order.js';
-import { ProductDepot } from './product-depot.js';
+import { ProductDepot, MERKEZ_DEPO_NO } from './product-depot.js';
 import { DocFolder } from './doc-folder.js';
 import { GkkFolder } from './gkk-folder.js';
 import { Packing } from './packing.js';
@@ -31,21 +31,23 @@ import { Quarantine } from './quarantine.js';
 import { SupplyRequests } from './supply-requests.js';
 import { QuarantineDepot } from './quarantine-depot.js';
 import { MaterialQuarantine } from './material-quarantine.js';
+import { StockCount } from './stock-count.js';
 import { MeasuringDevices } from './measuring-devices.js';
 import { ToolInventory } from './tool-inventory.js';
 import { DrawingTracking } from './drawing-tracking.js';
 import { Maintenance } from './maintenance.js';
+import { SecondPass } from './second-pass.js';
 import { IncomingOrders } from './incoming-orders.js';
 import { foldTr, cleanCode, parseDate } from './normalize.js';
 import { programKey, suggestProducts } from './program-map.js';
 import { rawMaterial, plannedHours, machineNumber } from './calc.js';
-import { computeProgress } from './progress.js';
+import { computeProgress, excludePauses } from './progress.js';
 import { buildStops, attachReasons, DEFAULT_MIN_STOP_MS } from './downtime.js';
 import { shiftOf, dateKey, parseDateKey, addDays, daysBetween } from '../../shared/shifts.js';
 import { consumptionOf, groupByMaterial, materialKey, realConsumptionOf } from './material.js';
 import { freeStockByMaterial, reservedKgOf } from './material-reservations.js';
 import { csvDocument } from '../csv.js';
-import { orderSegments, summarize, matrixRows, productRows, dayRows, splitByShift } from './efficiency.js';
+import { orderSegments, summarize, matrixRows, productRows, dayRows, splitByShift, applyExtraProcessCorrection } from './efficiency.js';
 import { slotOf, slotPosition, parseValue, normalizePlan, evaluate, limits, CHECK_KINDS, CHECK_LABEL, SLOT_MIN } from './measure.js';
 import { text, number } from './fields.js';
 
@@ -71,6 +73,10 @@ function productFields(input) {
     const q = number(input.boxQty, 'Koli içi adet', { max: 1_000_000 });
     if (q !== null && !Number.isInteger(q)) throw new PlanningError('Koli içi adet tam sayı olmalı.');
     out.boxQty = q;
+  }
+  if (has('hasExtraProcess')) {
+    if (typeof input.hasExtraProcess !== 'boolean') throw new PlanningError('"Ek işlem var mı" doğru/yanlış (true/false) olmalı.');
+    out.hasExtraProcess = input.hasExtraProcess;
   }
   return out;
 }
@@ -110,6 +116,9 @@ export class Planning {
     this.toolInventory = new ToolInventory({ planning: this });
     /** Bakım (EYS.FR.016 + Bakım Sicil Kartları, maintenance.js): makine tipi -> bakım kalemi (periyot ADMIN tarafından ayarlanır) -> makine (asset) başına tik/log geçmişi. `products` ile BAĞLANMAZ. */
     this.maintenance = new Maintenance({ planning: this });
+    /** İkinci geçiş (tak-çıkar, second-pass.js): bitmiş bir iş emrinde aynı tezgahta aynı parçaların ikinci kez
+     * (diğer tarafının) işlenmesini izler. `result.produced`'a HİÇ dokunmaz, tamamen bilgi/izlenebilirlik amaçlı. */
+    this.secondPass = new SecondPass({ planning: this });
     /** Mail'den sipariş girişi (incoming-orders.js): PDF/e-posta tablosu -> taslak sipariş satırı, musteri koduyla eslenir,
      * revizyon var olan `order_lines` ile karsilastirilir. Mikro'ya YAZMA (`mikroOrders`) ARASTIRILDI ama HENUZ
      * GERCEK DENENMEDI (bkz. CLAUDE.md "mikro-order.js"). */
@@ -125,6 +134,10 @@ export class Planning {
     this.mikroOrders = new MikroOrders({ client: this.mikro.client });
     /** Hammadde karantinası (material-quarantine.js): tedarikçi yanlış hammadde gönderince Merkez->Karantina sevkiyatı + "İade"de sarf (virman) ile düşme. Hammadde ekranının kendi Mikro kapısıyla (MIKRO_WRITE_ENABLED) AYNI, PRODUCT_DEPOT_ENABLED'dan BAĞIMSIZ. */
     this.materialQuarantine = new MaterialQuarantine({ planning: this });
+    /** Hammadde sayımı (stock-count.js): fiziksel sayım Excel'i -> taslak -> onay -> Mikro stok virman fişi;
+     * başarılı gönderimden sonra `material_stock`'u (Depo stoğu sekmesi) hemen günceller. Hammaddenin kendi
+     * Mikro kapısıyla (MIKRO_WRITE_ENABLED) AYNI. */
+    this.stockCount = new StockCount({ planning: this });
     /** Teknik resim (PDF) ve etiket (Word) klasorleri: dosyalar urun koduna gore urun kartlarina eslenir (doc-folder.js). Iki AYRI klasor. */
     this.drawingFolder = new DocFolder({ planning: this, kind: 'cizim', defaultDir: drawingsDir });
     this.stickerFolder = new DocFolder({ planning: this, kind: 'etiket', defaultDir: stickersDir });
@@ -246,6 +259,17 @@ export class Planning {
     return { ...p, programs: this.db.programsOfProduct(p.codeKey), files: this.quality.listProductFiles(p.codeKey) };
   }
 
+  /**
+   * Teknik Resim Takip ekranından (DAR, yalnız 'teknikresim' yetkisiyle — `getProduct()`'ın aksine 'urunler'
+   * okuma GEREKMEZ): bir ürünün CIZIM dosyaları. Satıra basınca PDF açma ve "Düzenle" penceresindeki dosya
+   * listesi/yükleme bunu kullanır (2026-11-25, kullanıcı isteği).
+   */
+  productDrawingFiles(stockCode) {
+    const key = foldTr(stockCode);
+    if (!this.db.getProduct(key)) throw new PlanningError(`Ürün bulunamadı: ${stockCode}`, 404);
+    return this.quality.listProductFiles(key).filter((f) => f.kind === 'cizim');
+  }
+
   createProduct(input, { by = null } = {}) {
     const stockCode = String(input?.stockCode ?? '').trim();
     if (!STOCK_CODE.test(stockCode)) throw new PlanningError('Stok kodu 1–40 karakter olmalı; boşluk, virgül, noktalı virgül ve eğik çizgi içeremez.');
@@ -264,6 +288,24 @@ export class Planning {
     this.#checkWeights({ netKg: 'netKg' in fields ? fields.netKg : cur.netKg, grossKg: 'grossKg' in fields ? fields.grossKg : cur.grossKg });
     // Elle duzenleme: iceri alma bu kartin dolu alanlarini bir daha ezmez.
     return this.db.saveProduct(key, fields, { source: cur.source, by, edited: true });
+  }
+
+  /**
+   * Teknik resim takip (EYS.LS.007) ekranindaki "Duzenle" penceresinden ELLE bir PDF yukler (klasorden
+   * esleme/doc-folder.js'in disinda, tek urun icin). `doc-folder.js#match()`'in 'cizim' icin yaptigi ayni UC
+   * YAN ETKIYI tasir: rev no takibi (`drawingTracking.recordDrawingChange`) ve bitmemis/resimsiz is
+   * emirlerine otomatik baglanma (`quality.applyProductDrawingsToOpenOrders`) — "mantik olarak oraya
+   * yukleyince urun kartina da eslesin" (2026-11-25, kullanici istegi).
+   * @param {string} stockCode @param {{name: string, data: Buffer}} file
+   */
+  addProductDrawing(stockCode, { name, data }, { by = null, now = Date.now() } = {}) {
+    const key = foldTr(stockCode);
+    if (!this.db.getProduct(key)) throw new PlanningError(`Ürün bulunamadı: ${stockCode}`, 404);
+    const had = this.quality.db.hasAnyDrawing(key);
+    const added = this.quality.addProductFile(key, 'cizim', { name, data, source: 'elle' }, { by, now });
+    this.drawingTracking.recordDrawingChange(key, { isRevision: had, now });
+    this.quality.applyProductDrawingsToOpenOrders(key, { by, now });
+    return added;
   }
 
   #checkWeights({ netKg, grossKg }) {
@@ -527,14 +569,26 @@ export class Planning {
     return ms;
   }
 
-  /** Gerceklesen uretim: uretimde -> canli; bitti / uretimdeyken iptal -> kapanista DONDURULMUS sonuc. Baslamamissa null. */
+  /**
+   * Gerceklesen uretim: uretimde -> canli; duraklatildi -> duraklama anina kadarki (duraklamalar haric) dondurulmus
+   * gorunum (tezgah bu is emri icin calismiyor, canli/eta yok); bitti / uretimdeyken iptal -> kapanista DONDURULMUS
+   * sonuc. Baslamamissa null.
+   */
   #progressOf(w, now = Date.now()) {
     if (w.startedAt == null) return null;
+    if (w.status === 'duraklatildi') {
+      const r = this.#frozenResult(w, w.startedAt, now, now);
+      return {
+        ...r, open: false, frozen: false, paused: true, eta: null, overdue: false, live: null,
+        remaining: Math.max(0, w.targetQty - r.produced), overBy: Math.max(0, r.produced - w.targetQty),
+        pct: w.targetQty > 0 ? Math.round((r.produced / w.targetQty) * 1000) / 10 : null,
+      };
+    }
     if (w.status !== 'uretimde') {
       const r = w.result;
       if (!r) return null;
       return {
-        ...r, open: false, frozen: true, eta: null, live: null,
+        ...r, open: false, frozen: true, eta: null, overdue: false, live: null,
         remaining: Math.max(0, w.targetQty - r.produced), overBy: Math.max(0, r.produced - w.targetQty),
         pct: w.targetQty > 0 ? Math.round((r.produced / w.targetQty) * 1000) / 10 : null,
       };
@@ -542,16 +596,22 @@ export class Planning {
     return { ...this.#compute(w, w.startedAt, now, true, now), frozen: false };
   }
 
+  /**
+   * Duraklatma (ara verme): [from,to] penceresindeki olaylardan, bu is emrinin duraklama araliklarina denk
+   * gelenler CIKARILIR (bkz. excludePauses) - tezgah o araliklarda BASKA bir is emrine acik, aksi halde o is
+   * emrinin adedi/cevrimi buna da sayilir.
+   */
   #compute(w, from, to, open, now) {
+    const events = excludePauses(this.productionEvents(w.machineId, from, to), w.pauses, now);
     return computeProgress({
-      wo: w, events: this.productionEvents(w.machineId, from, to), programMap: this.db.getProgramMap(),
+      wo: w, events, programMap: this.db.getProgramMap(),
       hasMapping: this.db.programsOfProduct(w.codeKey).length > 0, from, to, open, now, live: open ? this.liveMachine(w.machineId) : null,
     });
   }
 
   /** Kapanista dondurulacak sonuc (canli alanlar ve tahmin disarida). */
   #frozenResult(w, from, to, now) {
-    const { eta, live, remaining, pct, overBy, ...core } = this.#compute(w, from, to, false, now);
+    const { eta, overdue, live, remaining, pct, overBy, ...core } = this.#compute(w, from, to, false, now);
     return core;
   }
 
@@ -596,6 +656,9 @@ export class Planning {
       drawings: this.quality.listDrawings(w.no),
       approvals: this.quality.approvalsOfWo(w.no),
       packing,
+      // Ikinci gecis (tak-cikar, second-pass.js): yalniz BITMIS is emrinde anlamli, ama her zaman listelenir
+      // (liste bossa [] doner) - gecmis kayitlar (iptal/tamamlanan) da gorulsun diye.
+      secondPasses: this.secondPass.listForOrder(w.no, { now }),
     };
   }
 
@@ -701,6 +764,12 @@ export class Planning {
         throw new PlanningError(`${machineId} tezgahında ${o.no} numaralı iş emri ${fmtTime(o.startedAt)} – ${fmtTime(o.finishedAt)} arasında çalışmış: başlangıç zamanı bitişinden sonra olmalı.`, 409, 'overlap');
       }
     }
+    // Ikinci gecis (tak-cikar) acikken o tezgahta yeni bir is emri BASLATILAMAZ: ikisi de ayni ham telemetri
+    // sayacini okur, karisir (bkz. second-pass.js).
+    const openSecondPass = this.secondPass.openOnMachine(machineId);
+    if (openSecondPass) {
+      throw new PlanningError(`${machineId} tezgahında ${openSecondPass.woNo} numaralı iş emrinin ikinci geçişi açık: önce onu tamamlayın ya da iptal edin.`, 409, 'machine-busy');
+    }
 
     const live = Math.abs(now - startAt) <= 120_000 ? this.liveMachine(machineId) : null;
     const startTotal = live?.connected && Number.isInteger(live.partTotal) ? live.partTotal : null;
@@ -739,6 +808,93 @@ export class Planning {
       } else {
         warnings.push(next.grossKg != null && next.grossKg > 0 ? 'Hammadde kodu yok: hammadde ayrılmadı.' : 'Brüt ağırlık bilinmiyor: hammadde ayrılmadı.');
       }
+    });
+    return { ...this.getWorkOrder(cur.no, { now }), warnings };
+  }
+
+  /**
+   * Duraklat (ara verme, 2026-12-07 kullanici istegi: acil bir siparis gelince buyuk bir is emrini askiya alip
+   * tezgahi ona ayirmak, sonra geri donmek). Yalniz UretIMDE'den: tezgah/baslangic DEGISMEZ (bu ozellikte farkli
+   * tezgaha tasima YOK - o "Tezgahi duzelt"in isi), yalniz tezgah machineWindows'tan DUSER (status artik
+   * 'uretimde'/'bitti' degil) ve baska bir is emrine ACILIR. Duraklama araligi `pauses`'a eklenir; bu araliktaki
+   * olaylar (#compute -> excludePauses) HEM bu is emrinin sayimindan HEM verimlilik hesabindan cikarilir, yoksa
+   * tezgahin o arada urettigi (acil isin) adedi/suresi bu is emrine de sayilir. Acik kasa varsa otomatik kapanir
+   * (reassignMachine/finishWorkOrder'daki AYNI desen): tezgahin sayaci artik baska bir is emrine ait olacak.
+   * @param {{note?: string}} [input]
+   */
+  pauseWorkOrder(no, input = {}, { by = null, now = Date.now() } = {}) {
+    const cur = this.#get(no);
+    if (cur.status !== 'uretimde') {
+      throw new PlanningError(
+        cur.status === 'duraklatildi' ? 'Bu iş emri zaten duraklatılmış.'
+          : cur.status === 'planlandi' ? 'Bu iş emri henüz başlatılmadı.'
+            : cur.status === 'bitti' ? 'Bu iş emri bitmiş.' : 'İptal edilmiş iş emri duraklatılamaz.',
+        409, 'bad-status',
+      );
+    }
+    const note = text(input.note, 'Not', 300);
+
+    const warnings = [];
+    this.db.tx(() => {
+      const openCrate = this.db.openCrateOfWo(cur.no);
+      if (openCrate) {
+        this.#closeCrateRow(openCrate, { by, person: null, to: now, now, auto: true });
+        warnings.push('Açık kasa, duraklatılırken tezgahın o anki sayacıyla otomatik kapatıldı; devam edince "Yeni kasa aç" ile sürdürün.');
+      }
+      const soFar = this.#frozenResult(cur, cur.startedAt, now, now);
+      const pauses = [...cur.pauses, { from: now, to: null, by, reason: note }];
+      this.db.updateWorkOrder(cur.no, { status: 'duraklatildi', pauses_json: JSON.stringify(pauses) }, { by, now });
+      this.db.addWorkOrderEvent(cur.no, 'duraklatildi', `${soFar.produced} adet şu ana kadar${note ? ` · ${note}` : ''}`, { by, now });
+    });
+    return { ...this.getWorkOrder(cur.no, { now }), warnings };
+  }
+
+  /**
+   * Devam ettir: AYNI tezgahta (bu ozellikte tezgah degismez) duraklatilmis is emrini yeniden UretIMDE'ye alir.
+   * `startWorkOrder`'daki AYNI tezgah-mesguliyet/ikinci-gecis kontrolu burada da TEKRAR EDILIR (kod tabaninin
+   * kendi gelenegi - `reassignMachine`/`reopenWorkOrder` da bu donguyu kendi icinde ayrica tasiyor, paylasilan
+   * bir yardimciya cikarilmamis).
+   * @param {{resumeAt?: number|string, person?: string}} [input]
+   */
+  resumeWorkOrder(no, input = {}, { by = null, now = Date.now() } = {}) {
+    const cur = this.#get(no);
+    if (cur.status !== 'duraklatildi') {
+      throw new PlanningError(
+        cur.status === 'uretimde' ? 'Bu iş emri zaten üretimde.'
+          : cur.status === 'planlandi' ? 'Bu iş emri henüz başlatılmadı.'
+            : cur.status === 'bitti' ? 'Bu iş emri bitmiş.' : 'İptal edilmiş iş emri devam ettirilemez.',
+        409, 'bad-status',
+      );
+    }
+    const last = cur.pauses.at(-1);
+    if (!last || last.to != null) throw new PlanningError('Bu iş emrinde açık bir duraklama bulunamadı.', 409, 'no-pause');
+    const resumeAt = this.#instant(input.resumeAt, now, 'Devam zamanı') ?? now;
+    if (resumeAt <= last.from) throw new PlanningError('Devam zamanı, duraklatma anından sonra olmalı.');
+    const person = text(input.person, 'Yapan kişi', 60);
+
+    for (const o of this.db.machineWindows(cur.machineId, cur.no)) {
+      if (o.status === 'uretimde') throw new PlanningError(`${cur.machineId} tezgahında ${o.no} numaralı iş emri üretimde. Önce onu bitirin.`, 409, 'machine-busy');
+      if (o.finishedAt > resumeAt) {
+        throw new PlanningError(`${cur.machineId} tezgahında ${o.no} numaralı iş emri ${fmtTime(o.startedAt)} – ${fmtTime(o.finishedAt)} arasında çalışmış: devam zamanı bitişinden sonra olmalı.`, 409, 'overlap');
+      }
+    }
+    const openSecondPass = this.secondPass.openOnMachine(cur.machineId);
+    if (openSecondPass) {
+      throw new PlanningError(`${cur.machineId} tezgahında ${openSecondPass.woNo} numaralı iş emrinin ikinci geçişi açık: önce onu tamamlayın ya da iptal edin.`, 409, 'machine-busy');
+    }
+
+    const warnings = [];
+    const liveNow = this.liveMachine(cur.machineId);
+    if (liveNow == null) warnings.push(`${cur.machineId} için telemetri verisi yok: adet sayılamaz.`);
+    else if (!liveNow.connected) warnings.push(`${cur.machineId} tezgahından şu an veri gelmiyor: sayım, veri gelince (kopukluktan sonra) tamamlanır.`);
+
+    this.db.tx(() => {
+      const pauses = cur.pauses.slice(0, -1).concat([{ ...last, to: resumeAt, resumedBy: by }]);
+      this.db.updateWorkOrder(cur.no, { status: 'uretimde', pauses_json: JSON.stringify(pauses) }, { by, now });
+      const parts = [];
+      if (person) parts.push(person);
+      if (resumeAt !== now) parts.push(`devam ${fmtTime(resumeAt)}`);
+      this.db.addWorkOrderEvent(cur.no, 'devam-ettirildi', parts.length ? parts.join(' · ') : null, { by, now });
     });
     return { ...this.getWorkOrder(cur.no, { now }), warnings };
   }
@@ -968,7 +1124,7 @@ export class Planning {
     return this.getWorkOrder(cur.no, { now });
   }
 
-  /** İptal: planli ya da uretimdeki is emri (uretimdeyse o ana kadarki adet dondurulur). Biten iptal edilmez (once geri alinir). */
+  /** İptal: planli, uretimdeki ya da duraklatilmis is emri (uretimde/duraklatildi ise o ana kadarki -duraklamalar haric- adet dondurulur). Biten iptal edilmez (once geri alinir). */
   cancelWorkOrder(no, { reason, by = null, now = Date.now() } = {}) {
     const cur = this.#get(no);
     if (cur.status === 'iptal') throw new PlanningError('İş emri zaten iptal edilmiş.', 409, 'cancelled');
@@ -977,7 +1133,7 @@ export class Planning {
     if (why === null || why.length < 3) throw new PlanningError('İptal nedeni gerekli (en az 3 karakter).');
     this.db.tx(() => {
       const cols = { status: 'iptal', cancelled_at: now, cancel_reason: why };
-      if (cur.status === 'uretimde') {
+      if (cur.status === 'uretimde' || cur.status === 'duraklatildi') {
         const openCrate = this.db.openCrateOfWo(cur.no);
         if (openCrate) this.#closeCrateRow(openCrate, { by, person: null, to: now, now, auto: true });
         cols.finished_at = now;
@@ -1028,6 +1184,7 @@ export class Planning {
       finishedAt: w.finishedAt, grossKg: w.grossKg, netKg: w.netKg, lengthMm: w.lengthMm,
       material: c.material, plannedMaterial: c.plannedMaterial, usedMaterial: c.usedMaterial, isAlt: c.isAlt, differs: c.differs,
       produced: c.qty, qty: c.qty, kg: c.kg, bars: c.bars, scrapKg: c.scrapKg, qtySource: c.qtySource ?? 'teorik', fis: this.#fisOf(w),
+      excluded: w.fisExcludedAt != null,
     };
   }
 
@@ -1066,25 +1223,70 @@ export class Planning {
   /**
    * GERCEKLESEN sarfiyat: bitis tarihi [from, to] (dahil) olan BITEN is emirleri; adet = dondurulmus gerceklesen (sayac) adet. `fis`: bekleyen | girildi | tumu.
    * `inProgress`: o an uretimdeki is emirlerinin simdiye kadarki sarfiyati (henuz fis kesilemez; bilgi).
+   * `hidden` (2026-11-30, kullanici istegi): varsayilan `false` - "gizlenmis" (bkz. hideConsumption) is emirleri bu
+   * listeden, toplamlardan ve "Fisi bekleyenlerin hepsini sec"ten TAMAMEN CIKARILIR (is emri KAYDI, kasalar/kartlar,
+   * olcumler vb. sistemde aynen kalir - YALNIZ bu rapor/liste gormez). `hidden: true` verilirse TERSI: yalniz
+   * gizlenmis satirlar donulur (`fis` yoksayilir - gizlenebilen satirlar zaten hep 'bekliyor'), "Gizlenenler"
+   * inceleme/geri getirme ekranı icin. `totals.hidden` HER ZAMAN (hidden ne olursa olsun) o aralikta kac gizli
+   * satir oldugunu verir - ekran kucuk bir "Gizlenenler (N)" baglantisi gosterebilsin diye.
    */
-  materialConsumption({ from, to, fis = 'tumu', now = Date.now() } = {}) {
+  materialConsumption({ from, to, fis = 'tumu', hidden = false, now = Date.now() } = {}) {
     const range = this.#dayRange(from, to, now);
     const all = this.db.listFinishedBetween(range.fromMs, range.toMs).map((w) => this.#consumptionRow(w, w.result?.produced ?? null, { real: true }));
-    const rows = all.filter((r) => fis === 'tumu' || (fis === 'bekleyen' ? r.fis.status === 'bekliyor' : r.fis.status === 'girildi'));
+    const hiddenCount = all.filter((r) => r.excluded).length;
+    const visible = all.filter((r) => (hidden ? r.excluded : !r.excluded));
+    const rows = hidden ? visible : visible.filter((r) => fis === 'tumu' || (fis === 'bekleyen' ? r.fis.status === 'bekliyor' : r.fis.status === 'girildi'));
     const grouped = groupByMaterial(rows.map((r) => ({ ...r, pendingKg: r.fis.status === 'bekliyor' ? r.kg ?? 0 : 0 })));
     const sum = (key, list = rows) => Math.round(list.reduce((a, r) => a + (r[key] ?? 0), 0) * 1000) / 1000;
     const pending = rows.filter((r) => r.fis.status === 'bekliyor');
     return {
-      from: range.fromKey, to: range.toKey, fis,
+      from: range.fromKey, to: range.toKey, fis, hidden,
       rows,
       byMaterial: grouped,
       totals: {
         orders: rows.length, qty: rows.reduce((a, r) => a + (r.produced ?? 0), 0), kg: sum('kg'), bars: Math.round(sum('bars') * 100) / 100, scrapKg: sum('scrapKg'),
         pendingOrders: pending.length, pendingKg: sum('kg', pending), noWeight: rows.filter((r) => r.kg == null).length,
-        differs: rows.filter((r) => r.differs).length,
+        differs: rows.filter((r) => r.differs).length, hidden: hiddenCount,
       },
       inProgress: this.db.listWorkOrders({ status: 'uretimde', limit: 500 }).items.map((w) => this.#consumptionRow(w, this.#progressOf(w, now)?.produced ?? 0)),
     };
+  }
+
+  /**
+   * Bir iş emrini Sarfiyat/fiş raporundan GİZLER — iş emri kaydı, kasa/kart, ölçüm vb. HİÇBİR ŞEY silinmez,
+   * yalnız bu rapordan ve "Fişi bekleyenlerin hepsini seç"ten çıkar. Yalnız fişi HENÜZ GİRİLMEMİŞ ("bekliyor")
+   * iş emirleri gizlenebilir (kullanıcı kararı, 2026-11-30: zaten fişi girilmiş bir kaydı gizlemenin anlamı yok).
+   * @param {{orders: string[]}} input
+   */
+  hideConsumption(input = {}, { by = null, now = Date.now() } = {}) {
+    const nos = [...new Set((Array.isArray(input.orders) ? input.orders : []).map((x) => String(x)))];
+    if (nos.length === 0 || nos.length > 200) throw new PlanningError('1–200 iş emri seçilmeli.');
+    this.db.tx(() => {
+      for (const no of nos) {
+        const w = this.#get(no);
+        if (w.status !== 'bitti') throw new PlanningError(`${no} bitmemiş: sarfiyat listesinden yalnız biten iş emri gizlenebilir.`, 409, 'bad-status');
+        if (w.fisAt != null) throw new PlanningError(`${no} için fiş zaten girilmiş: fişi girilmiş bir kayıt gizlenemez.`, 409, 'fis-exists');
+        if (w.fisExcludedAt != null) continue; // zaten gizli, no-op
+        this.db.updateWorkOrder(no, { fis_excluded_at: now, fis_excluded_by: by }, { by, now });
+        this.db.addWorkOrderEvent(no, 'sarfiyat-listesinden-gizlendi', null, { by, now });
+      }
+    });
+    return { hidden: nos.length };
+  }
+
+  /** Yanlışlıkla gizlenen bir iş emrini sarfiyat/fiş listesine geri getirir. @param {{orders: string[]}} input */
+  unhideConsumption(input = {}, { by = null, now = Date.now() } = {}) {
+    const nos = [...new Set((Array.isArray(input.orders) ? input.orders : []).map((x) => String(x)))];
+    if (nos.length === 0 || nos.length > 200) throw new PlanningError('1–200 iş emri seçilmeli.');
+    this.db.tx(() => {
+      for (const no of nos) {
+        const w = this.#get(no);
+        if (w.fisExcludedAt == null) throw new PlanningError(`${no} gizli değil.`, 409, 'not-hidden');
+        this.db.updateWorkOrder(no, { fis_excluded_at: null, fis_excluded_by: null }, { by, now });
+        this.db.addWorkOrderEvent(no, 'sarfiyat-listesine-geri-eklendi', null, { by, now });
+      }
+    });
+    return { unhidden: nos.length };
   }
 
   /** Sarfiyat dokumu (Excel CSV): is emri bazli ya da hammadde bazli (ay sonu fisini hazirlamak icin). */
@@ -1113,16 +1315,35 @@ export class Planning {
   }
 
   /**
-   * Depo hammadde stogu (F): Kaynak klasorunden gelen en son Mikro goruntusu + acik/cozulmemis rezervasyonlar -> hammadde bazinda
-   * SERBEST (kullanilabilir) kg. `material_stock`'ta satiri olmayan rezervasyon "eslesmedi" diye de ayrica dondurulur (kod yazim farki olabilir).
+   * Depo hammadde stogu (F): Kaynak klasorunden/MikroAPI'den gelen en son Mikro goruntusu + acik/cozulmemis
+   * rezervasyonlar -> hammadde bazinda SERBEST (kullanilabilir) kg. **YALNIZ MERKEZ(1) depo** sayilir
+   * (2026-12-01'e kadar MERKEZ+GECICI(2) toplanıyordu; kullanıcı kararıyla değişti — bkz. altta).
+   * Hurda/Rezerv/Karantina zaten DISARIDA (uretim icin "serbest" sayilmaz).
+   * `material_stock`'ta satiri olmayan rezervasyon "eslesmedi" diye de ayrica dondurulur (kod yazim farki olabilir).
+   *
+   * **GECICI DEPO (2) HAMMADDE ICIN NEDEN DISARIDA (2026-12-01, kullanici karari + gercek Mikro'da bulunan
+   * bir anomaliyle dogrulandi):** kullanicinin kendi sozu — "merkezde uretimde olmayan hammaddeler duracak,
+   * rezerv kisminda uretime cekilenler duracak, gecici depo uretim ve paketleme akisinda kullaniliyor" — yani
+   * GECICI DEPO (dep_no=2) hammadde (HM*) icin anlamli bir kavram DEGIL, yalniz BITMIS URUN (SR/Ni) akisinin
+   * kendi deposu (bkz. product-depot.js). Gercek Mikro'da bulunan kanit: GECICI DEPO'da HM* kodlari icin
+   * sana ait olmayan, "HM" evrak serili PERIYODIK (2024 sonundan beri aylik/ceyreklik) toplu bir sarfiyat
+   * sureci var (muhtemelen baska, Mikro disi bir is akisi/kisi); bu surec NEREDEYSE HER ZAMAN depo 1'e
+   * (MERKEZ) isliyor ama 4 kez (2025-07-26, 2025-10-14, 2026-01-20, 2026-09-30) depo secimi YANLISLIKLA
+   * GECICI'ye (2) yapilmis — hic geri donusu olmayan CIKAN yonunde, 152 farkli hammadde kodunu etkileyerek
+   * GECICI'yi derinden negatife (-14.980, -24.099 gibi) surukledi. Bu MERKEZ+GECICI toplamini anlamsizca
+   * bozuyordu (ornegin sayim onayiyla MERKEZ'de tam dogru olan bir deger bile toplamda GECICI'nin eski
+   * hatasi yuzunden koca bir negatif sayi olarak gorunuyordu). Duzeltme kok nedeni (GECICI'deki 4 yanlis
+   * kayit) COZMEDI — yalniz hammadde ekraninin GECICI'yi hic SAYMAMASINI sagladi; o 4 kayit Mikro'nun
+   * kendi defterinde kalmaya devam ediyor, GECICI DEPO'nun KENDI (bitmis urun) akislari (product-depot.js)
+   * bundan ETKILENMEDI (onlar hep SR/Ni kodlarini kullanir, bu filtreye hic girmez).
    */
   materialStock({ now = Date.now() } = {}) {
-    const stock = this.db.listMaterialStock();
+    const stock = this.db.listMaterialStock().filter((r) => r.depotNo === MERKEZ_DEPO_NO);
     const byKey = new Map();
     for (const r of stock) {
       const g = byKey.get(r.materialKey) ?? { materialKey: r.materialKey, name: r.name, stockCodes: [], stockKg: 0, known: false };
-      g.stockCodes.push(r.stockCode);
-      if (r.onHandKg != null || r.pendingKg != null) { g.stockKg += (r.onHandKg ?? 0) + (r.pendingKg ?? 0); g.known = true; }
+      if (!g.stockCodes.includes(r.stockCode)) g.stockCodes.push(r.stockCode);
+      if (r.onHandKg != null) { g.stockKg += r.onHandKg; g.known = true; }
       byKey.set(r.materialKey, g);
     }
     const stockRows = [...byKey.values()].map((g) => ({ materialKey: g.materialKey, name: g.name, stockKg: g.known ? Math.round(g.stockKg * 1000) / 1000 : null, stockCodes: g.stockCodes }));
@@ -1188,43 +1409,65 @@ export class Planning {
 
   /**
    * Verimlilik raporu: iş emri penceresi x vardiya parcalari uzerinden (efficiency.js). Aralik varsayilan: bu ayin basindan bugune.
-   * @param {{from?: string, to?: string, machine?: string}} [q]
+   * `stockCode` verilirse (2026-11-24, kullanici istegi: "verimlilik kisminda urun bazli bir ekran da olsun, baslangic
+   * bitis tarihlerini secilecek, urun bazli olarak gosterecek"): `totals`/`matrix`/`days`/`machines`/`segments`/`atRisk`
+   * YALNIZ o urune filtrelenir (Ozet/Matris/Gunluk ekranlariyla AYNI pencere/hesap, tek fark segmentlerin SUZULMESI -
+   * yeni bir pure fonksiyon GEREKMEDI, `dayRows`/`matrixRows`/`summarize` zaten HERHANGI bir segment listesi uzerinde
+   * calisir). `products` HER ZAMAN TUM urunler icin (filtrelenmemis) doner - "Urun" ekranindaki urun secici bu
+   * listeden beslenir, boylece ayri bir "urun ara" ucu gerekmez.
+   * @param {{from?: string, to?: string, machine?: string, stockCode?: string}} [q]
    */
-  efficiencyReport({ from, to, machine = '', now = Date.now() } = {}) {
+  efficiencyReport({ from, to, machine = '', stockCode = '', now = Date.now() } = {}) {
     const range = this.#dayRange(from, to, now);
     const machineId = machine ? this.#machine(machine) : '';
     const rangeFrom = range.fromMs;
     const rangeTo = Math.min(range.toMs, now);
-    const segs = [];
+    const allSegs = [];
     if (rangeTo > rangeFrom) {
       for (const wo of this.db.listOrdersOverlapping(rangeFrom, rangeTo, machineId)) {
         const s = Math.max(wo.startedAt, rangeFrom);
         const e = Math.min(wo.finishedAt ?? now, rangeTo);
         if (e <= s) continue;
-        segs.push(...orderSegments({
-          wo, from: s, to: e, events: this.productionEvents(wo.machineId, s, e), spans: this.spans(wo.machineId, s, e),
+        // excludePauses: bu araliktaki (duraklatilmisken tezgahin BASKA bir is emrine urettigi) olaylar bu is
+        // emrinin segmentlerine SAYILMASIN; orderSegments'teki `pauses` da AYNI araliklari allottedSec'ten duser.
+        allSegs.push(...orderSegments({
+          wo, from: s, to: e, events: excludePauses(this.productionEvents(wo.machineId, s, e), wo.pauses, now), spans: this.spans(wo.machineId, s, e),
           eventAfter: wo.startedAt >= rangeFrom ? wo.startedAt : -Infinity,
-          reasons: this.db.downtimeReasonsFor(wo.machineId, s, e),
+          reasons: this.db.downtimeReasonsFor(wo.machineId, s, e), pauses: wo.pauses, now,
         }));
       }
     }
+    // ek islem isaretli urunlerde "planlanan sure" genelde TUM surec (tezgah + ek islem) icin girilir; verimlilik
+    // bu yuzden absurd yuksek cikabilir - bu urunlerin TUM segmentlerinde planlanan/2 kullanilir (2026-12-03,
+    // kullanici karari). allSegs YERINDE degisir, segs filtresi de bunu gorur (ayni obje referanslari).
+    const extraProcessCorrected = applyExtraProcessCorrection(allSegs, new Set(this.db.listExtraProcessStockCodes()));
+    const code = String(stockCode ?? '').trim();
+    const segs = code ? allSegs.filter((x) => x.stockCode === code) : allSegs;
     const total = summarize(segs);
     const days = new Set(segs.filter((x) => x.qty > 0).map((x) => x.date)).size;
     const inv = this.listMachines().filter((m) => !machineId || m.id === machineId);
     const machines = inv.map((m) => ({ machineId: m.id, name: m.name ?? m.id, ...summarize(segs.filter((x) => x.machineId === m.id)) }));
+    // "riskli" (henuz gecmedi, mevcut hizla +1 gun asilacak) VE "gecti" (termin tarihinin kendisi coktan gecmis,
+    // eta hesaplanamasa bile) ikisi de listelenir; `overdue` hangisi oldugunu soyler (ekran farkli renk/ikonla cizer).
     const atRisk = this.db.listWorkOrders({ status: 'uretimde', limit: 500 }).items
-      .map((w) => ({ w, p: this.#progressOf(w, now) })).filter(({ p }) => p?.eta?.lateRisk)
-      .map(({ w, p }) => ({ no: w.no, machineId: w.machineId, stockCode: w.stockCode, productName: w.productName, dueDate: w.dueDate, etaMs: p.eta.ms, remaining: p.remaining }));
+      .filter((w) => !code || w.stockCode === code)
+      .map((w) => ({ w, p: this.#progressOf(w, now) })).filter(({ p }) => p?.eta?.lateRisk || p?.overdue)
+      .map(({ w, p }) => ({ no: w.no, machineId: w.machineId, stockCode: w.stockCode, productName: w.productName, dueDate: w.dueDate, etaMs: p.eta?.ms ?? null, remaining: p.remaining, overdue: p.overdue }));
     const warnings = [];
     if (total.noPlanned > 0) warnings.push(`${total.noPlanned} iş emri parçasında planlanan çevrim yok: verimliliğe katılmadı (ürün kartına planlanan süreyi girin).`);
     const lowCoverage = segs.filter((x) => x.allottedSec > 0 && x.observedSec / x.allottedSec < 0.8);
     if (lowCoverage.length > 0) warnings.push(`${lowCoverage.length} iş emri × vardiya parçasında tezgah verisi ayrılan sürenin %80'inden azını kapsıyor: kullanılabilirlik ve adet eksik olabilir.`);
     if (total.approxQty > 0) warnings.push(`${total.approxQty} adet veri kopukluğundan sonra sayıldı (adet gerçek, vardiyası yaklaşık).`);
     if (total.excludedSec > 0) warnings.push(`${Math.round(total.excludedSec / 60)} dk "Ürün değişikliği" (D1) nedeniyle verimlilik hesabından çıkarıldı.`);
+    if (extraProcessCorrected.size > 0) {
+      warnings.push(`${extraProcessCorrected.size} ek işlemli üründe verimlilik absürt yüksek çıktığı için planlanan süre/2 ile hesaplandı (ürün kartındaki "ek işlem" işareti).`);
+    }
+    const products = productRows(allSegs).map((p) => ({ ...p, extraProcessCorrected: extraProcessCorrected.has(p.stockCode) }));
     return {
       from: range.fromKey, to: range.toKey, machine: machineId || null, now,
+      stockCode: code || null, productName: code ? (segs[0]?.productName ?? allSegs.find((x) => x.stockCode === code)?.productName ?? null) : null,
       totals: { ...total, days, avgDailyQty: days > 0 ? Math.round(total.qty / days) : null },
-      segments: segs, matrix: matrixRows(segs, { rangeFrom, rangeTo }), days: dayRows(segs), machines, products: productRows(segs), atRisk, warnings,
+      segments: segs, matrix: matrixRows(segs, { rangeFrom, rangeTo }), days: dayRows(segs), machines, products, atRisk, warnings,
     };
   }
 
@@ -1455,9 +1698,15 @@ export class Planning {
    * başlangıcından) şimdiye kadar tezgahın saydığı adet (telemetri, TAHMİN) ve tezgah sayacı kaydedilir; kesin adet paketlemede girilir.
    * Üretimdeki ya da bitmiş iş emrinde basılır (kasa iş emri bitirildikten sonra da doldurulabilir). Eski akıştan kalma AÇIK kasa varsa
    * o kapatılır ve kart olur. Kartta GKK rapor no boşsa basarken yazılabilir (iş emrine işlenir, geçmişe yazılır).
-   * @param {{person?: string, gkkReportNo?: string, steps?: {washTo?: boolean, washDone?: boolean, dryTo?: boolean, dryDone?: boolean, annealTo?: boolean, annealDone?: boolean}}} [input]
+   * @param {{person?: string, gkkReportNo?: string, steps?: {washTo?: boolean, washDone?: boolean, dryTo?: boolean, dryDone?: boolean, annealTo?: boolean, annealDone?: boolean},
+   *          issueReason?: string, reworkQty?: number|string, scrapQty?: number|string, hasExtraProcess?: boolean}} [input]
    *   steps: kartta tiklenen işlemler (yıkamaya gidecek/yıkandı, kurutmaya gidecek/kurutuldu, tavlamaya gidecek/tavlandı); verilmezse hiçbiri işaretli değil
    *   reject: kartta "ÜRÜN RET" tiki: ret edilen kasa PAKETLEMEYE GİTMEZ (tekrar işleme ya da hurdaya ayrılır); verilmezse ret değil
+   *   issueReason/reworkQty/scrapQty: problem BAŞTAN biliniyorsa kart basılırken de yazılabilir; çoğu zaman sorun
+   *   SONRADAN fark edilir — o zaman `reportCrateIssue` ile ayrıca kaydedilir/düzeltilir (bkz. CLAUDE.md §6).
+   *   hasExtraProcess: "Ek işlem var mı?" Var işaretlenince ürün kartına KALICI yazılır (`products.has_extra_process`);
+   *   "Hayır"/verilmezse BU KAYDA dokunulmaz (yalnız pozitif sinyal yazılır). Verimlilik hesabı bunu kullanır
+   *   (2026-12-03, kullanıcı kararı: ek işlemli üründe verimlilik absürt yüksekse planlanan süre/2 ile hesaplanır).
    */
   issueCard(woNo, input = {}, { by = null, now = Date.now() } = {}) {
     const w = this.#get(woNo);
@@ -1468,6 +1717,8 @@ export class Planning {
     const gkk = input.gkkReportNo === undefined ? undefined : text(input.gkkReportNo, 'GKK rapor no', 40);
     const steps = parseSteps(input.steps) ?? parseSteps({}); // işaretler her kartta açıkça yazılır (verilmeyen = işaretsiz)
     const reject = parseReject(input.reject);
+    const issue = parseIssueFields(input);
+    const hasExtraProcess = parseHasExtraProcess(input.hasExtraProcess);
     const items = this.db.cratesOfWo(w.no); // iptal edilmiş değil, kart numarası sırasıyla
     const open = items.find((c) => c.state === 'acik') ?? null;
     const last = [...items].reverse().find((c) => c.closedAt != null) ?? null;
@@ -1489,8 +1740,11 @@ export class Planning {
           this.db.addWorkOrderEvent(w.no, 'guncellendi', `${changed.join('; ')} (ürün tanıtım kartı basılırken)`.slice(0, 500), { by, now });
         }
       }
-      this.db.updateCrate(cid, { ...stepsToColumns(steps), reject: reject ? 1 : 0 });
-      this.#closeCrateRow(this.db.getCrate(cid), { by, person, to, now, event: 'kart-basildi', extra: [reject ? 'ÜRÜN RET (paketlemeye gitmez)' : '', stepsText(steps)].filter(Boolean).join(' · ') });
+      this.db.updateCrate(cid, { ...stepsToColumns(steps), reject: reject ? 1 : 0, ...issueFieldsToColumns(issue) });
+      this.#closeCrateRow(this.db.getCrate(cid), { by, person, to, now, event: 'kart-basildi', extra: [reject ? 'ÜRÜN RET (paketlemeye gitmez)' : '', stepsText(steps), issueFieldsText(issue)].filter(Boolean).join(' · ') });
+      // "Ek işlem var mı?" Var işaretlenince ürün kartına KALICI yazılır (box_qty öğrenmesiyle AYNI desen, `edited`'e
+      // dokunmaz) - verimlilik hesabı bunu kullanır (bkz. efficiency.js#applyExtraProcessCorrection, CLAUDE.md §6).
+      if (hasExtraProcess) this.db.markExtraProcess(w.codeKey, now);
       return cid;
     });
 
@@ -1547,6 +1801,25 @@ export class Planning {
     this.db.tx(() => {
       this.db.updateCrate(c.id, { voided_at: now, voided_by: by, void_reason: why });
       this.db.addWorkOrderEvent(c.woNo, 'kasa-iptal', `${c.cardNo} · ${why}`, { by, now });
+    });
+    return this.#crateView(this.db.getCrate(c.id), now);
+  }
+
+  /**
+   * Kasada PROBLEM bildir/düzelt — kart basıldıktan SONRA da (çoğu zaman sorun vardiya değişince fark edilir;
+   * kullanıcının kendi örneği: "Solihan vardiyayı aldıktan sonra fark etti", bkz. CLAUDE.md §6). Üç alan da
+   * isteğe bağlı ve HER ZAMAN TAM gönderilir (kısmi değil — form zaten mevcut değerle dolu açılır): boş
+   * bırakılan alan temizlenir. İptal edilmiş kasada çağrılmaz.
+   * @param {{issueReason?: string, reworkQty?: number|string, scrapQty?: number|string}} [input]
+   */
+  reportCrateIssue(id, input = {}, { by = null, now = Date.now() } = {}) {
+    const c = this.#crate(id);
+    if (c.state === 'iptal') throw new PlanningError('İptal edilmiş kasada sorun kaydedilemez.', 409, 'bad-status');
+    const issue = parseIssueFields(input);
+    this.db.tx(() => {
+      this.db.updateCrate(c.id, issueFieldsToColumns(issue));
+      const t = issueFieldsText(issue);
+      this.db.addWorkOrderEvent(c.woNo, 'kasa-sorun', `${c.cardNo} · ${t || 'sorun bilgisi temizlendi'}`, { by, now });
     });
     return this.#crateView(this.db.getCrate(c.id), now);
   }
@@ -1819,6 +2092,7 @@ export class Planning {
    */
   shopOverview({ now = Date.now() } = {}) {
     const running = this.db.listWorkOrders({ status: 'uretimde', limit: 500 }).items;
+    const paused = this.db.listWorkOrders({ status: 'duraklatildi', limit: 500 }).items;
     const planned = this.db.listWorkOrders({ status: 'planlandi', limit: 500 }).items;
     // Son 24 saatte biten is emirleri: son kasa is emri bittikten SONRA da dolabilir, kart buradan basilir.
     const finishedRecent = this.db.listWorkOrders({ status: 'bitti', limit: 500 }).items.filter((x) => x.finishedAt != null && now - x.finishedAt < 24 * 3_600_000);
@@ -1839,7 +2113,7 @@ export class Planning {
           program: this.#programInfo(m.id, { active: w, planned, programMap, lookup, now }),
           active: w ? {
             no: w.no, stockCode: w.stockCode, productName: w.productName, targetQty: w.targetQty, startedAt: w.startedAt, produced: p?.produced ?? 0, pct: p?.pct ?? 0,
-            remaining: p?.remaining ?? w.targetQty, eta: p?.eta ?? null, sample: p?.sample ?? null, warnings: (p?.warnings ?? []).filter((x) => x.level === 'warn').length,
+            remaining: p?.remaining ?? w.targetQty, eta: p?.eta ?? null, overdue: p?.overdue ?? false, sample: p?.sample ?? null, warnings: (p?.warnings ?? []).filter((x) => x.level === 'warn').length,
             crate: (() => {
               const c = this.db.openCrateOfWo(w.no);
               if (!c) return null;
@@ -1857,11 +2131,31 @@ export class Planning {
             })(),
           } : null,
           finished: (() => {
-            const f = finishedRecent.filter((x) => x.machineId === m.id).sort((a, b) => b.finishedAt - a.finishedAt)[0];
-            return f ? { no: f.no, stockCode: f.stockCode, productName: f.productName, finishedAt: f.finishedAt } : null;
+            const recent = finishedRecent.filter((x) => x.machineId === m.id).sort((a, b) => b.finishedAt - a.finishedAt)[0];
+            // Ikinci gecis (tak-cikar) ACIKKEN tezgahi BLOKE eder (yeni is emri baslatilamaz, bkz. startWorkOrder) -
+            // bu yuzden tetikleyen is emri 24 saatlik "yakin zamanda bitti" penceresinin DISINA dusmus olsa bile
+            // kart bunu gostermeye devam etmeli, yoksa tezgah "bos" gorunur ama aslinda bloke kalir. Acik kayit
+            // yoksa eski davranis (yalniz son 24 saat) degismez.
+            const openSp = this.secondPass.openOnMachine(m.id);
+            const f = recent ?? (openSp ? this.db.getWorkOrder(openSp.woNo) : null);
+            if (!f) return null;
+            const sp = openSp ?? this.secondPass.listForOrder(f.no, { now })[0] ?? null;
+            return { no: f.no, stockCode: f.stockCode, productName: f.productName, finishedAt: f.finishedAt, secondPass: sp ? this.secondPass.get(sp.id, { now }) : null };
           })(),
           planned: planned.filter((x) => x.machineId === m.id).slice(0, 8)
             .map((x) => ({ no: x.no, stockCode: x.stockCode, productName: x.productName, targetQty: x.targetQty, dueDate: x.dueDate })),
+          // Duraklatilmis (ara verilmis) is emri: tezgah serbest (baska is emri baslatilabilir/listelenir) AMA bu
+          // is emri "Devam ettir"i bekliyor - bu yuzden `active`'den BAGIMSIZ, ayrica gosterilir.
+          paused: (() => {
+            const w = paused.find((x) => x.machineId === m.id);
+            if (!w) return null;
+            const p = this.#progressOf(w, now);
+            const last = w.pauses.at(-1);
+            return {
+              no: w.no, stockCode: w.stockCode, productName: w.productName, targetQty: w.targetQty,
+              produced: p?.produced ?? 0, pct: p?.pct ?? 0, pausedAt: last?.from ?? null, pauseReason: last?.reason ?? null,
+            };
+          })(),
           stops: { pending: open.length, pendingMs: open.reduce((a, st) => a + st.uncoveredMs, 0), ongoing: stops.find((st) => st.ongoing)?.from ?? null },
         };
       }),

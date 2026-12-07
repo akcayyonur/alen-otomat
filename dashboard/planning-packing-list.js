@@ -23,7 +23,7 @@ export function renderPackingSpecs(host) {
     '<p class="hint">Her ürünün nasıl paketlendiğini sabitleyen kayıt (EYS.LS.005): koli boyutu, kasa özelliği, kat sayısı, koli/kasa içi adet, ' +
     'koli etiketi, koli ağırlığı. Paketleme formunda ürün seçilince buradan okunur; hiç kaydı olmayan bir ürün ilk paketlendiğinde girilen değerler buraya öğrenilir.</p>' +
     '<div class="pl-bar"><input type="search" class="pl-search" data-role="q" placeholder="Stok kodu, ürün adı ya da müşteri kodu ara…" aria-label="Ürün ara">' +
-    (isAdminRole() ? '<button type="button" class="icon-btn" data-act="import">Excel\'den içeri aktar…</button>' : '') + '</div>' +
+    (isAdminRole() ? '<button type="button" class="icon-btn" data-act="import-packing-list">Excel\'den içeri aktar…</button>' : '') + '</div>' +
     '<p class="hint" data-role="count"></p>' +
     '<div class="table-wrap table-wrap-tall" data-role="list"></div>' +
     '<p class="pl-more" data-role="more" hidden><button type="button" class="icon-btn" data-act="more">Daha fazla göster</button></p>';
@@ -65,7 +65,7 @@ export function renderPackingSpecs(host) {
   const search = debounce((value) => { st.q = value.trim(); load(true); }, 250);
   host.oninput = (ev) => { if (ev.target.dataset?.role === 'q') search(ev.target.value); };
   host.onclick = (ev) => {
-    if (ev.target.closest('[data-act="import"]')) { openImportDialog(() => load(true)); return; }
+    if (ev.target.closest('[data-act="import-packing-list"]')) { openImportDialog(() => load(true)); return; }
     if (ev.target.closest('[data-act="more"]')) { load(false); return; }
     const editBtn = ev.target.closest('[data-act="edit"]');
     if (editBtn) { openSpecDialog(st.items.find((x) => x.stockCode === editBtn.dataset.code), () => load(true)); return; }

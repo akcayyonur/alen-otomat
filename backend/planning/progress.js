@@ -15,6 +15,28 @@ const r1 = (x) => Math.round(x * 10) / 10;
 const r2 = (x) => Math.round(x * 100) / 100;
 
 /**
+ * Duraklatma (ara verme, 2026-12-07): bir is emri duraklatilinca tezgah SERBEST kalir (baska is emrine acilir) —
+ * is emrinin kendi [startedAt, now] penceresi DEGISMEZ (tezgah da degismez), bu yuzden o pencere icinde ACIL isin
+ * urettigi olaylar da aynen dusuyor. Bu fonksiyon o olaylari ELER (yoksa ACIL isin adedi bu is emrine de sayilir)
+ * ve elenen araligin HEMEN SONRASINDAKI ilk olayin gapMs'ini duraklama suresiyle BUYUTUR (yoksa "olculen cevrim"/
+ * "aralik" hesabi duraklamayi bir parca arasi suresiymis gibi yutar, cevrim sureyi sacma sisirir).
+ * @param {{ts: number, qty: number, cycleSec: number|null, gapMs: number, suspect: boolean, program: string|null}[]} events zaman sirali
+ * @param {{from: number, to: number|null}[]} pauses acik duraklama `to:null` (su ana - `now` - kadar sayilir)
+ * @param {number} now
+ */
+export function excludePauses(events, pauses, now) {
+  const ranges = (pauses ?? []).map((p) => ({ from: p.from, to: p.to ?? now })).filter((r) => r.to > r.from);
+  if (ranges.length === 0) return events;
+  const kept = events.filter((e) => !ranges.some((r) => e.ts >= r.from && e.ts < r.to));
+  return kept.map((e, i) => {
+    if (i === 0) return e;
+    const prevTs = kept[i - 1].ts;
+    const spanning = ranges.find((r) => r.from >= prevTs && r.to <= e.ts);
+    return spanning ? { ...e, gapMs: Math.max(e.gapMs ?? 0, spanning.to - spanning.from) } : e;
+  });
+}
+
+/**
  * @param {{
  *   wo: {codeKey: string, targetQty: number, sampleQty?: number|null, plannedSec: number|null, dueDate: number|null},
  *   events: {ts: number, program: string|null, qty: number, cycleSec: number|null, gapMs: number, suspect: boolean}[],
@@ -122,9 +144,14 @@ export function computeProgress({ wo, events, programMap, hasMapping, from, to, 
     const basis = intervalSec != null ? ['aralik', intervalSec] : measuredAvgSec != null ? ['cevrim', measuredAvgSec] : wo.plannedSec != null ? ['plan', wo.plannedSec] : null;
     if (basis) {
       const ms = now + remaining * basis[1] * 1000;
-      eta = { ms: Math.round(ms), basis: basis[0], lateRisk: wo.dueDate != null && ms > wo.dueDate + DAY_MS };
+      eta = { ms: Math.round(ms), basis: basis[0] };
     }
   }
+  // termin durumu IKI AYRI hal (kullanici istegi, 2026-11-24): birbirini DISLAR, "gecti" daha agir.
+  //   - "gecti" (overdue): termin tarihinin KENDISI coktan gecmis (eta hesaplanamasa bile - hiz verisi olmadan da gecerli).
+  //   - "riskli" (eta.lateRisk): termin HENUZ gecmedi ama mevcut hizla termin + 1 gun asilacak.
+  const overdue = open && remaining > 0 && wo.dueDate != null && now > wo.dueDate;
+  if (eta) eta.lateRisk = !overdue && wo.dueDate != null && eta.ms > wo.dueDate + DAY_MS;
 
   return {
     from, to, open,
@@ -133,6 +160,6 @@ export function computeProgress({ wo, events, programMap, hasMapping, from, to, 
     firstTs: counted[0]?.ts ?? null, lastTs: counted.at(-1)?.ts ?? null,
     shifts: [...byShift.values()],
     cycle: { plannedSec: wo.plannedSec ?? null, measuredAvgSec, measuredN: cycles.length, intervalSec }, sample,
-    programs, eta, live: liveInfo, warnings,
+    programs, eta, overdue, live: liveInfo, warnings,
   };
 }

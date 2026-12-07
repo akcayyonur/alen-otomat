@@ -12,7 +12,7 @@
  * kağıttaki "7 ayrı ama birbirinin kopyası kart" yerine TEK tanım + her makinenin kendi tik geçmişi.
  */
 import { PlanningError } from './errors.js';
-import { text, number, day } from './fields.js';
+import { text, number, day, xlsxDecimal } from './fields.js';
 import { findHeaderByKeys, foldTr } from './normalize.js';
 import { XlsxError, readXlsx } from './xlsx-read.js';
 import { shiftOf } from '../../shared/shifts.js';
@@ -28,11 +28,14 @@ export const DUE_STATUS = Object.freeze(['tamam', 'yaklasiyor', 'gecikti']);
  * OTOMATİK TİK (2026-11-19, kullanıcı bulgusu): usta bu ekranı GÜNLÜK KULLANMIYOR — tikler yalnız DENETİM
  * geldiğinde doldurulup gösteriliyor. Kullanıcı bunu otomatikleştirmek istedi: periyodu gelince sistem
  * KENDİSİ, HER MAKİNE İÇİN BAĞIMSIZ RASTGELE bir saatte "kontrol" tik'i atsın; istenirse kapatılabilsin.
- * `AUTO_PERSON` kaydın `person`/`created_by` alanına yazılır (ayrı bir sütun İCAT EDİLMEDİ) — admin'in kendi
- * ekranında hangi tiklerin otomatik olduğunu ayırt edebilmesi için (bu ekranın bir yazdırma/form çıkışı YOK,
- * bu yüzden "görünmesi" bir sorun değil, bkz. CLAUDE.md §6 "Bakım").
+ * `AUTO_PERSON` kaydın `person`/`created_by` alanına yazılır (ayrı bir sütun İCAT EDİLMEDİ). İlk sürümde
+ * `'Otomatik'` yazılıyordu; kullanıcı (2026-11-24) bunun "kim" sütununda kafa karıştırdığını belirtip
+ * doğrudan `'admin'` yazılmasını istedi — otomatik tik anahtarını da yalnız admin açıp kapatabildiği için
+ * tutarlı (bkz. CLAUDE.md §6 "Bakım: otomatik tik"). "Geçmiş" tablosundaki SAAT sütunu ise `created_at`'ten
+ * gelir (`done_on` yalnız TARİH tutar, kağıt formla aynı; `created_at` o kaydın GERÇEKTEN ne zaman
+ * oluştuğunu — otomatik tikte rastgele seçilen saati — taşır).
  */
-export const AUTO_PERSON = 'Otomatik';
+export const AUTO_PERSON = 'admin';
 const AUTO_SETTING_KEY = 'bakim.otomatikTik';
 /** Zaten gecikmiş (grace=0, ör. günlük/vardiya) bir kalem için "şimdiden ne kadar sonraya kadar" rastgele yakalama penceresi. */
 const AUTO_CATCHUP_MAX_MS = 6 * 3_600_000;
@@ -643,13 +646,17 @@ export class Maintenance {
     return this.#log(this.db.prepare('SELECT * FROM maintenance_logs WHERE id = ?').get(id));
   }
 
-  listLogs(assetId, { itemId, kind, limit = 50 } = {}) {
+  /** `from`/`to` (gg.aa.yyyy / yyyy-aa-gg / ms, ikisi de isteğe bağlı) — EYS.FR.016 basılabilir formunun (2026-12-03)
+   * YIL bazlı kayıt tablosu için; verilmezse eski davranış (tüm zamanlar, son `limit` kayıt). */
+  listLogs(assetId, { itemId, kind, from, to, limit = 50 } = {}) {
     const conds = ['asset_id = ?'];
     const args = [Number(assetId)];
     if (itemId != null && itemId !== '') { conds.push('item_id = ?'); args.push(Number(itemId)); }
     if (LOG_KIND.includes(kind)) { conds.push('kind = ?'); args.push(kind); }
+    if (from !== undefined && from !== null && from !== '') { conds.push('done_on >= ?'); args.push(day(from, 'Başlangıç tarihi')); }
+    if (to !== undefined && to !== null && to !== '') { conds.push('done_on <= ?'); args.push(day(to, 'Bitiş tarihi')); }
     const rows = this.db.prepare(`SELECT * FROM maintenance_logs WHERE ${conds.join(' AND ')} ORDER BY done_on DESC, id DESC LIMIT ?`)
-      .all(...args, Math.max(1, Math.min(500, Number(limit) || 50)));
+      .all(...args, Math.max(1, Math.min(1000, Number(limit) || 50)));
     return rows.map((r) => this.#log(r));
   }
 
@@ -659,6 +666,40 @@ export class Maintenance {
     if (!r) throw new PlanningError('Kayıt bulunamadı.', 404);
     this.db.prepare('DELETE FROM maintenance_logs WHERE id = ?').run(Number(id));
     return { ok: true };
+  }
+
+  /**
+   * EYS.FR.016'nın HAFTALIK/AYLIK BAKIM TAKİP ÇİZELGESİ'ndeki küçük tik kutuları (2026-12-03, kullanıcı isteği):
+   * bir (makine, kalem) çifti için seçili YILIN her haftasında (52 kutu, kağıttaki gibi 1 Ocak'tan başlayan
+   * basit 7 günlük dilimler — takvim/ISO haftası DEĞİL, kağıt formda da yalnız numaralı kutular var) ya da her
+   * ayında (12 kutu) en az bir 'kontrol' tiki var mı. Birim, kalemin kendi periyoduna göre seçilir: vardiya/gün/
+   * hafta → haftalık ızgara (periyodu haftadan sık ya da haftalık olan bir kalemin "hangi haftada yapıldığı"
+   * anlamlı), ay/yıl → aylık ızgara. Ham log satırları DEĞİL yalnız boolean dizi döner — yüksek frekanslı bir
+   * kalemde (ör. "vardiyada 2 kez") bir yılda binlerce satır olabilir, `listLogs()`'un `limit`'ine TAKILMADAN
+   * (ve onu şişirmeden) tek, sınırlı bir sorguyla hesaplanır.
+   * @returns {{unit: 'hafta'|'ay', boxes: boolean[]}}
+   */
+  yearGrid(assetId, itemId, year) {
+    this.getAsset(assetId); // 404 yoksa
+    const item = this.getItem(itemId);
+    const unit = (item.periodUnit === 'ay' || item.periodUnit === 'yil') ? 'ay' : 'hafta';
+    const y = Number(year);
+    const yearStart = new Date(y, 0, 1).getTime();
+    const yearEnd = new Date(y + 1, 0, 1).getTime();
+    const rows = this.db.prepare(
+      "SELECT done_on FROM maintenance_logs WHERE asset_id = ? AND item_id = ? AND kind = 'kontrol' AND done_on >= ? AND done_on < ?",
+    ).all(Number(assetId), Number(itemId), yearStart, yearEnd);
+    const boxes = new Array(unit === 'hafta' ? 52 : 12).fill(false);
+    for (const r of rows) {
+      const t = Number(r.done_on);
+      if (unit === 'hafta') {
+        const idx = Math.floor((t - yearStart) / (7 * 86_400_000));
+        if (idx >= 0 && idx < 52) boxes[idx] = true;
+      } else {
+        boxes[new Date(t).getMonth()] = true;
+      }
+    }
+    return { unit, boxes };
   }
 
   /* --------------------------------------------------------------------------------------------- genel görünüm */
@@ -836,13 +877,12 @@ export class Maintenance {
       const brand = nextCellValue(rows, LABEL.MARKA);
       const model = nextCellValue(rows, LABEL.MODEL);
       const motorRaw = nextCellValue(rows, LABEL.MOTOR);
-      // `number()` ("." binlik ayracı) DEĞİL: bu hücre readXlsx'ten geldiği için (readXlsx her sayıyı zaten nokta-ondalık
-      // METNE çevirir, binlik gruplama HİÇ eklemez) burada "." zaten gerçek bir ondalık noktasıdır — motor gücü de
-      // hiçbir zaman binlerce KW olmaz, bu yüzden Turkce binlik-ayracı yorumu burada YANLIŞ olurdu (7.5 -> 75).
+      // `fields.js#xlsxDecimal` paylaşılan ayrıştırıcı (`number()` DEĞİL — bkz. oradaki açıklama): burada
+      // `packing-specs.js`'ten FARKLI olarak geçersiz değer satırı düşürmez, yalnız bu alanı `null` bırakıp uyarır.
       let motorPowerKw = null;
       if (motorRaw) {
-        const n = Number(String(motorRaw).trim().replace(',', '.'));
-        if (Number.isFinite(n) && n > 0 && n <= 1000) motorPowerKw = n;
+        const { ok, value } = xlsxDecimal(motorRaw, { max: 1000 });
+        if (ok) motorPowerKw = value;
         else warn(`"${sheet.name}": motor gücü ("${motorRaw}") okunamadı.`);
       }
       const purchaseNote = nextCellValue(rows, LABEL.SATINALMA);

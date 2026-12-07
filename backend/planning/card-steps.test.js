@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Planning } from './planning.js';
 import { createPlanningRoutes } from './routes.js';
-import { CARD_STEPS, STEP_KEYS, CRATE_STEP_COLUMNS, parseSteps, stepsText } from './card-steps.js';
+import { CARD_STEPS, STEP_KEYS, CRATE_STEP_COLUMNS, parseSteps, stepsText, parseHasExtraProcess } from './card-steps.js';
 import * as ui from '../../dashboard/planning-card.js';
 
 const day = (h, m = 0, s = 0, d = 12) => new Date(2026, 9, d, h, m, s).getTime();
@@ -57,6 +57,14 @@ test('doğrulama: yoksa dokunulmaz, boolean olmayan ya da bilinmeyen anahtar 400
   for (const kotu of [{ washTo: 'true' }, { washTo: 1 }, { washTo: null }, { yikama: true }, [], 'x', 5]) {
     assert.throws(() => parseSteps(kotu), (e) => e.status === 400, JSON.stringify(kotu));
   }
+});
+
+test('"Ek işlem var mı?" doğrulaması: yoksa false, boolean olmayan 400', () => {
+  assert.equal(parseHasExtraProcess(undefined), false);
+  assert.equal(parseHasExtraProcess(null), false);
+  assert.equal(parseHasExtraProcess(false), false);
+  assert.equal(parseHasExtraProcess(true), true);
+  for (const kotu of ['evet', 1, 0, [], {}]) assert.throws(() => parseHasExtraProcess(kotu), (e) => e.status === 400, JSON.stringify(kotu));
 });
 
 test('kart bas: işaretler kasa kaydıyla saklanır; verilmezse hiçbiri işaretli değil; iş emri geçmişine yazılır', () => {
@@ -195,10 +203,94 @@ test('kart (ekran): ÜRÜN RET satırı kutulu; işaretliyse ✓ ve "paketlemeye
   const ret = ui.cardHtml({ cardNo: 'K000002', stockCode: 'ZZ', customerCode: 'M', machineId: 'CNC-01', woNo: '1', gkkReportNo: '', steps: {}, reject: true });
   for (const h of [bos, ret]) {
     assert.ok(h.includes('ÜRÜN RET') && h.includes('Ürün ret edildi (paketlemeye gitmez)'));
-    assert.ok(!/<input|<textarea|UYGUNSUZLUK|YENİDEN İŞLEM/.test(h), 'kartta giriş alanı ya da el yazısı bloğu yok');
+    // kart basili (readonly) tablodur: girilebilir alan/el yazisi bloğu (UYGUNSUZLUK gibi eski kaldirilan blok) yok.
+    // "YENİDEN İŞLEM ADEDİ" ARTIK KASITLI bir satirdir (bkz. alttaki "problem olunca yazilan 3 alan" testi) - burada aranmaz.
+    assert.ok(!/<input|<textarea|UYGUNSUZLUK/.test(h), 'kartta giriş alanı ya da el yazısı bloğu yok');
   }
   const kutu = (h) => /pl-c-reject[^>]*>.*?<i class="pl-c-box( is-on)?"/s.exec(h)?.[1] ?? '';
   assert.equal(kutu(bos), '');
   assert.equal(kutu(ret), ' is-on');
   assert.ok(ret.indexOf('TAVLAMA') < ret.indexOf('ÜRÜN RET'), 'ret satırı işlem satırlarından sonra');
+});
+
+/* -------------------------------------------- problem olunca yazilan 3 alan (2026-11-24, kullanici istegi) */
+
+test('kart basma: hata sebebi / yeniden işlem / hurda adedi baştan verilebilir, kayıttan okununca aynı, kartta basılır', () => {
+  const { p, st } = kur();
+  const w = uretimde(p, st);
+  const k = p.issueCard(w.no, { person: 'Ayşe', issueReason: 'Geçer mastardan geçmeyenler var', reworkQty: 5, scrapQty: 2 }, { now: day(9) });
+  assert.deepEqual([k.issueReason, k.reworkQty, k.scrapQty], ['Geçer mastardan geçmeyenler var', 5, 2]);
+  assert.deepEqual([p.getCrate(k.id).issueReason, p.getCrate(k.id).reworkQty, p.getCrate(k.id).scrapQty], ['Geçer mastardan geçmeyenler var', 5, 2]);
+  const h = ui.cardHtml(k);
+  assert.ok(h.includes('HATA SEBEBİ') && h.includes('Geçer mastardan geçmeyenler var'));
+  assert.ok(h.includes('YENİDEN İŞLEM ADEDİ') && />5</.test(h));
+  assert.ok(h.includes('HURDA ADEDİ') && />2</.test(h));
+
+  // bos gecilirse (coğu zaman boyle) alanlar null, kartta bos cikar
+  const k2 = p.issueCard(w.no, { person: 'Ayşe' }, { now: day(10) });
+  assert.deepEqual([k2.issueReason, k2.reworkQty, k2.scrapQty], [null, null, null]);
+  const cellAfter = (h, label) => (new RegExp(`${label}</th><td[^>]*>([^<]*)`).exec(h) ?? [])[1];
+  const h2 = ui.cardHtml(k2);
+  assert.equal(cellAfter(h2, 'HATA SEBEBİ'), '&nbsp;', 'bos ise kartta bos satir');
+  assert.equal(cellAfter(h2, 'YENİDEN İŞLEM ADEDİ'), '&nbsp;');
+  assert.equal(cellAfter(h2, 'HURDA ADEDİ'), '&nbsp;');
+
+  const olay = p.getWorkOrder(w.no).events.find((e) => e.kind === 'kart-basildi' && e.detail.includes(k.cardNo));
+  assert.ok(/Hata: Geçer mastardan geçmeyenler var.*Yeniden işlem 5.*Hurda 2/.test(olay.detail), olay.detail);
+});
+
+test('kasada sorun bildir/düzenle: kart basıldıktan SONRA da kaydedilir/düzeltilir (çoğu zaman öyle); iptal kasada reddedilir', () => {
+  const { p, st } = kur();
+  const w = uretimde(p, st);
+  const k = p.issueCard(w.no, {}, { now: day(9) });
+  assert.deepEqual([k.issueReason, k.reworkQty, k.scrapQty], [null, null, null]);
+
+  const d = p.reportCrateIssue(k.id, { issueReason: 'Sıkı geçenler var', reworkQty: 3, scrapQty: 0 }, { by: 'solihan', now: day(10) });
+  assert.deepEqual([d.issueReason, d.reworkQty, d.scrapQty], ['Sıkı geçenler var', 3, 0]);
+  assert.deepEqual([p.getCrate(k.id).issueReason, p.getCrate(k.id).reworkQty, p.getCrate(k.id).scrapQty], ['Sıkı geçenler var', 3, 0]);
+
+  // sonraki cagri TAM gonderir: bos birakilan alan TEMIZLENIR (kismi degil)
+  const d2 = p.reportCrateIssue(k.id, { issueReason: '', reworkQty: '', scrapQty: '' }, { now: day(11) });
+  assert.deepEqual([d2.issueReason, d2.reworkQty, d2.scrapQty], [null, null, null]);
+
+  const olaylar = p.getWorkOrder(w.no).events.filter((e) => e.kind === 'kasa-sorun');
+  assert.equal(olaylar.length, 2);
+  assert.ok(olaylar[0].detail.includes('Sıkı geçenler var') && olaylar[0].detail.includes('Yeniden işlem 3'));
+
+  p.voidCrate(k.id, { reason: 'test iptal' }, { now: day(12) });
+  assert.throws(() => p.reportCrateIssue(k.id, { issueReason: 'x' }, { now: day(13) }), (e) => e.status === 409);
+});
+
+test('kasada sorun bildir: geçersiz sayı/uzun metin 400, kasa bulunamazsa 404', () => {
+  const { p, st } = kur();
+  const w = uretimde(p, st);
+  const k = p.issueCard(w.no, {}, { now: day(9) });
+  assert.throws(() => p.reportCrateIssue(k.id, { reworkQty: -1 }), (e) => e.status === 400);
+  assert.throws(() => p.reportCrateIssue(k.id, { issueReason: 'x'.repeat(301) }), (e) => e.status === 400);
+  assert.throws(() => p.reportCrateIssue(999999, {}), (e) => e.status === 404);
+});
+
+test('HTTP: POST /crates/:id/issue kaydeder/düzeltir, geçersiz deger 400', async () => {
+  const { p, st } = kur();
+  st.live.set('CNC-01', { connected: true, state: 'RUNNING', program: '1', partTotal: 500 });
+  const routes = createPlanningRoutes({ planning: p });
+  const srv = http.createServer(async (req, res) => { if (!(await routes(req, res, new URL(req.url, 'http://x')))) res.writeHead(404).end(); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const j = async (yol, method = 'GET', obj) => {
+    const r = await fetch(base + yol, { method, headers: { 'content-type': 'application/json' }, ...(obj === undefined ? {} : { body: JSON.stringify(obj) }) });
+    return { status: r.status, json: await r.json().catch(() => null) };
+  };
+  try {
+    const w = (await j('/api/planning/work-orders', 'POST', { stockCode: 'SR001.013', targetQty: 20, machineId: 'CNC-01' })).json;
+    await j(`/api/planning/work-orders/${w.no}/start`, 'POST', {});
+    const k = (await j(`/api/planning/work-orders/${w.no}/cards`, 'POST', {})).json;
+    const r1 = await j(`/api/planning/crates/${k.id}/issue`, 'POST', { issueReason: 'Hata', reworkQty: 4, scrapQty: 1 });
+    assert.deepEqual([r1.status, r1.json.issueReason, r1.json.reworkQty, r1.json.scrapQty], [200, 'Hata', 4, 1]);
+    assert.equal((await j(`/api/planning/crates/${k.id}`)).json.issueReason, 'Hata');
+    assert.equal((await j(`/api/planning/crates/${k.id}/issue`, 'POST', { reworkQty: 'abc' })).status, 400);
+  } finally {
+    await new Promise((r) => srv.close(r));
+    p.close();
+  }
 });

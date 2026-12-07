@@ -701,3 +701,91 @@ export function mergePdfs(buffers) {
   w.objects.set(catalogNum, Buffer.from(w.ser(new Map([['Type', new Name('Catalog')], ['Pages', new Ref(pagesNum, 0)]])), 'latin1'));
   return w.serialize(catalogNum);
 }
+
+/** PDF metin dizisi (literal string) içinde kaçış gerektiren karakterler; basılabilir ASCII dışındaki her şey
+ * (Türkçe'ye özgü harfler dahil) WinAnsiEncoding'de garantili olmadığı için '?' ile değiştirilir — damga metni
+ * bilerek yalnız ASCII (ör. "Kontrol edildi", "GK26.001") taşır, bu yüzden pratikte hiç tetiklenmez. */
+const escapePdfText = (s) => String(s).replace(/[\\()]/g, (c) => `\\${c}`).replace(/[^\x20-\x7e]/g, '?');
+
+/**
+ * Sayfa 1'in SOL ÜST köşesine kısa bir metin "damgası" ekler — orijinal sayfa İÇERİĞİNE DOKUNMADAN: bir sayfanın
+ * /Contents dizisindeki akışlar SIRAYLA çizilir, bu yüzden damga YENİ, EK bir içerik akışı olarak dizinin SONUNA
+ * eklenir (var olan akış hiç değiştirilmez/yeniden sıkıştırılmaz). Diğer sayfalar (varsa) hiç etkilenmez.
+ * Standart Helvetica-Bold + WinAnsiEncoding kullanılır (`wo-form-pdf.js`'teki Differences tablosu GEREKMEZ) —
+ * bu yüzden `lines` yalnız basılabilir ASCII taşımalı (Türkçe'ye özgü ı/ş/ğ/ü/ö/ç İÇERMEMELİ); aksi hâlde o
+ * karakterler sessizce '?' olur (bkz. `escapePdfText`).
+ * @param {Buffer} buf @param {string[]} lines üstten alta, en çok birkaç kısa satır
+ * @returns {Buffer}
+ */
+export function stampFirstPage(buf, lines) {
+  if (!Array.isArray(lines) || lines.length === 0) throw new PdfError('Damga metni boş.');
+  const { doc, pages } = open(buf);
+  const w = new Writer();
+  const catalogNum = w.alloc();
+  const pagesNum = w.alloc();
+  const fontNum = w.alloc();
+  w.objects.set(fontNum, Buffer.from(w.ser(new Map([
+    ['Type', new Name('Font')], ['Subtype', new Name('Type1')],
+    ['BaseFont', new Name('Helvetica-Bold')], ['Encoding', new Name('WinAnsiEncoding')],
+  ])), 'latin1'));
+
+  const kids = [];
+  pages.forEach((page, idx) => {
+    const n = w.alloc();
+    const dict = new Map();
+    // 'Resources' sayfa 1'de ASAĞIDA özel (öğrenilen fonta göre birleştirilerek) kopyalanır — burada ikinci kez
+    // (boşa) kopyalayıp hemen üzerine yazmamak için atlanır.
+    for (const [k, v] of page) if (!DROP_PAGE_KEYS.has(k) && (idx !== 0 || k !== 'Resources')) dict.set(k, w.copy(doc, v));
+    dict.set('Type', new Name('Page'));
+    dict.set('Parent', new Ref(pagesNum, 0));
+    if (idx === 0) {
+      // Resources (ve icindeki Font alt-sozlugu) sayfa agacinda DOLAYLI (Ref) olabilir — SOURCE seviyesinde
+      // coz, kendi (her zaman DOGRUDAN) birlesik kopyamizi kur, TEK SEFERDE w.copy ile Writer'a tasi. Yeni font
+      // referansimiz (fontNum, bu belgeden DEGIL) w.copy'den GECEMEZ (o yalniz `doc`'a ait Ref'leri cozer) —
+      // bu yuzden once bir YER TUTUCUYLA (Ref/Map/Array olmayan, w.copy'nin degismeden gecirdigi bir deger)
+      // kopyalanir, SONRA gercek Ref'le degistirilir.
+      const PLACEHOLDER = Symbol('gkk-stamp-font');
+      const origResources = doc.resolve(page.get('Resources'));
+      const origFont = origResources instanceof Map ? doc.resolve(origResources.get('Font')) : undefined;
+      const fontSrc = new Map(origFont instanceof Map ? origFont : []);
+      let key = 'GkkStamp';
+      let si = 2;
+      while (fontSrc.has(key)) { key = `GkkStamp${si}`; si += 1; }
+      fontSrc.set(key, PLACEHOLDER);
+      const resourcesSrc = new Map(origResources instanceof Map ? origResources : []);
+      resourcesSrc.set('Font', fontSrc);
+      const resourcesCopied = w.copy(doc, resourcesSrc);
+      resourcesCopied.get('Font').set(key, new Ref(fontNum, 0));
+      dict.set('Resources', resourcesCopied);
+
+      const box = doc.resolve(page.get('MediaBox'));
+      const nums = Array.isArray(box) && box.length === 4 ? box.map((x) => Number(doc.resolve(x))) : null;
+      const mb = nums && nums.every(Number.isFinite) ? nums : [0, 0, 612, 792];
+      const margin = 24;
+      const fontSize = 11;
+      const lineHeight = 13;
+      const x = mb[0] + margin;
+      const yTop = mb[3] - margin - fontSize;
+      let body = `q\nBT\n/${key} ${serNum(fontSize)} Tf\n0 g\n1 0 0 1 ${serNum(x)} ${serNum(yTop)} Tm\n`;
+      lines.forEach((line, li) => {
+        if (li > 0) body += `0 ${serNum(-lineHeight)} Td\n`;
+        body += `(${escapePdfText(line)}) Tj\n`;
+      });
+      body += 'ET\nQ';
+      const bodyBuf = Buffer.from(body, 'latin1');
+      const stampNum = w.alloc();
+      w.objects.set(stampNum, Buffer.concat([Buffer.from(`<</Length ${bodyBuf.length}>>\nstream\n`, 'latin1'), bodyBuf, Buffer.from('\nendstream', 'latin1')]));
+
+      const origContents = dict.get('Contents');
+      const contentsArr = Array.isArray(origContents) ? [...origContents] : origContents !== undefined ? [origContents] : [];
+      contentsArr.push(new Ref(stampNum, 0));
+      dict.set('Contents', contentsArr);
+    }
+    w.objects.set(n, Buffer.from(w.ser(dict), 'latin1'));
+    kids.push(new Ref(n, 0));
+  });
+  w.drain();
+  w.objects.set(pagesNum, Buffer.from(w.ser(new Map([['Type', new Name('Pages')], ['Kids', kids], ['Count', kids.length]])), 'latin1'));
+  w.objects.set(catalogNum, Buffer.from(w.ser(new Map([['Type', new Name('Catalog')], ['Pages', new Ref(pagesNum, 0)]])), 'latin1'));
+  return w.serialize(catalogNum);
+}

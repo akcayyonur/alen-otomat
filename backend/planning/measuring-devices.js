@@ -18,16 +18,32 @@
  * sessizce atlamak yerine ayrı bir ikon+etiketle gösteriyoruz (CLAUDE.md §7: renk tek başına anlam taşımaz).
  * Kayıt "pasif" (kullanım dışı/hurdaya ayrılmış) ise kalibrasyon alarmı BASTIRILIR (emekliye ayrılmış bir cihazın
  * süresi geçmiş gibi görünmesin).
+ *
+ * **"Kalibrasyona gönderildi" (2026-12-03, kullanıcı isteği):** tarih hesabından BAĞIMSIZ, ELLE işaretlenen
+ * dördüncü bir durum (sarı — `pasif` gibi tarih bazlı duruma BAKMADAN önceliklidir, yalnız `pasif`'in altında):
+ * cihaz fiilen kalibrasyona gönderilip elde yokken, "zamanı gelmiş/geçmiş" ya da "kalibrasyonlu" gibi yanlış bir
+ * izlenim vermesin diye. `sent_for_calibration` ('evet'/'hayir') düzenleme ekranından elle açılır/kapatılır;
+ * sistem kendiliğinden temizlemez (kalibrasyon tarihi girilince bile) — usta cihaz geri gelince kapatır.
+ *
+ * **Filtre ve "benzer cihaz / yedek" (2026-12-03, kullanıcı isteği):** `names()`/`departments()` filtre
+ * açılır kutuları için var olan DISTINCT değerleri verir (ör. "cihaz tanımı" filtresi "DİJİTAL KUMPAS" mı
+ * "GÖRÜNTÜLEME MAKİNASI" mı diye sorar); `list()` bunlara göre de süzer. `similarDevices()` aynı
+ * kategori+cihaz tanımı+marka+ölçüm aralığı+çözünürlük+mastar özelliğini paylaşan BAŞKA cihazları bulur —
+ * kalibrasyona giden bir cihazın (takip no/seri no/bölüm farklı olsa bile) bir YEDEĞİ olup olmadığını görmek için.
  */
 import { PlanningError } from './errors.js';
 import { findHeaderByKeys, foldTr } from './normalize.js';
 import { text, number, day } from './fields.js';
 import { XlsxError, readXlsx } from './xlsx-read.js';
+import { MAX_DRAWINGS, MAX_DRAWING_BYTES } from './quality.js';
+import { listLinkedFiles, addLinkedFile, deleteLinkedFile, linkedFileData } from './quality-db.js';
 
 export const USABLE = Object.freeze(['kullanilabilir', 'kullanilamaz']);
 export const ACTIVE = Object.freeze(['aktif', 'pasif']);
+/** "Kalibrasyona gönderildi mi?" — elle işaretlenir, tarih hesabından bağımsızdır. */
+export const CAL_SENT = Object.freeze(['evet', 'hayir']);
 /** Liste/detaydaki hesaplanan alan (`calibration`): tabloda saklanmaz. */
-export const CAL_STATUS = Object.freeze(['yesil', 'sari', 'kirmizi', 'bilinmiyor', 'pasif']);
+export const CAL_STATUS = Object.freeze(['yesil', 'sari', 'kirmizi', 'bilinmiyor', 'pasif', 'gonderildi']);
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS measuring_devices (
@@ -49,6 +65,7 @@ CREATE TABLE IF NOT EXISTS measuring_devices (
   department           TEXT,
   held_by              TEXT,
   delivered_on         INTEGER,
+  sent_for_calibration TEXT    NOT NULL DEFAULT 'hayir',
   active               TEXT    NOT NULL DEFAULT 'aktif',
   issue_note           TEXT,
   note                 TEXT,
@@ -60,6 +77,20 @@ CREATE TABLE IF NOT EXISTS measuring_devices (
 );
 CREATE INDEX IF NOT EXISTS idx_devices_active ON measuring_devices (active, id DESC);
 CREATE INDEX IF NOT EXISTS idx_devices_search ON measuring_devices (search_key);
+
+-- cihaza yuklenen PDF'ler (kalibrasyon sertifikasi vb.): sample_drawings (sample-tracking.js) ile BIREBIR AYNI
+-- yapi. Icerik drawing_files'ta (quality.js'teki Quality, bu modulden ONCE kuruldugu icin planning.js constructor
+-- sirasina gore zaten var; drawing_files burada YENIDEN DECLARE EDILMEZ).
+CREATE TABLE IF NOT EXISTS device_files (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  device_id  INTEGER NOT NULL,
+  name       TEXT    NOT NULL,
+  sha        TEXT    NOT NULL,
+  sort       INTEGER NOT NULL,
+  added_at   INTEGER NOT NULL,
+  added_by   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_device_files_device ON device_files (device_id, sort);
 `;
 
 /**
@@ -84,6 +115,7 @@ const row = (r) => (r == null ? null : {
   usable: r.usable, lastCalibratedOn: r.last_calibrated_on == null ? null : Number(r.last_calibrated_on),
   calibrationCompany: r.calibration_company, nextCalibrationOn: r.next_calibration_on == null ? null : Number(r.next_calibration_on),
   department: r.department, heldBy: r.held_by, deliveredOn: r.delivered_on == null ? null : Number(r.delivered_on),
+  sentForCalibration: r.sent_for_calibration ?? 'hayir',
   active: r.active, issueNote: r.issue_note, note: r.note,
   createdAt: Number(r.created_at), createdBy: r.created_by, updatedAt: Number(r.updated_at), updatedBy: r.updated_by,
 });
@@ -99,6 +131,13 @@ export class MeasuringDevices {
     this.planning = planning;
     this.db = planning.db.db; // ayni sqlite baglantisi
     this.db.exec(SCHEMA);
+    this.#migrate();
+  }
+
+  /** Eski veritabanları ("kalibrasyona gönderildi" eklenmeden önce olusanlar, 2026-12-03): yeni sütun boş ('hayir') eklenir. */
+  #migrate() {
+    const have = new Set(this.db.prepare('PRAGMA table_info(measuring_devices)').all().map((c) => c.name));
+    if (!have.has('sent_for_calibration')) this.db.exec("ALTER TABLE measuring_devices ADD COLUMN sent_for_calibration TEXT NOT NULL DEFAULT 'hayir'");
   }
 
   #searchKey(f) {
@@ -137,6 +176,11 @@ export class MeasuringDevices {
     if (has('department')) out.department = text(input.department, 'Bölüm-alt bölüm', 120);
     if (has('heldBy')) out.heldBy = text(input.heldBy, 'Teslim alan', 120);
     if (has('deliveredOn')) out.deliveredOn = day(input.deliveredOn, 'Teslim tarihi');
+    if (has('sentForCalibration')) {
+      const v = String(input.sentForCalibration ?? '').trim();
+      if (v !== '' && !CAL_SENT.includes(v)) throw new PlanningError('Kalibrasyona gönderildi mi "evet" ya da "hayır" olmalı.');
+      out.sentForCalibration = v || 'hayir';
+    }
     if (has('active')) {
       const v = String(input.active ?? '').trim();
       if (v !== '' && !ACTIVE.includes(v)) throw new PlanningError('Kayıt durumu "aktif" ya da "pasif" olmalı.');
@@ -149,20 +193,56 @@ export class MeasuringDevices {
 
   #withStatus(r, now) {
     if (!r) return r;
-    return { ...r, calibration: r.active === 'pasif' ? 'pasif' : calibrationStatus(r.nextCalibrationOn, now) };
+    const calibration = r.active === 'pasif' ? 'pasif'
+      : r.sentForCalibration === 'evet' ? 'gonderildi'
+      : calibrationStatus(r.nextCalibrationOn, now);
+    return { ...r, calibration };
   }
 
-  /** @param {{q?: string, active?: string, usable?: string, calibration?: string, limit?: number, offset?: number, now?: number}} [f] */
-  list({ q = '', active = '', usable = '', calibration = '', limit = 200, offset = 0, now = Date.now() } = {}) {
+  /** Aynı kategori+cihaz tanımı+marka+ölçüm aralığı+çözünürlük+mastar özelliğini paylaşan cihazlar için anahtar
+   * (takip no/seri no/bölüm/tarihler bilerek dışarıda — "aynı cihazın yedeği" sorusu bunlardan bağımsızdır). */
+  #specKey(f) {
+    return foldTr([f.category, f.name, f.modelBrand ?? '', f.measureRange ?? '',
+      f.resolutionMm == null ? '' : String(f.resolutionMm), f.gaugeType ?? ''].join('|'));
+  }
+
+  /** Cihaz id'sine göre kayıtlı PDF sayıları (satıra "N dosya" rozeti için). @param {number[]} ids @returns {Map<number, number>} */
+  #fileCounts(ids) {
+    const keys = [...new Set(ids)];
+    const out = new Map(keys.map((k) => [k, 0]));
+    if (keys.length === 0) return out;
+    const rows = this.db.prepare(`SELECT device_id, COUNT(*) AS n FROM device_files WHERE device_id IN (${keys.map(() => '?').join(',')}) GROUP BY device_id`).all(...keys);
+    for (const r of rows) out.set(Number(r.device_id), Number(r.n));
+    return out;
+  }
+
+  /** @param {{q?: string, active?: string, usable?: string, calibration?: string, name?: string, department?: string, limit?: number, offset?: number, now?: number}} [f] */
+  list({ q = '', active = '', usable = '', calibration = '', name = '', department = '', limit = 200, offset = 0, now = Date.now() } = {}) {
     const conds = [];
     const args = [];
     if (q.trim() !== '') { conds.push("search_key LIKE ? ESCAPE '\\'"); args.push(`%${foldTr(q).replace(/[\\%_]/g, (c) => `\\${c}`)}%`); }
     if (ACTIVE.includes(active)) { conds.push('active = ?'); args.push(active); }
     if (USABLE.includes(usable)) { conds.push('usable = ?'); args.push(usable); }
+    if (name.trim() !== '') { conds.push('name = ?'); args.push(name.trim()); }
+    if (department.trim() !== '') { conds.push('department = ?'); args.push(department.trim()); }
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
     const all = this.db.prepare(`SELECT * FROM measuring_devices ${where} ORDER BY category, name`).all(...args).map(row).map((r) => this.#withStatus(r, now));
     const filtered = CAL_STATUS.includes(calibration) ? all.filter((r) => r.calibration === calibration) : all;
-    return { total: filtered.length, items: filtered.slice(offset, offset + limit) };
+    const page = filtered.slice(offset, offset + limit);
+    const counts = this.#fileCounts(page.map((r) => r.id));
+    return { total: filtered.length, items: page.map((r) => ({ ...r, fileCount: counts.get(r.id) })) };
+  }
+
+  /** Filtre açılır kutuları için: var olan cihaz tanımlarının (ad) DISTINCT listesi, alfabetik (Türkçe duyarsız). */
+  names() {
+    return this.db.prepare("SELECT DISTINCT name FROM measuring_devices WHERE name IS NOT NULL AND name <> '' ORDER BY name COLLATE NOCASE")
+      .all().map((r) => r.name);
+  }
+
+  /** Filtre açılır kutuları için: var olan bölümlerin DISTINCT listesi, alfabetik. */
+  departments() {
+    return this.db.prepare("SELECT DISTINCT department FROM measuring_devices WHERE department IS NOT NULL AND department <> '' ORDER BY department COLLATE NOCASE")
+      .all().map((r) => r.department);
   }
 
   get(id, { now = Date.now() } = {}) {
@@ -171,21 +251,37 @@ export class MeasuringDevices {
     return this.#withStatus(row(r), now);
   }
 
+  /**
+   * "Bu cihazın yedeği var mı?" (2026-12-03, kullanıcı isteği): kategori+cihaz tanımı+marka+ölçüm aralığı+
+   * çözünürlük+mastar özelliğini PAYLAŞAN ama takip no/seri no/bölümü FARKLI başka cihazlar — gerçek örnekte
+   * iki "DİJİTAL KUMPAS · MITUTOYO · 0-150 · 0,01" cihazı yalnız bu alanlarda farklıydı. Hesap istek anında
+   * yapılır (ayrı bir sütun/sayaç tutulmaz); tablo küçük olduğu için (yüzlerce kayıt) sorun değil.
+   * @param {number} id @returns {Array<object>} kendisi HARİÇ eşleşen cihazlar
+   */
+  similarDevices(id, { now = Date.now() } = {}) {
+    const self = this.get(id, { now });
+    const key = this.#specKey(self);
+    return this.db.prepare('SELECT * FROM measuring_devices WHERE id != ?').all(Number(id))
+      .map(row).map((r) => this.#withStatus(r, now))
+      .filter((r) => this.#specKey(r) === key);
+  }
+
   /** Yeni ölçüm cihazı ekle. Yalnız kategori ve cihaz tanımı zorunlu; kalan EYS.LS.006 alanları zamanla doldurulur. */
   create(input = {}, { by = null, now = Date.now() } = {}) {
     const f = this.#fields(input);
     const usable = f.usable ?? 'kullanilabilir';
     const active = f.active ?? 'aktif';
+    const sentForCalibration = f.sentForCalibration ?? 'hayir';
     const id = Number(this.db.prepare(
       `INSERT INTO measuring_devices (category, tracking_no, name, gauge_type, interim_check, serial_no, model_brand, measure_range,
         resolution_mm, deviation_note, usable, last_calibrated_on, calibration_company, next_calibration_on, department, held_by,
-        delivered_on, active, issue_note, note, search_key, created_at, created_by, updated_at, updated_by)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        delivered_on, sent_for_calibration, active, issue_note, note, search_key, created_at, created_by, updated_at, updated_by)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     ).run(
       f.category, f.trackingNo ?? null, f.name, f.gaugeType ?? null, f.interimCheck ?? null, f.serialNo ?? null, f.modelBrand ?? null,
       f.measureRange ?? null, f.resolutionMm ?? null, f.deviationNote ?? null, usable, f.lastCalibratedOn ?? null,
       f.calibrationCompany ?? null, f.nextCalibrationOn ?? null, f.department ?? null, f.heldBy ?? null, f.deliveredOn ?? null,
-      active, f.issueNote ?? null, f.note ?? null, this.#searchKey({ ...f, usable, active }), now, by, now, by,
+      sentForCalibration, active, f.issueNote ?? null, f.note ?? null, this.#searchKey({ ...f, usable, active }), now, by, now, by,
     ).lastInsertRowid);
     return this.get(id, { now });
   }
@@ -203,7 +299,7 @@ export class MeasuringDevices {
       serialNo: 'serial_no', modelBrand: 'model_brand', measureRange: 'measure_range', resolutionMm: 'resolution_mm',
       deviationNote: 'deviation_note', usable: 'usable', lastCalibratedOn: 'last_calibrated_on', calibrationCompany: 'calibration_company',
       nextCalibrationOn: 'next_calibration_on', department: 'department', heldBy: 'held_by', deliveredOn: 'delivered_on',
-      active: 'active', issueNote: 'issue_note', note: 'note',
+      sentForCalibration: 'sent_for_calibration', active: 'active', issueNote: 'issue_note', note: 'note',
     };
     for (const [k, col] of Object.entries(map)) { if (Object.hasOwn(f, k)) { cols.push(`${col} = ?`); args.push(f[k] ?? null); } }
     cols.push('search_key = ?'); args.push(this.#searchKey(next));
@@ -212,11 +308,48 @@ export class MeasuringDevices {
     return this.get(id);
   }
 
-  /** Yanlış açılmış kaydı sil. Yalnız yönetici (kayıtsız uç → admin). */
+  /** Yanlış açılmış kaydı sil. Yalnız yönetici (kayıtsız uç → admin).
+   * Not: bağlı `device_files` satırları/blobları BURADA temizlenmez — `sample-tracking.js#delete()`'teki
+   * `sample_drawings` ile AYNI, bilinçli olarak kapsam dışı bırakılan (pre-existing) bir boşluk; kayıt
+   * silinmeden önce "Sil…" diyaloğundan dosyaları tek tek kaldırmak kullanıcıya kalır. */
   delete(id) {
     this.get(id);
     this.db.prepare('DELETE FROM measuring_devices WHERE id = ?').run(Number(id));
     return { ok: true };
+  }
+
+  /* ================================================================== kalibrasyon sertifikası PDF'leri */
+
+  /** Cihaza yüklenen PDF'ler (içerik olmadan). Paylaşılan desen: `quality-db.js#listLinkedFiles` (bkz. oradaki açıklama). */
+  listFiles(id) {
+    this.get(id); // 404 yoksa
+    return listLinkedFiles(this.db, 'device_files', 'device_id', id).map(({ sha, ...f }) => f);
+  }
+
+  /**
+   * Cihaza PDF ekler (kalibrasyon sertifikası vb.). Geçerli, şifresiz, sayfası olan PDF olmalı; aynı dosya
+   * aynı cihaza ikinci kez eklenmez. `sample-tracking.js#addDrawing` ile PAYLAŞILAN desen (`quality-db.js#addLinkedFile`).
+   * @param {number} id @param {{name?: string, data: Buffer}} file
+   */
+  addFile(id, { name, data }, opts = {}) {
+    this.get(id);
+    const rows = addLinkedFile(this.db, 'device_files', 'device_id', id, { name, data }, opts, {
+      maxBytes: MAX_DRAWING_BYTES, maxCount: MAX_DRAWINGS,
+      tooManyMessage: `Bir cihaza en çok ${MAX_DRAWINGS} PDF eklenebilir.`,
+      defaultName: 'sertifika.pdf',
+    });
+    return rows.map(({ sha, ...f }) => f);
+  }
+
+  /** Dosyayı cihazdan kaldırır; başka hiçbir tüketici aynı içeriği kullanmıyorsa blob da silinir. */
+  deleteFile(id, fileId) {
+    const rows = deleteLinkedFile(this.db, 'device_files', 'device_id', id, fileId, 'Dosya bulunamadı.');
+    return rows.map(({ sha, ...f }) => f);
+  }
+
+  /** PDF içeriği (görüntüleme/indirme için; sendProductFile ile aynı biçimde kullanılır). */
+  fileData(fileId) {
+    return linkedFileData(this.db, 'device_files', fileId, 'Dosya bulunamadı.');
   }
 
   /**

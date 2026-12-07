@@ -15,7 +15,7 @@
  */
 import { PlanningError } from './errors.js';
 import { findHeaderByKeys, foldTr } from './normalize.js';
-import { text, number } from './fields.js';
+import { text, number, xlsxDecimal } from './fields.js';
 import { whole } from './packing.js';
 import { XlsxError, readXlsx } from './xlsx-read.js';
 
@@ -76,6 +76,19 @@ export class PackingSpecs {
   #katSayisi(value) {
     const t = text(value, 'Kat sayısı', 40);
     return t && t.trim().toUpperCase() === 'X' ? null : t;
+  }
+
+  /**
+   * `importXlsx`'e ÖZEL: `fields.js#xlsxDecimal` paylaşılan ayrıştırıcısını kullanır (`maintenance.js`'teki motor
+   * gücü ile AYNI kök hata — 2026-11-26, gerçek EYS.LS.005 dosyasıyla bulundu: "17.55" (17,55 kg) `number()`'dan
+   * ("." binlik ayracı) geçince "1755" olup 500 sınırını aşıyor ve neredeyse HER satır reddediliyordu — artık tek
+   * yerde). Burada geçersiz değer `maintenance.js`'ten FARKLI olarak satırın TAMAMINI düşürür (fırlatır): bu
+   * satırda koli ağırlığı dışındaki alanların da kaydedilmemesi BİLİNÇLİ (tüm alanlar tek `fields` nesnesinde).
+   */
+  #koliAgirligiFromXlsx(raw) {
+    const { ok, value } = xlsxDecimal(raw, { max: 500 });
+    if (!ok) throw new PlanningError('Koli ağırlığı (kg) 0 ile 500 arasında bir sayı olmalı.');
+    return value;
   }
 
   #fields(input, { partial = false } = {}) {
@@ -198,7 +211,7 @@ export class PackingSpecs {
           kasaOzelligi: get(rowVals, 'KASAOZELLIGI') || null, katSayisi: this.#katSayisi(get(rowVals, 'KATSAYISI')),
           koliIciAdet: (() => { const v = get(rowVals, 'KOLIKASAICIADET'); return v === '' ? null : whole(v, 'Koli içi adet', MAX_KOLI_ICI_ADET); })(),
           koliEtiketi: get(rowVals, 'KOLIETIKETI') || null,
-          koliAgirligiKg: (() => { const v = get(rowVals, 'KOLIAGIRLIGIKG'); return v === '' ? null : number(v, 'Koli ağırlığı (kg)', { max: 500 }); })(),
+          koliAgirligiKg: this.#koliAgirligiFromXlsx(get(rowVals, 'KOLIAGIRLIGIKG')),
         };
         const prev = byCode.get(key);
         if (prev) { duplicates += 1; warn(`Satır ${excelRow}: Alen kodu "${alenRaw || musteriRaw}" yinelenen (önceki: satır ${prev.excelRow}), eski olan atlandı.`); }

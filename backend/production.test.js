@@ -453,7 +453,7 @@ test('rapor: aralik dogrulamasi ve gelecek vardiya', () => {
   assert.ok(resolveRange('2026-10-14', '2026-10-12').error);
   assert.ok(resolveRange('abc', null).error);
   assert.ok(resolveRange('2026-02-30', null).error);
-  assert.ok(resolveRange('2026-01-01', '2026-12-31').error, `${MAX_REPORT_DAYS} gunu asan aralik`);
+  assert.ok(resolveRange('2025-01-01', '2026-12-31').error, `${MAX_REPORT_DAYS} gunu asan aralik`);
 });
 
 test('rapor: gezinme tarihleri ve hazir araliklar sunucudan gelir', () => {
@@ -465,6 +465,9 @@ test('rapor: gezinme tarihleri ve hazir araliklar sunucudan gelir', () => {
     assert.equal(r.nextDate, null, 'bugunun ilerisi yok');
     assert.deepEqual(r.presets.last7, { from: '2026-10-06', to: '2026-10-12' });
     assert.deepEqual(r.presets.yesterday, { from: '2026-10-11', to: '2026-10-11' });
+    // "Tum zamanlar" (2026-12-04): MAX_REPORT_DAYS (production olaylarinin kendi saklama suresiyle AYNI) kadar geriye gider ve resolveRange tarafindan KABUL edilir (sinirin tam ustunde degil).
+    assert.deepEqual(r.presets.allTime, { from: addDays('2026-10-12', -(MAX_REPORT_DAYS - 1)), to: '2026-10-12' });
+    assert.ok(!resolveRange(r.presets.allTime.from, r.presets.allTime.to, now).error, '"Tum zamanlar" araligi kendi sunucu validasyonunu gecer');
     const gecmis = buildReport({ db, from: '2026-10-10', to: '2026-10-10', now, machines: [] });
     assert.equal(gecmis.nextDate, '2026-10-11');
   } finally { db.close(); }

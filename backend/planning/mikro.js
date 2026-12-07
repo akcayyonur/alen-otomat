@@ -40,6 +40,7 @@
 import { importParsed } from './importers.js';
 import { emptyTotals, emptyChanges, accumulate } from './sources.js';
 import { PlanningError } from './errors.js';
+import { materialKey } from './material.js';
 
 const SETTING_LAST = 'mikro.last-refresh';
 
@@ -63,7 +64,14 @@ const SIPARIS_SQL =
   "(s.sip_miktar - s.sip_teslim_miktar) AS Kalan_Miktar, dbo.fn_CarininIsminiBul(0, s.sip_musteri_kod) AS Musteri, " +
   "CONVERT(varchar, s.sip_tarih, 104) AS Sip_Tarihi, CONVERT(varchar, s.sip_teslim_tarih, 104) AS Teyit_Edilen_Tarih, " +
   "su.HAMMADDE AS HM, (st.sto_birim1_agirlik + st.sto_birim1_dara) AS BR, st.sto_birim1_agirlik AS NT, " +
-  "su.URETIM_SURESI_SN AS SN, su.TAM_BOY AS [TAM BOY] " +
+  "su.URETIM_SURESI_SN AS SN, su.TAM_BOY AS [TAM BOY], " +
+  // Mikro'nun KENDI satir kimlikleri (2026-11-24, "revizyon yeni siparis acmak yerine VAR OLANI guncellemeli"
+  // istegi): sip_evrakno_seri/sira zaten Evrak_No'nun (fn_EvrNoForm) ICINDE biciMLENMIS halde var ama geri
+  // ayristirmak riskli (format garantisi yok) - ham halleri ayrica okunur. sip_satirno + sip_Guid de eklendi:
+  // GERCEK Mikro'da AYNI evrak icinde AYNI stok kodu BIRDEN FAZLA satirda (farkli teslim tarihiyle) gorulebiliyor
+  // (ornek: SPR-715'te SR001.013 uc kez, bkz. CLAUDE.md) - bu yuzden "stok kodu" tek basina bir satiri hedeflemeye
+  // YETMEZ, Guid/satirno saklanir (bkz. mikro-order.js, henuz GERCEK yazmayla DENENMEDI).
+  "s.sip_evrakno_seri AS Evrak_Seri, s.sip_evrakno_sira AS Evrak_Sira, s.sip_satirno AS Satir_No, s.sip_Guid AS Satir_Guid " +
   "FROM SIPARISLER s " +
   "LEFT JOIN STOKLAR st ON st.sto_kod = s.sip_stok_kod " +
   "LEFT JOIN STOKLAR_USER su ON su.Record_uid = st.sto_Guid " +
@@ -82,6 +90,39 @@ const STOK_SQL =
   'st.sto_birim1_agirlik AS [NET GR], su.TAM_BOY AS [TAM BOY] ' +
   'FROM STOKLAR st LEFT JOIN STOKLAR_USER su ON su.Record_uid = st.sto_Guid ' +
   "WHERE st.sto_iptal = 0 AND st.sto_hidden = 0 AND st.sto_kod LIKE '__[0-9][0-9][0-9].[0-9][0-9][0-9]'";
+
+// HAMMADDE DEPO STOGU, SIPARISTEN BAGIMSIZ, CANLI (2026-11-30, kullanici isteği: "mikrodan okuması lazım
+// hammaddeleri siparişlerde yaptığımız gibi" - sureklilik dahili: yeni hammadde geldiğinde yonetici dogrudan
+// Mikro'ya yazacak, biz yalniz OKUYACAGIZ). Mikro'nun KENDI depo-bazinda stok fonksiyonuyla (`fn_Stok_Depo_Dagilim`,
+// GERCEK Mikro'ya karsi salt okuma ile dogrulandi) matematigi birebir AYNI, ama BULK (tum HM% kodlari TEK sorguda,
+// 150+ kod icin ~200-300ms - fonksiyonu kod basina COK YAVAS cagirmak gerekirdi): depo bazinda
+// Giris(tip=0,2'nin giris_depo_no'su) - Cikis(tip=1,2'nin cikis_depo_no'su) = mevcut miktar. STOKLAR'a JOIN
+// hem gercek stok adini verir hem iptal/gizli ya da artik gecerli olmayan bir kodu (STOK_HAREKETLERI'nde eski bir
+// yazim hatasi kalmis olsa bile) elemis olur. RTRIM: STOK_HAREKETLERI'nde bazi kodlarin sonunda bosluk var
+// (gercek veride gorulup dogrulandi), SQL Server karsilastirmada yoksayar ama GROUP BY'in hangi metni
+// temsilci sececegi garanti degil - RTRIM ile deterministik.
+//
+// DUZELTME (2026-12-01, gercek kullanimda bulundu - "HM614.YU23.00XYU16.00 Mikro'da mevcut ama 'kayit yok'
+// diyor" sikayetinden): yukaridaki RTRIM yalniz JOIN karsilastirmasini (ON RTRIM(st.sto_kod)=...) ve ic ice
+// STOK_HAREKETLERI alt sorgularini kapsiyordu - DIS SELECT'teki `st.sto_kod AS stok_kod` (gercekten DONEN,
+// `material_stock`a yazilan deger) RTRIM'SIZDI. STOKLAR.sto_kod gercek Mikro'da sabit genislikte (sondan
+// bosluklu) bir alan oldugu icin (salt okuma ile dogrulandi: "HM614.YU23.00XYU16.00 ", 22 karakter, sonunda
+// bosluk) her STOK_HAREKETLERI girisi olan materyal `material_stock`a SONUNDA BOSLUKLU bir stock_code ile
+// yaziliyordu - gercek Mikro'ya karsi bu makinede alinan 215 satirin 90'i (!) boylece kirli cikti. Bu, HER
+// SONRAKI tam-eslesme aramasini (getMaterialStockByCode, Sayim ekrani, Depo stogu) sessizce bozuyordu: temiz
+// kod asla bu kirli anahtarla eslesmiyor, "kayit yok" diye gorunuyordu - veri eksik degildi, yanlis anahtarla
+// saklanmisti. Duzeltme: DIS SELECT'teki stok_kod da RTRIM'lendi (GROUP BY'daki ifadeyle AYNI olmali, yoksa
+// "GROUP BY listesinde yok" hatasi); bir sonraki "Mikro'dan yenile" eski kirli satirlari KENDILIGINDEN temizler
+// (replaceMaterialStock TAM DEGISTIRME: yeni, temiz anahtar "eklenen" sayilir, eski kirli anahtar bir daha hic
+// "gorulmedigi" icin "kaldirilan" sayilip silinir - bkz. planning-db.js#replaceMaterialStock).
+const MATERIAL_STOCK_SQL =
+  'SELECT RTRIM(st.sto_kod) AS stok_kod, st.sto_isim AS stok_adi, x.depo_no AS depo_no, SUM(x.tutar) AS mevcut FROM (' +
+  "SELECT RTRIM(sth_stok_kod) AS stok_kod, sth_giris_depo_no AS depo_no, sth_miktar AS tutar FROM STOK_HAREKETLERI WHERE sth_iptal = 0 AND sth_tip IN (0,2) AND sth_stok_kod LIKE 'HM%' " +
+  'UNION ALL ' +
+  "SELECT RTRIM(sth_stok_kod), sth_cikis_depo_no, -sth_miktar FROM STOK_HAREKETLERI WHERE sth_iptal = 0 AND sth_tip IN (1,2) AND sth_stok_kod LIKE 'HM%'" +
+  ') x JOIN STOKLAR st ON RTRIM(st.sto_kod) = x.stok_kod ' +
+  'WHERE st.sto_iptal = 0 AND st.sto_hidden = 0 ' +
+  'GROUP BY RTRIM(st.sto_kod), st.sto_isim, x.depo_no';
 
 export class Mikro {
   /** @param {{planning: import('./planning.js').Planning, client: import('./mikro-client.js').MikroClient}} deps */
@@ -142,9 +183,24 @@ export class Mikro {
       const stokResult = importParsed(this.#db, stokParsed, 'isemri', { filename: 'MikroAPI · STOKLAR', by, now }, { encoding: 'mikro-api', delimiter: null });
       accumulate(totals, changes, stokResult);
 
-      const last = { at: now, by, rows: mikroRows.length + stokRows.length, totals };
+      // Hammadde depo stogu, CANLI (bkz. dosya basi MATERIAL_STOCK_SQL) - "material_stock"u (Depo stoğu sekmesi)
+      // Kaynak klasorune (Excel) PARALEL besler; depotNos = sorgunun bu calismada GORDUGU depolar, gormedigi
+      // depoyu (ornek: Excel'in Fiili/Gecici'si disinda, hic hareketi olmayan bir depo) silmez.
+      const depoRows = await this.client.sqlQuery(MATERIAL_STOCK_SQL, { now: new Date(now) });
+      const depoNos = [...new Set(depoRows.map((r) => Number(r.depo_no)))];
+      // r.stok_kod savunmaci olarak da trim'lenir (SQL metni RTRIM'li olsa bile - bkz. MATERIAL_STOCK_SQL yorumu,
+      // 2026-12-01 bulgusu): STOKLAR.sto_kod sabit genislikte, sondan bosluklu bir alan; bu ikinci bir koruma katmani,
+      // asil duzeltme SQL'de ama buradaki trim gelecekte SQL yeniden bozulsa/degisse bile stock_code'u temiz tutar.
+      const stokRowsForDb = depoRows.map((r) => ({
+        stockCode: String(r.stok_kod).trim(), depotNo: Number(r.depo_no), materialKey: materialKey(r.stok_kod),
+        name: r.stok_adi == null ? null : String(r.stok_adi).trim(), onHandKg: Number(r.mevcut),
+      }));
+      const depoResult = this.#db.replaceMaterialStock(stokRowsForDb, { depotNos: depoNos, now });
+      accumulate(totals, changes, { format: 'stok', ...depoResult });
+
+      const last = { at: now, by, rows: mikroRows.length + stokRows.length + depoRows.length, totals };
       this.#db.setSetting(SETTING_LAST, JSON.stringify(last));
-      return { source: 'mikro', at: now, totals, changes, rows: mikroRows.length + stokRows.length, warnings: [...result.warnings, ...stokResult.warnings] };
+      return { source: 'mikro', at: now, totals, changes, rows: mikroRows.length + stokRows.length + depoRows.length, warnings: [...result.warnings, ...stokResult.warnings] };
     } finally {
       this.busy = false;
     }

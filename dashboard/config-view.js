@@ -6,7 +6,7 @@
  * surucu listede gorunur ama SECILEMEZ - musteriye tutulamayacak soz verilmesin.
  */
 import { escapeHtml, num } from './format.js';
-import { authDisabled } from './auth-view.js';
+import { authDisabled, isAdmin } from './auth-view.js';
 import { renderUsers } from './users-view.js';
 import { renderRoles } from './roles-view.js';
 
@@ -21,12 +21,21 @@ let draft = null;
 let config = null;
 let dirty = false;
 let message = null;
+/**
+ * Bakim > "Otomatik tik" anahtari (2026-11-24, kullanici istegi): bu ekrana TASINDI - Planlama'nin Bakim
+ * sekmesinin ayri bir "Ayarlar"i yok, yonetici ayarlarinin tek yeri burasi (bkz. CLAUDE.md §6 "Bakim: otomatik
+ * tik"). Backend ucu ayni (`/api/planning/maintenance/auto-tick`), yalniz kontrol Telemetri Ayarlar'da.
+ * null = henuz yuklenmedi/basarisiz oldu (bir sonraki renderConfig'de tekrar denenir); yukleme basarisizligi
+ * `config` gibi KALICI olarak ONBELLEKLENMEZ.
+ */
+let autoTick = null;
 
 export function resetConfigView() {
   draft = null;
   config = null;
   dirty = false;
   message = null;
+  autoTick = null;
 }
 
 export async function renderConfig(host, onSaved) {
@@ -39,6 +48,11 @@ export async function renderConfig(host, onSaved) {
       host.innerHTML = `<p class="notice">Ayarlar alınamadı: ${escapeHtml(err.message)}</p>`;
       return;
     }
+  }
+  // Bakim'daki "Otomatik tik" ayari burada: Planlama uygulamasinin kendi Ayarlar'i yok, tek yonetici ayarlari
+  // sayfasi bu (bkz. yukaridaki autoTick yorumu). Basarisizlik KALICI onbelleklenmez - bir sonraki cagrida tekrar denenir.
+  if (autoTick === null && isAdmin()) {
+    try { autoTick = (await fetch('/api/planning/maintenance/auto-tick').then((r) => r.json())).enabled; } catch { /* tekrar denenir */ }
   }
 
   const selectable = config.drivers.filter((d) => d.selectable);
@@ -82,6 +96,14 @@ export async function renderConfig(host, onSaved) {
     '<p class="hint">Sürücüsü boş bırakılan tezgah <code>defaults.driverId</code> ' +
     `(<b>${escapeHtml(defaultDriver)}</b>) kullanır. IP\'ler kablo çekimi sırasında doldurulacak.</p>` +
     '</section>' +
+
+    // Bakim > "Otomatik tik": Planlama'nin Bakim sekmesinin kendi Ayarlar'i yok, bu yuzden yonetici anahtari
+    // burada (2026-11-24, kullanici istegi). Ayarlanamadiysa (`autoTick === null`) kutu devre disi gosterilir.
+    (isAdmin()
+      ? '<section class="dt-block"><div class="dt-block-head"><h3>Bakım</h3></div>' +
+        `<p class="hint"><label class="chk"><input type="checkbox" data-role="auto-tick"${autoTick ? ' checked' : ''}${autoTick === null ? ' disabled' : ''}> ` +
+        'Otomatik tik (periyodu gelince sistem her makine için rastgele bir saatte kendisi tik atar)</label></p></section>'
+      : '') +
 
     // Roller ve hesaplar. Giris sistemi kapaliysa (gelistirme) hesap yonetimi anlamsiz.
     (authDisabled() ? '' : '<section class="dt-block" data-role="roles"></section><section class="dt-block" data-role="users"></section>');
@@ -230,6 +252,22 @@ function wire(host, onSaved) {
       draft[i].controllerModel = '';
       renderConfig(host, onSaved);
     }
+  });
+
+  host.addEventListener('change', async (ev) => {
+    if (ev.target.dataset?.role !== 'auto-tick') return;
+    const box = ev.target;
+    const next = box.checked;
+    box.disabled = true;
+    try {
+      const res = await fetch('/api/planning/maintenance/auto-tick', {
+        method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled: next }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error ?? `Hata (HTTP ${res.status})`);
+      autoTick = next;
+    } catch (e) { box.checked = !next; window.alert(`Kaydedilemedi: ${e.message}`); }
+    box.disabled = false;
   });
 
   host.addEventListener('click', async (ev) => {

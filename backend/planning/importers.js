@@ -21,6 +21,7 @@ import { cleanCode, customerCodeFromName, firstToken, foldTr, headerKey, isScien
 import { findGkkHeader } from './gkk.js';
 import { findApprovalHeader } from './first-approval.js';
 import { materialKey } from './material.js';
+import { MERKEZ_DEPO_NO, GECICI_DEPO_NO } from './product-depot.js';
 
 export class ImportError extends Error {
   /** @param {string} message @param {number} [status] @param {string|null} [code] 'unrecognized': dosya/sayfa hicbir bilinen bicime uymuyor (kaynak klasorunde "atlandi") */
@@ -208,6 +209,12 @@ function importSiparis(db, parsed, ctx) {
       seen.set(base, n);
 
       const material = cell(idx, row, 'HM') || null;
+      // Mikro'nun kendi satir kimlikleri (yalniz MikroAPI kaynagindan gelir - Excel/CSV'de bu basliklar hic
+      // yok, cell() '' doner; bos string'i null'a cevirmek SART, yoksa "" degeri gercek bir evrak_seri sanilir).
+      const evrakSeri = cell(idx, row, 'EVRAKSERI') || null;
+      const evrakSira = parseNumber(cell(idx, row, 'EVRAKSIRA'), { integer: true });
+      const satirNo = parseNumber(cell(idx, row, 'SATIRNO'), { integer: true });
+      const mikroGuid = cell(idx, row, 'SATIRGUID') || null;
       const line = {
         lineKey: `${base}|${n}`, source: 'csv', docNo, docKey: looseKey(docNo), customer, customerKey: foldTr(customer),
         custOrderNo, custOrderKey: looseKey(custOrderNo), codeKey, stockCode: code,
@@ -215,6 +222,7 @@ function importSiparis(db, parsed, ctx) {
         shipped: parseNumber(cell(idx, row, 'SEVKEDILENMIKTAR'), { integer: true }),
         remaining: parseNumber(cell(idx, row, 'KALANMIKTAR'), { integer: true }),
         dueDate: parseDate(cell(idx, row, 'TEYITEDILENTARIH')), material,
+        evrakSeri, evrakSira, satirNo, mikroGuid,
       };
       const outcome = db.upsertLine(line, batchId);
       tally[outcome] += 1;
@@ -293,8 +301,11 @@ function importSiparis(db, parsed, ctx) {
 /* ----------------------------------------------------------- depo hammadde stogu (F) */
 
 /**
- * Mikro'nun hammadde stok sorgusu (Stok_Kod, Stok_Adi, Fiili_Stok, Gecici_Stok, Net_Agirlik, Dara): depodaki EN SON goruntu, TAM
- * DEGISTIRME (gecmis tutulmaz; `db.replaceMaterialStock` dosyada olmayan kodu siler). Ayni kod sayfada tekrarlarsa son satir kazanir.
+ * Mikro'nun hammadde stok sorgusu (Stok_Kod, Stok_Adi, Fiili_Stok, Gecici_Stok, Net_Agirlik, Dara): depodaki EN SON goruntu.
+ * `material_stock` artik PER DEPO (bkz. planning-db.js) - bu dosyanin IKI depo sutunu (Fiili_Stok, Gecici_Stok) MERKEZ(1)/
+ * GECICI(2) depolarina AYRI satir olarak yazilir, yalniz BU IKI depo icin TAM DEGISTIRME (digerlerine - MikroAPI'nin canli
+ * sorgusunun kapsayabilecegi Hurda/Rezerv/Karantina gibi - DOKUNULMAZ, bkz. replaceMaterialStock). Net_Agirlik/Dara artik
+ * OKUNMUYOR (hicbir yerde kullanilmiyordu, 2026-11-30'da temizlendi). Ayni kod sayfada tekrarlarsa son satir kazanir.
  */
 function importMaterialStock(db, parsed, ctx) {
   const idx = indexOf(parsed.headers);
@@ -310,12 +321,16 @@ function importMaterialStock(db, parsed, ctx) {
     byCode.set(stockCode, {
       stockCode, materialKey: materialKey(stockCode), name: cell(idx, row, 'STOKADI') || null,
       onHandKg: parseNumber(cell(idx, row, 'FIILISTOK')), pendingKg: parseNumber(cell(idx, row, 'GECICISTOK')),
-      netKg: parseNumber(cell(idx, row, 'NETAGIRLIK')), tareKg: parseNumber(cell(idx, row, 'DARA')),
     });
   }
   if (byCode.size === 0) warnings.add('Dosyada hiç hammadde stok satırı bulunamadı (Stok_Kod sütunu boş).');
 
-  const { added, updated, unchanged, removed } = db.replaceMaterialStock([...byCode.values()], { now: ctx.now });
+  const rows = [];
+  for (const r of byCode.values()) {
+    rows.push({ stockCode: r.stockCode, depotNo: MERKEZ_DEPO_NO, materialKey: r.materialKey, name: r.name, onHandKg: r.onHandKg });
+    if (r.pendingKg != null) rows.push({ stockCode: r.stockCode, depotNo: GECICI_DEPO_NO, materialKey: r.materialKey, name: r.name, onHandKg: r.pendingKg });
+  }
+  const { added, updated, unchanged, removed } = db.replaceMaterialStock(rows, { depotNos: [MERKEZ_DEPO_NO, GECICI_DEPO_NO], now: ctx.now });
   return { totalRows, skipped, added, updated, unchanged, removed };
 }
 

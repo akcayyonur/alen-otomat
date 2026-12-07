@@ -111,6 +111,34 @@ export class MikroOrders {
   configured() { return this.client.configured(); }
 
   /**
+   * `previewCreateOrder` (yeni evrak, `SiparisKaydetV2`) ile `previewUpdateOrderLine` (var olan satır,
+   * `SiparisDuzeltV2`) ORTAK olan satır alt kümesi — iki uç kasıtlı olarak FARKLI şemalar (`SiparisDuzeltV2`
+   * `sip_harekettipi`/`sip_doviz_cinsi`/`sip_belgeno`/`sip_opno` hiç almıyor, bkz. `previewUpdateOrderLine`'ın
+   * kendi yorumu), bu yüzden yalnız ORTAK alt küme burada toplanır; her çağıran kendi şemaya özel alanları
+   * (ve `sip_tarih`/`sip_evrakno_*`'ı, ikisinde farklı hesaplandığı için) kendisi ekler (2026-11-26, kod
+   * incelemesinde bulunan tekrarı gidermek için çıkarıldı — `sip_tutar`/`sip_b_fiyat` hesabının iki ayrı
+   * kopyada sessizce birbirinden ayrılması riskini kapatır).
+   */
+  #sharedLineFields({ stockCode, customerCode, qty, dueDateMs, unitPriceValue }) {
+    const fiyat = unitPrice(unitPriceValue);
+    const miktar = orderQty(qty);
+    return {
+      sip_stok_kod: stockCodeOf(stockCode),
+      sip_musteri_kod: customerCodeOf(customerCode),
+      sip_miktar: miktar,
+      sip_birim_pntr: SIP_BIRIM_PNTR,
+      sip_tip: SIP_TIP_TALEP,
+      sip_cins: SIP_CINS_NORMAL,
+      sip_depono: MERKEZ_DEPO_NO,
+      sip_vergi_pntr: SIP_VERGI_PNTR,
+      sip_vergisiz_fl: false,
+      sip_teslim_tarih: dueDateMs != null ? isoDate(dueDateMs) : undefined,
+      sip_b_fiyat: fiyat,
+      sip_tutar: round(fiyat * miktar, 2),
+    };
+  }
+
+  /**
    * Bu Alen stok kodunu EN SON sipariş eden gerçek müşteri — SIPARISLER geçmişinden, GÜVENİLİR kaynak
    * (bkz. dosya başı). Hiç sipariş geçmişi yoksa `null` döner (ilk kez sipariş edilen ürün): çağıran
    * `searchCustomers` ile elle seçime düşer.
@@ -173,42 +201,81 @@ export class MikroOrders {
    */
   previewCreateOrder({ customerCode, items, custOrderNo, orderDateMs, note, odemePlanNo, docSeri, docSira } = {}, { now = Date.now() } = {}) {
     if (!Array.isArray(items) || items.length === 0) throw new PlanningError('En az bir kalem (ürün) olmalı.', 400, 'no-items');
-    const musteri = customerCodeOf(customerCode);
     const belgeno = custOrderNo ? text(custOrderNo, 'Müşteri sipariş no', 50) : undefined;
     const tarih = isoDate(orderDateMs ?? now);
     const opno = odemePlanNo != null ? Number(odemePlanNo) : undefined;
     const seri = docSeri || undefined;
     const sira = docSira != null ? Number(docSira) : undefined;
-    const satirlar = items.map((it) => {
-      const fiyat = unitPrice(it.unitPriceValue);
-      const miktar = orderQty(it.qty);
-      return {
-        sip_stok_kod: stockCodeOf(it.stockCode),
-        sip_musteri_kod: musteri,
-        sip_miktar: miktar,
-        sip_birim_pntr: SIP_BIRIM_PNTR,
-        sip_tip: SIP_TIP_TALEP,
-        sip_cins: SIP_CINS_NORMAL,
-        sip_harekettipi: SIP_HAREKETTIPI_STOK,
-        sip_depono: MERKEZ_DEPO_NO,
-        sip_vergi_pntr: SIP_VERGI_PNTR,
-        sip_vergisiz_fl: false,
-        sip_doviz_cinsi: '0',
-        sip_tarih: tarih,
-        sip_teslim_tarih: it.dueDateMs != null ? isoDate(it.dueDateMs) : undefined,
-        sip_belgeno: belgeno,
-        sip_b_fiyat: fiyat,
-        sip_tutar: round(fiyat * miktar, 2),
-        sip_opno: opno,
-        sip_evrakno_seri: seri,
-        sip_evrakno_sira: sira,
-      };
-    });
+    const satirlar = items.map((it) => ({
+      ...this.#sharedLineFields({ stockCode: it.stockCode, customerCode, qty: it.qty, dueDateMs: it.dueDateMs, unitPriceValue: it.unitPriceValue }),
+      sip_harekettipi: SIP_HAREKETTIPI_STOK,
+      sip_doviz_cinsi: '0',
+      sip_tarih: tarih,
+      sip_belgeno: belgeno,
+      sip_opno: opno,
+      sip_evrakno_seri: seri,
+      sip_evrakno_sira: sira,
+    }));
     const body = wrapEvrak(satirlar, text(note, 'Not', 200));
     return {
       kind: 'siparis-olustur', endpoint: 'SiparisKaydetV2', body, writeEnabled: this.writeEnabled(),
       assumed: [
         'sip_evrakno_seri/sip_evrakno_sira: nextOrderDocNo() okuyup göndermek ile GERÇEKTEN yazmak arasındaki kısa pencerede aynı anda iki gönderim olursa (ikisi de ayni MAX+1\'i okursa) çakışma hiç denenmedi — düşük hacimli, elle onaylı süreçte gerçek bir risk değil.',
+      ],
+    };
+  }
+
+  /**
+   * Var olan bir sipariş SATIRINI günceller (`SiparisDuzeltV2`) — YENİ evrak AÇMAZ. ARAŞTIRILDI (2026-11-24,
+   * kullanıcı isteği: "revizyon diye işaretleyip tuşa basınca yeni sipariş oluşturuyor ama aslında var olan
+   * siparişte gidip değişiklik yapmasını istiyoruz"), **GERÇEK MİKRO'YA KARŞI HENÜZ DENENMEDİ.**
+   *
+   * Mikro'nun resmi `SiparisDuzeltV2` şeması (apidocs.mikro.com.tr, ham `.md`, 2026-11-24) `SiparisKaydetV2`
+   * ile BENZER (`evraklar[].satirlar[]`, aynı `sip_*` önekli alanlar, `nestInMikro:true`) ama DAHA DAR:
+   * `sip_opno`/`sip_harekettipi`/`sip_doviz_cinsi`/`sip_belgeno` şemada hiç GEÇMİYOR (dokümantasyonun eksik
+   * mi yoksa bu alanların değiştirilemez mi olduğu BELİRSİZ — `StokKaydetV2`/`KayitKaydetV2`'de de
+   * dokümantasyon eksikti, `user_tablo` gibi çalışan ama dokümante olmayan alanlar vardı, bkz. dosya başı).
+   * Hedef EVRAK `sip_evrakno_seri`+`sip_evrakno_sira` ile belirtiliyor — **ama HANGİ SATIRI güncelleyeceği
+   * BELİRSİZ**: şemada ne `sip_satirno` ne `sip_Guid` var, yalnız `sip_stok_kod`. GERÇEK Mikro verisinde
+   * (salt okuma ile doğrulandı, 2026-11-24) AYNI evrak içinde AYNI stok kodu BİRDEN FAZLA satırda, FARKLI
+   * teslim tarihleriyle görülebiliyor (örnek: SPR-715'te SR001.013 tam ÜÇ kez) — `sip_stok_kod` tek başına
+   * bu durumda hangi satırı hedeflediğini AYIRT EDEMEZ (hepsini mi günceller, ilkini mi, hata mı verir —
+   * BİLİNMİYOR). `order_lines`'a eklenen `evrak_seri`/`evrak_sira`/`satir_no`/`mikro_guid` (bkz. `mikro.js`,
+   * `planning-db.js`) bu yüzden gönderime HENÜZ KATILMIYOR — yalnız TEŞHİS/gelecekteki bir çözüm için saklanıyor.
+   *
+   * **KENDİ TARAFIMIZDAKİ belirsizlik AYRI bir şey ve ÇÖZÜLDÜ (2026-11-24, kullanıcının kendi tarifi: "aynı
+   * ürün olması aynı demek değil, terminleri veya adetleri farklı olabilir" — bkz. `incoming-orders.js`
+   * `#findExistingLine`): aynı (müşteri sipariş no, stok kodu) için birden fazla `order_lines` satırı varsa
+   * ÖNCE teslim tarihine, o da aynıysa ADETE bakılarak alt kırılıma inilir; hâlâ ayırt edilemiyorsa (aynı tarih
+   * VE aynı adet) iki satır GERÇEKTEN birbirinin kopyasıdır, hangisi seçilirse seçilsin sonuç aynıdır. Bu,
+   * HANGİ `order_lines` satırının "var olan kayıt" sayılacağını (karşılaştırma/`existingQty` için) güvenilir
+   * kılar — ama Mikro'nun KENDİ `SiparisDuzeltV2`'si hâlâ yalnız `sip_stok_kod` aldığı için, genuinely
+   * birden fazla FARKLI (tarih/adet AYRI) satır varken API'nin gerçekte hangisini güncelleyeceği hâlâ
+   * BİLİNMİYOR — yalnız "iki satır tamamen özdeşse fark etmez" durumu artık güvenle ele alınıyor.
+   *
+   * **Bu fonksiyon yalnız ÖNİZLEME kurar** (`previewCreateOrder` ile AYNI "kur/doğrula, `send()` çağrılmadıkça
+   * ağa gitmez" deseni). Projedeki HER yeni Mikro yazma türünde olduğu gibi (bkz. CLAUDE.md "G aşaması",
+   * "sarfiyat"...) **ilk gerçek deneme yönetici ile BİRLİKTE, küçük/geri alınabilir, DUPLIKE OLMAYAN tek bir
+   * satırla yapılmalı** — çok satırlı bir evrakta (SPR-715 gibi 27 satır) yanlış/hepsini güncelleme riski
+   * teorik değil, gerçek veriyle gösterildi.
+   * @param {{evrakSeri, evrakSira, stockCode, customerCode, qty, dueDateMs?, unitPriceValue?, note?}} input
+   */
+  previewUpdateOrderLine({ evrakSeri, evrakSira, stockCode, customerCode, qty, dueDateMs, unitPriceValue, note } = {}) {
+    if (!evrakSeri || !Number.isFinite(Number(evrakSira))) throw new PlanningError('Güncellenecek evrak seri/sıra bilgisi eksik.', 400, 'no-evrak');
+    const satirlar = [{
+      ...this.#sharedLineFields({ stockCode, customerCode, qty, dueDateMs, unitPriceValue }),
+      sip_tarih: isoDate(Date.now()),
+      sip_evrakno_seri: evrakSeri,
+      sip_evrakno_sira: Number(evrakSira),
+    }];
+    const body = wrapEvrak(satirlar, text(note, 'Not', 200));
+    return {
+      kind: 'siparis-guncelle', endpoint: 'SiparisDuzeltV2', body, writeEnabled: this.writeEnabled(),
+      assumed: [
+        `Hedef SPR-${evrakSira} evrakının İÇİNDEKİ hangi satırı güncelleyeceği şemada (sip_satirno/sip_Guid yok) belirsiz; ` +
+          'aynı evrakta aynı stok kodu birden fazla satırda (farklı teslim tarihiyle) varsa GERÇEK davranış bilinmiyor.',
+        'sip_opno/sip_harekettipi/sip_doviz_cinsi/sip_belgeno bu uçta hiç gönderilmiyor (dokümanda yok) — mevcut değerlerinin korunduğu VARSAYILIYOR, doğrulanmadı.',
+        'GERÇEK MİKRO\'YA KARŞI HENÜZ HİÇ DENENMEDİ: ilk deneme yönetici ile birlikte, küçük ve geri alınabilir bir satırla yapılmalı.',
       ],
     };
   }

@@ -12,7 +12,7 @@
  */
 import { escapeHtml } from './format.js';
 import { api, post } from './lib-common.js';
-import { cellText, fmtNum, dateTimeText, openModal, chip, rememberedPerson, sectionClosed } from './planning-common.js';
+import { cellText, fmtNum, dateTimeText, openModal, chip, rememberedPerson, sectionClosed, printModal } from './planning-common.js';
 import { openMeasureSheet } from './planning-measure.js';
 
 /** Kartın işlem satırları (backend/planning/card-steps.js ile AYNI liste; `card-steps.test.js` eşitliği sınar). */
@@ -22,6 +22,21 @@ export const CARD_STEPS = Object.freeze([
   Object.freeze({ key: 'anneal', label: 'TAVLAMA', to: 'Tavlamaya gidecek', done: 'Tavlandı' }),
 ]);
 const emptySteps = () => Object.fromEntries(CARD_STEPS.flatMap((s) => [[`${s.key}To`, false], [`${s.key}Done`, false]]));
+
+/**
+ * "Hata sebebi / Yeniden işlem adedi / Hurda adedi" alan üçlüsü — kart basma formunda (henüz kaydedilmemiş `st`
+ * state'i) ve "Sorun bildir/düzenle…" penceresinde (var olan kasa kaydı) AYNI üç alan, yalnız değer kaynağı
+ * farklı; ikisi de bu fonksiyonu çağırır (2026-11-26, kod incelemesinde bulunan tekrarı gidermek için çıkarıldı).
+ * @param {{issueReason?: string|null, reworkQty?: string|number|null, scrapQty?: string|number|null}} values
+ */
+function issueFieldsHtml(values) {
+  const v = (x) => (x == null ? '' : String(x));
+  return (
+    `<label class="fld"><span>Hata sebebi</span><textarea name="issueReason" maxlength="300" rows="2">${escapeHtml(v(values.issueReason))}</textarea></label>` +
+    `<label class="fld"><span>Yeniden işlem adedi</span><input name="reworkQty" type="number" min="0" step="1" value="${escapeHtml(v(values.reworkQty))}"></label>` +
+    `<label class="fld"><span>Hurda adedi</span><input name="scrapQty" type="number" min="0" step="1" value="${escapeHtml(v(values.scrapQty))}"></label>`
+  );
+}
 
 /** İşaretli kutuların okunur metni ("Yıkamaya gidecek · Kurutuldu"); hiçbiri işaretli değilse boş. */
 export const stepsText = (steps) => (steps ? CARD_STEPS.flatMap((s) => [steps[`${s.key}To`] ? s.to : null, steps[`${s.key}Done`] ? s.done : null]).filter(Boolean).join(' · ') : '');
@@ -62,9 +77,12 @@ function rejectRow(on) {
 }
 
 /**
- * Kart: 7 alanlı tablo + 3 işlem satırı (yıkama, kurutma, tavlama) + ÜRÜN RET kutusu. `cardNo` yoksa (önizleme) "basılınca verilir" yazılır.
+ * Kart: 7 alanlı tablo + 3 işlem satırı (yıkama, kurutma, tavlama) + ÜRÜN RET kutusu + problem olduğunda yazılan
+ * 3 alan (hata sebebi, yeniden işlem adedi, hurda adedi; 2026-11-24, kullanıcı isteği — boşsa boş satır olarak basılır,
+ * usta sorunu daha sonra "Sorun bildir/düzenle…" ile de kaydedebilir). `cardNo` yoksa (önizleme) "basılınca verilir" yazılır.
  * @param {{cardNo?: string|null, stockCode?: string|null, customerCode?: string|null, machineId?: string|null, woNo?: string|null,
- *          gkkReportNo?: string|null, firstApprovalNo?: string|null, issuedAt?: number|null, closedAt?: number|null, state?: string}} c
+ *          gkkReportNo?: string|null, firstApprovalNo?: string|null, issuedAt?: number|null, closedAt?: number|null, state?: string,
+ *          issueReason?: string|null, reworkQty?: number|null, scrapQty?: number|null}} c
  */
 export function cardHtml(c) {
   const machineNo = (/(\d+)\s*$/.exec(c.machineId ?? '') ?? [])[1];
@@ -83,19 +101,17 @@ export function cardHtml(c) {
     row('İLK ONAY NO', plain(c.firstApprovalNo)) +
     stepRows(c.steps ?? emptySteps()) +
     rejectRow(!!c.reject) +
+    row('HATA SEBEBİ', plain(c.issueReason)) +
+    row('YENİDEN İŞLEM ADEDİ', c.reworkQty == null ? '' : plain(c.reworkQty)) +
+    row('HURDA ADEDİ', c.scrapQty == null ? '' : plain(c.scrapQty)) +
     '</tbody></table>' +
     `<p class="pl-c-foot">EYS.FR.001 · Sistemden basıldı ${escapeHtml(new Date(when).toLocaleString('tr-TR', { hour12: false }))}${c.state === 'iptal' ? ' · İPTAL EDİLDİ' : ''}</p>` +
     '</div>'
   );
 }
 
-/** Tarayıcının yazdır penceresini açar (yalnız kart basılır; A5 dikey). */
-function printNow() {
-  document.body.classList.add('pl-printing');
-  const done = () => { document.body.classList.remove('pl-printing'); window.removeEventListener('afterprint', done); };
-  window.addEventListener('afterprint', done);
-  window.print();
-}
+/** Tarayıcının yazdır penceresini açar (yalnız kart basılır; A5 dikey). Ortak `printModal()` (planning-common.js) ile AYNI. */
+const printNow = printModal;
 
 /**
  * ÜRÜN TANITIM KARTI BAS: iş emrinin kartını önizler; "Kartı oluştur ve yazdır" ile kasa kaydı + kart numarası verilir ve yazdırma açılır.
@@ -131,8 +147,12 @@ export async function openIssueCard(woNo, onDone = null) {
     card: null, gkk: w.gkkReportNo ?? '', busy: false, error: null, reject: false,
     ekIslem: hasDefault ? 'var' : null,
     steps: { ...emptySteps(), washTo: dflt.washTo, dryTo: dflt.dryTo, annealTo: dflt.annealTo },
+    issueReason: '', reworkQty: '', scrapQty: '',
   };
-  const preview = () => ({ cardNo: null, stockCode: w.stockCode, customerCode: w.customerCode, machineId: w.machineId, woNo: w.no, gkkReportNo: st.gkk, firstApprovalNo: w.firstApprovalNo, steps: st.steps, reject: st.reject });
+  const preview = () => ({
+    cardNo: null, stockCode: w.stockCode, customerCode: w.customerCode, machineId: w.machineId, woNo: w.no, gkkReportNo: st.gkk, firstApprovalNo: w.firstApprovalNo,
+    steps: st.steps, reject: st.reject, issueReason: st.issueReason, reworkQty: st.reworkQty === '' ? null : st.reworkQty, scrapQty: st.scrapQty === '' ? null : st.scrapQty,
+  });
 
   /**
    * İşlem kutuları: "Ek işlem var mı?" (VAR/YOK, zorunlu bir ayrı alan — AŞAĞIDAKİ YIKAMA/KURUTMA/TAVLAMA
@@ -149,7 +169,10 @@ export async function openIssueCard(woNo, onDone = null) {
         `<label class="pl-steps-opt"><input type="checkbox" name="${s.key}Done"${st.steps[`${s.key}Done`] ? ' checked' : ''}> ${escapeHtml(s.done)}</label></div>`).join('') +
       '<div class="pl-steps-row pl-steps-reject"><b>ÜRÜN RET</b>' +
       `<label class="pl-steps-opt"><input type="checkbox" name="reject"${st.reject ? ' checked' : ''}> Ürün ret edildi (paketlemeye gitmez)</label></div>` +
-      '<p class="hint" data-role="steps-hint"></p></fieldset>';
+      '<p class="hint" data-role="steps-hint"></p>' +
+      '<p class="hint"><b>Problem olduğunda (varsa) aşağıya yazın</b> — boşsa kartta boş çıkar, kart basıldıktan sonra da "Sorun bildir/düzenle…" ile girilebilir.</p>' +
+      issueFieldsHtml(st) +
+      '</fieldset>';
   };
   /** Aynı işlem için hem "gidecek" hem "yapıldı" işaretliyse uyarır (engellemez); ek işlem henüz seçilmediyse zorunlu olduğunu hatırlatır. */
   const stepsHint = () => [
@@ -166,6 +189,7 @@ export async function openIssueCard(woNo, onDone = null) {
         : `<div class="notice"><b class="mono">${escapeHtml(st.card.cardNo)}</b> basıldı. Kartı kasaya atın ve kasayı paketlemeye gönderin.</div>`) + `${warningsList(st.card.warnings)}` +
         '<div class="dt-actions"><button type="button" class="icon-btn btn-primary" data-act="print">Yeniden yazdır</button>' +
         '<button type="button" class="icon-btn" data-act="sheet">Ölçü kontrol föyünü yazdır…</button>' +
+        '<button type="button" class="icon-btn" data-act="report-issue">Sorun bildir/düzenle…</button>' +
         '<button type="button" class="icon-btn" data-act="void">Yanlış basıldı: iptal et…</button>' +
         '<button type="button" class="icon-btn" data-act="close">Kapat</button></div>'
       : '<p class="hint">Kartta bu alanlar basılır. Kasa dolduysa kartı oluşturun, kasaya atın. Kasa yıkamaya, kurutmaya ya da tavlamaya gidecekse veya bu işlemler yapıldıysa aşağıdan işaretleyin.</p>' +
@@ -197,16 +221,25 @@ export async function openIssueCard(woNo, onDone = null) {
     if (hint) hint.textContent = stepsHint();
   });
   m.body.addEventListener('input', (ev) => {
-    if (ev.target.name !== 'gkk') return;
-    st.gkk = ev.target.value;
-    const cell = m.body.querySelector('.pl-c-gkk');
-    if (cell) cell.textContent = st.gkk.trim() === '' ? ' ' : st.gkk;
+    const name = ev.target.name;
+    if (name === 'gkk') {
+      st.gkk = ev.target.value;
+      const cell = m.body.querySelector('.pl-c-gkk');
+      if (cell) cell.textContent = st.gkk.trim() === '' ? ' ' : st.gkk;
+      return;
+    }
+    if (name === 'issueReason' || name === 'reworkQty' || name === 'scrapQty') {
+      st[name] = ev.target.value;
+      const card = m.body.querySelector('[data-role="card"]');
+      if (card) card.innerHTML = cardHtml(preview());
+    }
   });
   m.body.addEventListener('click', async (ev) => {
     const act = ev.target.closest('[data-act]')?.dataset.act;
     if (act === 'close') { m.close(); return; }
     if (act === 'print') { printNow(); return; }
     if (act === 'sheet' && st.card) { m.close(); openMeasureSheet(st.card.id); return; }
+    if (act === 'report-issue' && st.card) { openCrateIssueDialog(st.card, (updated) => { st.card = updated; draw(); }); return; }
     if (act === 'issue' && !st.busy) {
       st.busy = true;
       st.error = null;
@@ -214,12 +247,20 @@ export async function openIssueCard(woNo, onDone = null) {
       try {
         const gkk = st.gkk.trim();
         st.card = await post(`/api/planning/work-orders/${encodeURIComponent(woNo)}/cards`, {
-          person: rememberedPerson(), steps: st.steps, reject: st.reject, ...(gkk !== '' && gkk !== (w.gkkReportNo ?? '') ? { gkkReportNo: gkk } : {}),
+          person: rememberedPerson(), steps: st.steps, reject: st.reject,
+          issueReason: st.issueReason, reworkQty: st.reworkQty, scrapQty: st.scrapQty,
+          // "Ek işlem var mı?" VAR işaretlenince ürün kartına KALICI yazılır (2026-12-03, kullanıcı kararı,
+          // bkz. CLAUDE.md §6 "Verimlilik ek işlem düzeltmesi"); "Yok" GÖNDERİLMEZ (var olan işareti SİLMEZ, sunucu da "hayır" gönderilmesini hiçbir şeye saymaz).
+          ...(st.ekIslem === 'var' ? { hasExtraProcess: true } : {}),
+          ...(gkk !== '' && gkk !== (w.gkkReportNo ?? '') ? { gkkReportNo: gkk } : {}),
         });
         onDone?.(st.card);
         st.busy = false;
         draw();
-        setTimeout(printNow, 80); // kart çizildikten sonra yazdır
+        // DOGRUDAN cagrilir, setTimeout ile DEGIL (2026-11-25). iPhone/Safari'de hala sorunlu olabilir - bkz.
+        // planning-common.js printModal()'daki ve CLAUDE.md "Mobilde otomatik yazdirma" bolumundeki not: bir
+        // onceki duzeltme denemesi (dialog'u non-modal'a indirme) GERI ALINDI, baska bir bozukluk cikardi.
+        printNow();
       } catch (err) {
         st.busy = false;
         st.error = `Kart basılamadı: ${err.message}`;
@@ -239,6 +280,40 @@ export async function openIssueCard(woNo, onDone = null) {
   });
 }
 
+/**
+ * Kasada PROBLEM bildir/düzelt (2026-11-24, kullanıcı isteği): hata sebebi, yeniden işlem adedi, hurda adedi —
+ * üçü de isteğe bağlı, kart basıldıktan SONRA da açılır (çoğu zaman sorun vardiya değişince fark edilir). Boş
+ * bırakılan alan TEMİZLENİR (form mevcut değerle dolu açılır, kısmi gönderim yok).
+ * @param {{id:number, cardNo:string, issueReason?:string|null, reworkQty?:number|null, scrapQty?:number|null}} crate
+ * @param {(updated: object) => void} [onUpdated]
+ */
+export function openCrateIssueDialog(crate, onUpdated = null) {
+  const m = openModal({ title: `${crate.cardNo} · sorun bildir` });
+  m.body.innerHTML =
+    '<p class="hint">Problem olduğunda (sıkı/gevşek geçen mastar, kusurlu parça…) buraya yazın; boş bırakılan alan temizlenir.</p>' +
+    issueFieldsHtml(crate) +
+    '<p class="notice notice-sim" data-role="err" hidden></p>' +
+    '<div class="dt-actions"><button type="button" class="icon-btn" data-act="close">Vazgeç</button><button type="button" class="icon-btn btn-primary" data-act="save">Kaydet</button></div>';
+  const err = m.body.querySelector('[data-role="err"]');
+  m.body.addEventListener('click', async (ev) => {
+    const act = ev.target.closest('[data-act]')?.dataset.act;
+    if (act === 'close') { m.close(); return; }
+    if (act !== 'save') return;
+    try {
+      const updated = await post(`/api/planning/crates/${crate.id}/issue`, {
+        issueReason: m.body.querySelector('[name="issueReason"]').value,
+        reworkQty: m.body.querySelector('[name="reworkQty"]').value,
+        scrapQty: m.body.querySelector('[name="scrapQty"]').value,
+      });
+      onUpdated?.(updated);
+      m.close();
+    } catch (e) {
+      err.hidden = false;
+      err.textContent = e.message;
+    }
+  });
+}
+
 /** Basılmış bir kartı (kasa kaydını) yeniden göster ve yazdır (kayıp/yırtık kart; aynı numara). @param {number} id kasa kimliği */
 export async function openCrateCard(id) {
   const m = openModal({ title: 'Ürün tanıtım kartı', wide: true });
@@ -251,13 +326,20 @@ export async function openCrateCard(id) {
     m.body.innerHTML = `<p class="notice notice-sim">Kart alınamadı: ${escapeHtml(err.message)}</p>`;
     return;
   }
-  m.body.innerHTML =
-    '<div class="dt-actions pl-form-actions"><button type="button" class="icon-btn btn-primary" data-act="print">Yazdır</button>' +
-    '<button type="button" class="icon-btn" data-act="sheet">Ölçü kontrol föyü…</button></div>' +
-    '<p class="hint pl-form-actions">Kart A5 dikey basılır. Aynı kart numarası yeniden basılır; kayıp kart için de bu kullanılır.</p>' +
-    cardHtml({ ...c, issuedAt: c.closedAt ?? c.openedAt });
-  m.body.querySelector('[data-act="print"]').addEventListener('click', printNow);
-  m.body.querySelector('[data-act="sheet"]').addEventListener('click', () => { m.close(); openMeasureSheet(id); });
+  const draw = () => {
+    m.body.innerHTML =
+      '<div class="dt-actions pl-form-actions"><button type="button" class="icon-btn btn-primary" data-act="print">Yazdır</button>' +
+      '<button type="button" class="icon-btn" data-act="sheet">Ölçü kontrol föyü…</button>' +
+      '<button type="button" class="icon-btn" data-act="report-issue">Sorun bildir/düzenle…</button></div>' +
+      '<p class="hint pl-form-actions">Kart A5 dikey basılır. Aynı kart numarası yeniden basılır; kayıp kart için de bu kullanılır.</p>' +
+      cardHtml({ ...c, issuedAt: c.closedAt ?? c.openedAt });
+    m.body.querySelector('[data-act="print"]').addEventListener('click', printNow);
+    m.body.querySelector('[data-act="sheet"]').addEventListener('click', () => { m.close(); openMeasureSheet(id); });
+    m.body.querySelector('[data-act="report-issue"]').addEventListener('click', () => {
+      openCrateIssueDialog(c, (updated) => { c = { ...c, ...updated }; draw(); });
+    });
+  };
+  draw();
 }
 
 /** İş emri ayrıntısındaki "Kartlar" paneli: kart no, basılma zamanı, tezgah sayacı, sayılan (tahmin), paketlenen, fark. @param {object} w iş emri (crates ile) */
@@ -268,13 +350,17 @@ export function cratesHtml(w) {
   const t = c.totals;
   const packing = !sectionClosed('paketleme'); // paketleme bu kurulumda kapaliysa kesin adet / fark / "paketleme bekliyor" gosterilmez
   const stateChip = (k) => (!packing && k.state === 'kapali' ? chip('ok', '✓', 'kart basıldı') : crateStateChip(k.state));
+  const issueCell = (k) => {
+    const parts = [k.issueReason ? escapeHtml(k.issueReason) : null, k.reworkQty != null ? `yeniden işlem ${fmtNum(k.reworkQty)}` : null, k.scrapQty != null ? `hurda ${fmtNum(k.scrapQty)}` : null].filter(Boolean);
+    return parts.length ? `<span class="hint" style="margin:0">${parts.join(' · ')}</span>` : '<span class="is-null">—</span>';
+  };
   const rows = c.items.map((k) =>
     `<tr><td class="mono"><b>${escapeHtml(k.cardNo)}</b></td><td>${k.closedAt ? escapeHtml(dateTimeText(k.closedAt)) : '<span class="is-null">açık kasa</span>'}</td>` +
     `<td class="num">${k.startTotal == null ? cellText(null) : escapeHtml(plain(k.startTotal))} → ${k.endTotal == null ? (k.state === 'acik' ? '…' : cellText(null)) : escapeHtml(plain(k.endTotal))}</td>` +
     `<td class="num">${k.countedQty == null ? cellText(null) : `~${fmtNum(k.countedQty)}`}</td>` +
     `${packing ? `<td class="num">${k.packedQty == null ? cellText(null) : fmtNum(k.packedQty)}</td><td class="num">${k.packDiff == null ? cellText(null) : escapeHtml(sign(k.packDiff))}</td>` : ''}` +
-    `<td>${stepsCell(k.steps, k.reject)}</td><td>${stateChip(k)}</td>` +
-    `<td class="nowrap"><button type="button" class="icon-btn icon-btn-sm" data-act="crate-card" data-id="${k.id}">Kart</button> <button type="button" class="icon-btn icon-btn-sm" data-act="crate-sheet" data-id="${k.id}">Ölçü föyü</button>` +
+    `<td>${stepsCell(k.steps, k.reject)}</td><td>${issueCell(k)}</td><td>${stateChip(k)}</td>` +
+    `<td class="nowrap"><button type="button" class="icon-btn icon-btn-sm" data-act="crate-card" data-id="${k.id}">Kart</button> <button type="button" class="icon-btn icon-btn-sm" data-act="crate-sheet" data-id="${k.id}">Ölçü föyü</button> <button type="button" class="icon-btn icon-btn-sm" data-act="crate-issue" data-id="${k.id}">Sorun…</button>` +
     `${k.state === 'paketlendi' ? '' : ` <button type="button" class="icon-btn icon-btn-sm" data-act="crate-void" data-id="${k.id}" data-card="${escapeHtml(k.cardNo)}">İptal…</button>`}</td></tr>`).join('');
   return (
     '<section class="pl-prog" data-role="crates">' +
@@ -282,7 +368,7 @@ export function cratesHtml(w) {
     `${canIssue ? '<div class="dt-actions"><button type="button" class="icon-btn" data-act="measure">Ölçü kontrolü…</button><button type="button" class="icon-btn btn-primary" data-act="issue-card">Ürün tanıtım kartı bas…</button></div>' : ''}</div>` +
     `<p class="hint">Her kart bir kasadır. <b>Sayılan</b> adet, önceki karttan bu yana tezgahın sayacından hesaplanır (tahmin)${packing ? '; <b>kesin</b> adet paketlemede girilir; fark gizlenmez' : ''}.</p>` +
     (c.items.length === 0 ? '<p class="empty">Henüz kart basılmadı.</p>'
-      : `<table class="tbl tbl-pl"><thead><tr><th>Kart no</th><th>Basıldı</th><th class="num">Tezgah sayacı</th><th class="num">Sayılan</th>${packing ? '<th class="num">Paketlenen</th><th class="num">Fark</th>' : ''}<th>İşlem</th><th>Durum</th><th></th></tr></thead>` +
+      : `<table class="tbl tbl-pl"><thead><tr><th>Kart no</th><th>Basıldı</th><th class="num">Tezgah sayacı</th><th class="num">Sayılan</th>${packing ? '<th class="num">Paketlenen</th><th class="num">Fark</th>' : ''}<th>İşlem</th><th>Sorun</th><th>Durum</th><th></th></tr></thead>` +
         `<tbody>${rows}</tbody></table>` +
         `<p class="hint">${fmtNum(t.count)} kart · sayılan ~${fmtNum(t.counted)}${packing ? ` · paketlenen ${fmtNum(t.packed)}${t.unpacked > 0 ? ` · <b>${t.unpacked} kasa paketleme bekliyor</b>` : ''}` : ''}${t.rejected > 0 ? ` · <b>${t.rejected} kasa RET</b> (paketlemeye gitmedi)` : ''}` +
         `${t.unassigned != null && t.unassigned > 0 ? ` · kasaya atanmayan ~${fmtNum(t.unassigned)} adet (henüz kart basılmamış)` : ''}</p>`) +

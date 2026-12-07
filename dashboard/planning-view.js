@@ -85,8 +85,8 @@ const NAV_LAYOUT = Object.freeze([
   { id: null, label: null, keys: ['tezgahbasi'] },
   { id: null, label: null, keys: ['siparisler'] },
   { id: null, label: null, keys: ['yenisiparis'] },
-  { id: 'g-depo', label: 'Depo', keys: ['paketleme', 'hurda', 'siparisfisi'] },
-  { id: 'g-uretim', label: 'Üretim', keys: ['isemirleri', 'numune', 'hammadde', 'fiyat'] },
+  { id: 'g-depo', label: 'Depo', keys: ['paketleme', 'hurda'] },
+  { id: 'g-uretim', label: 'Üretim', keys: ['isemirleri', 'numune', 'hammadde', 'fiyat', 'siparisfisi'] },
   { id: 'g-kalite', label: 'Kalite', keys: ['gkk', 'ilkonay', 'olcuraporlari', 'olcucihazlari', 'bakim', 'takimtakip'] },
   { id: 'g-urunler', label: 'Ürünler', keys: ['programlar', 'urunler', 'teknikresim'] },
   { id: 'g-analiz', label: 'Analiz', keys: ['verimlilik', 'cizelgeleme'] },
@@ -95,28 +95,39 @@ const NAV_LAYOUT = Object.freeze([
 const openGroups = new Set();
 
 /**
- * "Fiyat çalışması" rozeti: bu ekrana YAZABİLEN (usta) biri için bekleyen kayıt sayısı. Gerçek bir mesaj/push
- * DEĞİL (kullanıcı kararı: "direkt mesaj gibi bildirim gitmesine gerek yok") — yalnız nav'da küçük bir sayı,
- * admin yeni bir teknik resim yükleyince usta fark etsin diye (2026-11-18 isteği). `renderPlanningNav` her
- * sekme değişiminde VE 30 sn'de bir (nav sabit kaldığı için bir kez kurulan zamanlayıcıyla) tazelenir.
+ * Nav rozetleri: bir sekmeye YAZABİLEN (usta/sorumlu) biri için bekleyen kayıt sayısı. Gerçek bir mesaj/push
+ * DEĞİL (kullanıcı kararı, Fiyat çalışması'nda: "direkt mesaj gibi bildirim gitmesine gerek yok") — yalnız
+ * nav'da küçük bir sayı, kayıt birikince ilgili kişi fark etsin diye (2026-11-18 isteği, 2026-12-01'de Sipariş
+ * fişi'ne de genelleştirildi — aynı desen ikinci kez istenince tek yere çıkarıldı, kopya YAZILMADI). Her girdi
+ * `canWrite(screen)` doğru olan kullanıcıda, `endpoint`'in döndürdüğü `total`'ı sayar. `renderPlanningNav` her
+ * sekme değişiminde VE 30 sn'de bir (nav sabit kaldığı için bir kez kurulan zamanlayıcıyla) tazeler. İkisi de
+ * AYNI grupta (`g-uretim`) olsa bile nokta DOM'u tab başına ayrı tutulur (`grp-dot-<tab>`) — iki rozet aynı
+ * gruba düştüğünde birbirinin noktasını silmesin diye.
  */
-let fiyatBadgeBusy = false;
-function paintFiyatBadge(nav, count) {
-  const item = nav.querySelector('[data-tab="fiyat"]');
+const NAV_BADGES = Object.freeze([
+  { tab: 'fiyat', screen: 'fiyat', endpoint: '/api/planning/price-studies?status=bekliyor&limit=1', waitLabel: (n) => `${n} fiyat çalışması dolum bekliyor`, dotTitle: 'Bekleyen fiyat çalışması var' },
+  { tab: 'siparisfisi', screen: 'siparisfisi', endpoint: '/api/planning/supply-requests?status=bekliyor&limit=1', waitLabel: (n) => `${n} sipariş fişi bekliyor`, dotTitle: 'Bekleyen sipariş fişi var' },
+]);
+const navBadgeBusy = new Set();
+function paintNavBadge(nav, cfg, count) {
+  const item = nav.querySelector(`[data-tab="${cfg.tab}"]`);
   const badge = item?.querySelector('[data-role="badge"]');
-  if (badge) { badge.hidden = !(count > 0); badge.textContent = count > 0 ? String(count) : ''; badge.title = count > 0 ? `${count} fiyat çalışması dolum bekliyor` : ''; }
+  if (badge) { badge.hidden = !(count > 0); badge.textContent = count > 0 ? String(count) : ''; badge.title = count > 0 ? cfg.waitLabel(count) : ''; }
   const grp = item?.closest('details.mi-grp');
   if (grp) {
     const summary = grp.querySelector(':scope > summary');
-    let dot = summary?.querySelector('[data-role="grp-dot"]');
-    if (count > 0 && !dot) summary?.insertAdjacentHTML('beforeend', '<span class="mi-grp-dot" data-role="grp-dot" title="Bekleyen fiyat çalışması var"></span>');
+    const dotRole = `grp-dot-${cfg.tab}`;
+    let dot = summary?.querySelector(`[data-role="${dotRole}"]`);
+    if (count > 0 && !dot) summary?.insertAdjacentHTML('beforeend', `<span class="mi-grp-dot" data-role="${dotRole}" title="${escapeHtml(cfg.dotTitle)}"></span>`);
     else if (count === 0 && dot) dot.remove();
   }
 }
-function refreshFiyatBadge(nav) {
-  if (!canWrite('fiyat') || fiyatBadgeBusy) return;
-  fiyatBadgeBusy = true;
-  api('/api/planning/price-studies?status=bekliyor&limit=1').then((r) => paintFiyatBadge(nav, r.total)).catch(() => {}).finally(() => { fiyatBadgeBusy = false; });
+function refreshNavBadges(nav) {
+  for (const cfg of NAV_BADGES) {
+    if (!canWrite(cfg.screen) || navBadgeBusy.has(cfg.tab)) continue;
+    navBadgeBusy.add(cfg.tab);
+    api(cfg.endpoint).then((r) => paintNavBadge(nav, cfg, r.total)).catch(() => {}).finally(() => navBadgeBusy.delete(cfg.tab));
+  }
 }
 
 /** Yan menu (app.js cagirir): bolum dugmeleri (gruplu); secili bolum isaretlenir. Adresler #/planlama/<bolum>. */
@@ -153,9 +164,9 @@ export function renderPlanningNav(nav, tab = defaultPlanningTab()) {
       if (!d.matches?.('details.mi-grp')) return;
       if (d.open) openGroups.add(d.dataset.group); else openGroups.delete(d.dataset.group);
     }, true);
-    setInterval(() => refreshFiyatBadge(nav), 30_000);
+    setInterval(() => refreshNavBadges(nav), 30_000);
   }
-  refreshFiyatBadge(nav);
+  refreshNavBadges(nav);
 }
 const KIND_LABEL = Object.freeze({ isemri: 'iş emirleri listesi', siparis: 'sipariş dosyası', gkk: 'GKK rapor numaraları (EYS.FR.011)', ilkonay: 'ilk baskı onay listesi (EYS.FR.013)' });
 const MAX_UPLOAD = 64 * 1024 * 1024;
@@ -170,8 +181,13 @@ export function renderPlanning(host, tab = defaultPlanningTab()) {
   const admin = userOf()?.isAdmin === true;
   // Ice aktarma ve sayilar yalniz yonetici + planlama bolumlerinde; tezgah basi (operator ekrani) sade kalir.
   // GKK ve ilk onay bolumlerinde yalniz "CSV iceri al" dugmesi vardir (urun/siparis ozeti degil).
+  // "Kalite" rolu (gkk yazar, admin degil): GKK sekmesindeyken "Kaynak dosyadan yenile"/"Excel ice al"/
+  // "Kaynak klasoru..." dugmelerini de kullanabilir (2026-11-25, kullanici istegi). Bu uclar PAYLASILAN
+  // (urun kartlari/siparisler/ilk onay/is emirleri/program eslemeyi de etkileyebilir) ama admin'in ayni tek
+  // tiklamasi da zaten birden fazla alani birden guncelliyor; backend izni backend/auth/policy.js'te.
+  const gkkYazar = !admin && current.key === 'gkk' && canWrite('gkk');
   const showAdminBar = admin && !current.plain;
-  const showImport = admin && (!current.plain || current.importer === true);
+  const showImport = (admin || gkkYazar) && (!current.plain || current.importer === true);
   // Siparişler ve ürün kartları: Mikro'nun SIPARISLER sorgusu ikisini de tek seferde verdiği için "Mikro'dan yenile"
   // BİRİNCİL düğme (tek tıkla doğrudan okur) - "Kaynak dosyadan yenile" (Excel) ikincil kalır, YERİNİ almaz, elden çıkmaz.
   // GKK/ilk onay/iş emirleri/program eşleme Mikro'dan gelmez: o sekmelerde eskisi gibi Excel birincil.

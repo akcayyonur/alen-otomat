@@ -6,13 +6,16 @@
  *   POST /api/planning/products                         yeni urun karti (JSON)
  *   GET  /api/planning/products/:kod                    urun + bagli programlar
  *   PUT  /api/planning/products/:kod                    urun karti duzenleme (JSON; duzenlenen kart iceri almada ezilmez)
+ *   POST /api/planning/products/:kod/drawings?name=     Teknik Resim Takip ekranindan ELLE teknik resim (PDF) yukle (govde = ham PDF; klasorden eslemeyle AYNI yan etkiler: rev no + bitmemis is emirlerine baglanma)
  *   GET  /api/planning/packing/sheet?day=&shift=       PAKETLEME FORMU (EYS.FR.007) vardiya sayfasi;  PUT .../packing/sheet/air {day, shift, airBar}  hava basinci
  *   POST /api/planning/packing/rows {stockCode, operator, woNo?, boxes, boxQty, halfQty?, visualCheck?, scrapQty?, note?}  satir ekle (standart koli ici adet ogrenilir);
- *        PUT|DELETE .../packing/rows/:id  duzelt / iptal (?reason=);  GET .../packing/suggest?stockCode=  koli ici adet onerisi, is emirleri, etiket dosyalari  (operator + yonetici)
+ *        PUT|DELETE .../packing/rows/:id  duzelt / iptal (?reason=);  GET .../packing/suggest?stockCode=  koli ici adet onerisi, is emirleri, etiket dosyalari;
+ *        GET .../packing/product-search?q=&limit=  urun secmek icin DAR arama (programs/product-search'un kopyasi degil: ekranin KENDI yetkisinden gecer)  (operator + yonetici)
+ *        GET .../packing/cards?woNo=  secilen is emrindeki urun tanitim kartlari (crates'in KENDI yetkisine bagimli degil, IZLENEBILIRLIK: satiri karta/tezgaha baglamak icin)
  *   GET  /api/planning/packing/specs?q=&limit=&offset=   PAKETLEME LISTESI (EYS.LS.005): koli boyutu/kasa ozelligi/kat sayisi/koli ici adet/etiket/agirlik
  *   PUT  /api/planning/packing/specs/:kod                 duzenle (yalniz gonderilen alanlar);  POST .../packing/specs/import  Excel'den ilk aktarim (govde = ham .xlsx, yalniz yonetici)
  *   GET  /api/planning/(drawing|sticker)-folder         TEKNIK RESIM / ETIKET klasoru durumu;  PUT .../dir {dir}  klasoru ayarla;  POST .../match {update?}  dosyalari urun koduna gore urun kartlarina esle (yonetici)
- *   GET  /api/planning/product-files/:id                urun kartindaki dosyayi indir/ac (operator + yonetici);  DELETE ... kaldir (yonetici)
+ *   GET  /api/planning/product-files/:id                urun kartindaki dosyayi indir/ac (urunler/teknikresim/paketleme ekranlarindan HERHANGI BIRINDE okuma yetkisi yeterli, bkz. policy.js);  DELETE ... kaldir (yonetici)
  *   POST /api/planning/import?filename=&keepOld=1       Excel'den CSV ya da .xlsx (govde = ham dosya; tur icerikten anlasilir, .xlsx'te tum sayfalar taranir)
  *   GET  /api/planning/sources                          KAYNAK KLASORU durumu: klasor, dosyalar ve her birinin son iceri almaya gore durumu (yeni/degisti/ayni)
  *   PUT  /api/planning/sources/dir {dir}                kaynak klasorunu ayarla (bos = varsayilan);  POST .../sources/refresh {force?}  klasoru oku, degisenleri uygula (yalniz yonetici)
@@ -30,7 +33,9 @@
  *   POST .../:no/finish-manual {qty, finishedAt?, note?} hic baslatilmamis eski is emrini GERIYE DONUK, ELLE bitirir (adet telemetriden SAYILMAZ, sonucta source:'elle')
  *   POST .../:no/correct-qty {qty, note?} (yalniz yonetici)  BITMIS is emrinde adedi DOGRUDAN duzeltir, "geri al + yeniden bitir" GEREKMEZ
  *                                          GECICI: bitmis urun depo akisi (asagida) acilinca kaldirilmali/kisitlanmali, bkz. planning.js correctFinishedQty
- *   GET  /api/planning/price-studies?status=            FIYAT CALISMASI listesi (urun karti acilmadan onceki on calisma; `products` ile baglanmaz)
+ *   POST .../:no/second-pass {note?}                     Ikinci gecis (tak-cikar) BASLAT - yalniz BITMIS is emrinde (second-pass.js); result.produced'a DOKUNMAZ
+ *   GET  /api/planning/second-pass/:id                   ikinci gecis kaydi (canli sayimla);  POST .../:id/finish {note?} tamamla;  POST .../:id/cancel {reason}
+ *   GET  /api/planning/price-studies?q=&status=          FIYAT CALISMASI listesi (urun karti acilmadan onceki on calisma; `products` ile baglanmaz; q baslik/dosya adi/hammadde/not arar)
  *   POST /api/planning/price-studies?title=&name=       yeni calisma: govde = ham PDF (yalniz yonetici)
  *   GET  /api/planning/price-studies/:id                 ayrinti;  GET .../drawing.pdf  teknik resim;  DELETE .../:id  (yalniz yonetici)
  *   PUT  /api/planning/price-studies/:id/fill {material, plannedSec, note?}   usta hammadde+sure doldurur ('fiyat' ekranina yazabilen rol)
@@ -62,10 +67,15 @@
  *   GET  /api/planning/quarantine/hurda-deposu?from=&to=    KARANTINA DEPOSU (Mikro dep_no=5): "Hurda deposu" sekmesi, Karantina->Hurda(3) basarili transferleri
  *   POST .../quarantine/:id/depot/retry-giris                basarisiz Karantina GIRIS'ini elle yeniden dener (normalde batchQty guncellenince kendiliginden tetiklenir)
  *   POST .../quarantine/:id/depot/retry-hurda                basarisiz Karantina->Hurda gonderimini elle yeniden dener (hurda hic otomatik ertelenmez, tek kurtarma yolu budur)
- *   GET  /api/planning/devices?q=&active=&usable=&calibration=   OLCUM CIHAZLARI TAKIP listesi (EYS.LS.006)
+ *   GET  /api/planning/devices?q=&active=&usable=&calibration=&name=&department=   OLCUM CIHAZLARI TAKIP listesi (EYS.LS.006); kalibrasyon artik 'gonderildi' de kapsar (elle isaretlenen "kalibrasyona gonderildi" durumu)
  *   POST /api/planning/devices                            yeni olcum cihazi ekle (yalniz kategori+tanim zorunlu)
  *   POST /api/planning/devices/import                      Setup kurulumunda ILK SEFER icin EYS.LS.006 Excel'ini iceri aktar (govde = ham .xlsx)
+ *   GET  /api/planning/devices/names                       filtre acilir kutusu: var olan cihaz tanimlarinin (ad) DISTINCT listesi
+ *   GET  /api/planning/devices/departments                 filtre acilir kutusu: var olan bolumlerin DISTINCT listesi
  *   GET/PUT /api/planning/devices/:id                      ayrinti (kalibrasyon durumu hesaplanir) / duzenle;  DELETE .../:id  (yalniz yonetici)
+ *   GET  /api/planning/devices/:id/similar                  "bu cihazin yedegi var mi": ayni kategori+tanim+marka+olcum araligi+cozunurluk+mastar ozelligini paylasan BASKA cihazlar
+ *   GET/POST /api/planning/devices/:id/files?name=         cihaza baglanan PDF'ler (kalibrasyon sertifikasi vb.): liste / yukle (govde = ham PDF);  DELETE .../files/:fileId  kaldir
+ *   GET  /api/planning/device-files/:fileId                 yuklenen dosyayi indir/ac
  *   GET  /api/planning/maintenance?q=                      BAKIM (EYS.FR.016 + Bakim Sicil Kartlari): tip->makine->kalem agaci, durum (tamam/yaklasiyor/gecikti) hesaplanir
  *   POST /api/planning/maintenance/import                  Setup kurulumunda ILK SEFER icin Bakim Sicil Kartlari Excel'ini iceri aktar (govde = ham .xlsx, yalniz yonetici)
  *   POST /api/planning/maintenance/types                   yeni makine tipi (yalniz yonetici)
@@ -74,8 +84,9 @@
  *   PUT/DELETE /api/planning/maintenance/items/:id          kalem duzenle (PERIYODU buradan degisir, ustaya hic gorunmez) / sil (gecmisi varsa silinemez; yalniz yonetici)
  *   POST /api/planning/maintenance/assets                   yeni makine ekle (yalniz yonetici)
  *   PUT/DELETE /api/planning/maintenance/assets/:id          makine duzenle / sil (gecmisi varsa silinemez; yalniz yonetici)
- *   GET  /api/planning/maintenance/assets/:id/logs?itemId=&kind=&limit=   bir makinenin tik/rutin/arizi gecmisi
+ *   GET  /api/planning/maintenance/assets/:id/logs?itemId=&kind=&from=&to=&limit=   bir makinenin tik/rutin/arizi gecmisi (from/to isteğe bağlı YIL araligi, EYS.FR.016 basilabilir form için)
  *   POST /api/planning/maintenance/assets/:id/logs          tik at (`itemId` ile) ya da serbest rutin/arizi kayit ekle (`itemId` yok)
+ *   GET  /api/planning/maintenance/assets/:id/items/:itemId/grid?year=   EYS.FR.016 haftalik/aylik tik kutulari: secili yilin her hafta/ayinda en az bir tik var mi (boolean dizi)
  *   DELETE /api/planning/maintenance/logs/:id                yanlis girilen tik/kayit sil (yalniz yonetici)
  *   GET/PUT /api/planning/maintenance/auto-tick {enabled}     otomatik tik anahtari (usta tiklemiyor, sistem periyodu gelince rastgele saatte kendisi tikler; yalniz yonetici)
  *   GET  /api/planning/tool-items?q=&limit=&offset=      TAKIM VE PENS TAKIP (EYS.LS.026 + Takim Uclari/Tutuculari): liste/arama
@@ -86,6 +97,7 @@
  *   GET  /api/planning/drawing-tracking?q=&customer=&limit=&offset=   TEKNIK RESIM TAKIP (EYS.LS.007): sistemdeki her urunun resim durumu/rev no/tarihleri; `customer` TAM eslesme (musteriye gore filtre)
  *   GET  /api/planning/drawing-tracking/customers        EYS.LS.007 kayitlarindaki DISTINCT musteri adlari (filtre acilir kutusu icin)
  *   PUT  /api/planning/drawing-tracking/:kod                izleme alanlarini duzenle (yalniz gonderilen alanlar degisir)
+ *   GET  /api/planning/drawing-tracking/:kod/files           bu urunun CIZIM dosyalari (DAR uc, 'urunler' okuma GEREKMEZ; satira basinca PDF acma + "Duzenle" dosya listesi/yukleme bunu kullanir)
  *   POST /api/planning/drawing-tracking/import              gercek EYS.LS.007 Excel'ini ilk aktar (govde = ham .xlsx, yalniz yonetici)
  *   GET  /api/planning/downtime-codes                   durus nedeni kodlari (D1-D46, Z1-Z4) ve gruplari
  *   GET  /api/planning/shop/overview                    fabrika PC'si ana ekrani: tezgah basina durum, uretimdeki is emri, bekleyenler, nedeni sorulmamis duruslar
@@ -100,8 +112,9 @@
  *   POST /api/planning/work-orders/:no/crates {person?} uretimdeki is emrinde yeni kasa ac (eski iki adimli akis; kart numarasini sistem verir);  PUT /api/planning/crates/sequence {last}: kart sirasi tabani (yonetici)
  *   GET  /api/planning/material/need                    hammadde IHTIYACI (planlanan + uretimdeki kalan adet; hammadde bazinda kg ve cubuk)
  *   GET  /api/planning/material/stock                   DEPO STOGU (Kaynak klasorunden Mikro goruntusu) + ayrilan/girilmemis tuketim -> hammadde bazinda SERBEST kg
- *   GET  /api/planning/material/consumption?from=&to=&fis=   gerceklesen SARFIYAT (biten is emirleri; fis: bekleyen | girildi | tumu);  .../consumption.csv?...&view=is-emri|hammadde
+ *   GET  /api/planning/material/consumption?from=&to=&fis=&hidden=1   gerceklesen SARFIYAT (biten is emirleri; fis: bekleyen | girildi | tumu; hidden=1: yalniz GIZLENMIS satirlar);  .../consumption.csv?...&view=is-emri|hammadde
  *   POST /api/planning/material/fis {orders[], docNo?, kg?, note?}   sarfiyat fisi Mikro'ya ELLE girildi isareti;  POST .../fis/undo {orders[]}  geri al
+ *   POST /api/planning/material/consumption/hide {orders[]}   is emrini bu rapordan GIZLE (yalniz fisi bekleyen; kayit SILINMEZ);  POST .../unhide {orders[]}  geri getir
  *   GET  /api/planning/material/mikro/depots             Mikro'daki GERCEK depo listesi (canli okuma, salt SELECT)
  *   GET  /api/planning/material/mikro/materials?q=       hammadde (HM%) arama (canli okuma, salt SELECT)
  *   POST /api/planning/material/mikro/transfer-preview|transfer-send {fromDepotNo, toDepotNo, stockCode, kg, note?}   DEPOLAR ARASI SEVKIYAT fisi: onizle (govde kurulur, GONDERILMEZ) / gonder (yalniz MIKRO_WRITE_ENABLED=1 ise; yoksa 409 mikro-write-disabled)
@@ -111,11 +124,24 @@
  *   POST /api/planning/material/quarantine/:id/retry-transfer   basarisiz sevkiyati elle yeniden dener
  *   POST /api/planning/material/quarantine/:id/return   "Iade": Karantina depodaki TAM miktari sarf (virman, CIKAN) fisiyle duser
  *   DELETE /api/planning/material/quarantine/:id   yanlislikla acilmis kaydi sil (Karantina'da GERCEKTEN duran bir kayit silinemez, once Iade edilmeli)
+ *   GET  /api/planning/material/stock-count          HAMMADDE SAYIMI: tasilaklarin listesi (dosya, depo, bekliyor/onaylandi/reddedildi sayilari)
+ *   POST /api/planning/material/stock-count?depotNo=&depotName=&filename=&note=   fiziksel sayim Excel'ini TASLAK satirlara cevirir (govde = ham .xlsx; Mikro'ya hicbir sey yazilmaz)
+ *   GET  /api/planning/material/stock-count/:id      bir sayimin tum satirlari (esleme, bilinen/sayilan kg, fark, durum, gonderim durumu)
+ *   DELETE /api/planning/material/stock-count/:id    yanlis/eski bir sayim dosyasini TAMAMEN siler (Mikro'ya GONDERILMIS bir satiri varsa silinemez)
+ *   PUT  /api/planning/material/stock-count/lines/:id {countedKg?, stockCode?}   bekleyen satiri duzelt (stockCode: elle hammadde esle)
+ *   POST /api/planning/material/stock-count/lines/:id/approve {stockCode?}   onayla (stockCode verilirse once esler)
+ *   POST /api/planning/material/stock-count/lines/:id/reject    reddet
+ *   POST /api/planning/material/stock-count/:id/approve-matched   tam eslesen TUM bekleyen satirlari toplu onayla
+ *   GET  /api/planning/material/stock-count/lines/:id/preview   onayli satirin Mikro'ya gonderilecek govdesini GONDERMEDEN gosterir
+ *   POST /api/planning/material/stock-count/lines/:id/send   onayli satirin FARKINI Mikro'ya stok virman fisiyle yazar (MIKRO_WRITE_ENABLED kurali ayni); basarili olunca material_stock HEMEN guncellenir
+ *   POST /api/planning/material/stock-count/:id/send-all   onayli+farki olan+henuz gonderilmemis TUM satirlari sirayla gonderir (bir satirin basarisizligi digerlerini durdurmaz)
  *   GET  /api/planning/work-orders/:no/depot-status      BITMIS URUN DEPO AKISI durumu (uretilen/Gecici'ye aktarilan, paketlenen/Merkez'e sevk edilen, Gecici'de kalan fark; yalniz yonetici)
  *   POST /api/planning/work-orders/:no/depot/finish-transfer    is emri BITINCE: uretilen adedin gonderilmemis kismi Merkez->Gecici (ayni MIKRO_WRITE_ENABLED kurali)
  *   POST /api/planning/work-orders/:no/depot/packing-transfer   PAKETLENINCE: paketlenen adedin gonderilmemis kismi (delta) Gecici->Merkez
  *   POST /api/planning/work-orders/:no/depot/clear-remaining     ELLE (geri alinamaz): uretim-paketleme farkini Gecici depodan CIKAN virmanla temizler; yalniz bitti durumunda
- *   GET  /api/planning/efficiency?from=&to=&machine=    verimlilik raporu (is emri x vardiya; yalniz yonetici);  .../efficiency.csv?...&view=gunluk|matris|urun|tezgah
+ *   GET  /api/planning/efficiency?from=&to=&machine=&stockCode=    verimlilik raporu (is emri x vardiya; yalniz yonetici); stockCode verilirse
+ *        totals/matrix/days/machines/segments/atRisk O URUNE filtrelenir (urun bazli ekran), `products` HER ZAMAN tum urunler (secici icin).
+ *        .../efficiency.csv?...&view=gunluk|matris|urun|tezgah (stockCode burada da gecerli)
  *   GET  /api/planning/downtime-report?from=&to=&machine=    durus raporu (neden kodu dakikalari, nedeni belirsiz);  .../downtime-report.csv?...&view=durus|durus-kod-gun
  *   GET  /api/planning/programs                         tornalarda gorulen programlar + esleme durumu (operator + yonetici; esleme yazma uclari da)
  *   GET  /api/planning/programs/product-search?q=&limit=  eslemede urun secmek icin DAR arama {total, items: [{stockCode, name, customerCode}]} (operator + yonetici; urun karti degil)
@@ -123,8 +149,12 @@
  *   DELETE /api/planning/programs/map?program=          eslemeyi kaldir
  *   POST /api/planning/programs/confirm-exact           tek adayli onerilerin hepsini onayla; govde {kind?} 'musteri-kodu' verilirse musteri koduyla tek adayli onerileri onaylar (vars. 'kod' = stok koduyla birebir)
  *   GET  /api/planning/gkk?q=&erpMaterial=&stockCode=   GKK rapor numaralari (EYS.FR.011; okuma: giris yapmis herkes); erpMaterial = is emrinin hammadde kodu -> eslesenler `matches`'te
- *   POST /api/planning/gkk, PUT|DELETE .../gkk/:id, PUT .../gkk/sequence {last}   (yonetici)
- *   GET  /api/planning/gkk/:id/files                     bu kaydin HAMMADDESINE bagli kalite raporu PDF'leri (satirin ustune basinca acilir; okuma: giris yapmis herkes)
+ *   POST /api/planning/gkk, PUT|DELETE .../gkk/:id   (2026-12-03'ten beri 'gkk' ekranina YAZABILEN her rol, yalniz admin degil);  PUT .../gkk/sequence {last}   (yonetici)
+ *   GET  /api/planning/gkk/:id/files                     bu kaydin rapor numarasina bagli kalite raporu PDF'leri (satirin ustune basinca acilir; okuma: giris yapmis herkes)
+ *   POST /api/planning/gkk/:id/files?name=               elle PDF yukle (govde = ham PDF; guncel dosya listesini doner; GKK "Duzenle" penceresinden; 'gkk' yazabilen her rol)
+ *   GET  /api/planning/gkk/:id/approval                  kalite kontrol onayi (EYS.FR.006, dijital; yoksa approval:null; okuma: giris yapmis herkes)
+ *   GET  /api/planning/gkk/:id/approval/suggest?boruCubuk=  EYS.TL.001'den onerilen kriter satirlari (yalniz oneri; okuma: giris yapmis herkes)
+ *   PUT  /api/planning/gkk/:id/approval                  onay formunu kaydet ("Onayla"/"Onayi duzenle" ayni uc; 'gkk' yazabilen her rol)
  *   GET  /api/planning/gkk-folder                        GKK KALITE RAPORU klasoru durumu;  PUT .../dir {dir}  klasoru ayarla;  POST .../match {}  dosyalari HAMMADDE CINSINE gore GKK kayitlarina esle (tek seferlik; yonetici)
  *   GET  /api/planning/gkk-files/:id                     kalite raporu PDF'ini indir/ac (okuma: giris yapmis herkes);  DELETE ... kaldir (yonetici)
  *   GET  /api/planning/first-approvals?q=&year=         ilk onay raporlari / numune takip listesi (EYS.FR.013; okuma: herkes)
@@ -265,7 +295,7 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
       if (path === '/api/planning/products') {
         if (method === 'GET') {
           return sendJson(res, 200, planning.listProducts({
-            q: url.searchParams.get('q') ?? '', limit: intParam(url, 'limit', 100, { min: 1, max: 500 }), offset: intParam(url, 'offset', 0, { max: 1_000_000 }),
+            q: url.searchParams.get('q') ?? '', limit: intParam(url, 'limit', 100, { min: 1, max: 2000 }), offset: intParam(url, 'offset', 0, { max: 1_000_000 }),
           })), true;
         }
         if (method === 'POST') return sendJson(res, 201, planning.createProduct(await readJson(req), { by: who(req) })), true;
@@ -274,6 +304,10 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
         const code = decodeURIComponent(m[1]);
         if (method === 'GET') return sendJson(res, 200, planning.getProduct(code)), true;
         if (method === 'PUT') return sendJson(res, 200, planning.updateProduct(code, await readJson(req), { by: who(req) })), true;
+      }
+      if (method === 'POST' && (m = /^\/api\/planning\/products\/([^/]+)\/drawings$/.exec(path))) {
+        const data = await readBuffer(req, MAX_DRAWING_BYTES + 4096);
+        return sendJson(res, 201, planning.addProductDrawing(decodeURIComponent(m[1]), { name: url.searchParams.get('name'), data }, { by: who(req) })), true;
       }
 
       /* ---- iceri alma ---- */
@@ -316,6 +350,17 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
       }
       if (method === 'PUT' && path === '/api/planning/packing/sheet/air') return sendJson(res, 200, planning.packing.setAirBar(await readJson(req), { by: who(req) })), true;
       if (method === 'GET' && path === '/api/planning/packing/suggest') return sendJson(res, 200, planning.packing.suggest(url.searchParams.get('stockCode') ?? '')), true;
+      if (method === 'GET' && path === '/api/planning/packing/product-search') {
+        // DAR urun aramasi, `programs/product-search`'un kopyasi degil: `paketleme` yalniz-paketleme rolu
+        // `programlar` ekranina erisemeyebilir (2026-11-26, fabrika PC'sinde bulundu: "paketleme" rolu urun
+        // arama kutusunda hic sonuc goremiyordu, cunku o uc `programlar`/read istiyordu) - bu ekranin KENDI
+        // yetkisinden gecer (`incoming-orders/product-search` ile AYNI desen).
+        const r = planning.listProducts({ q: url.searchParams.get('q') ?? '', limit: intParam(url, 'limit', 30, { min: 1, max: 50 }), offset: 0 });
+        return sendJson(res, 200, { total: r.total, items: r.items.map((x) => ({ stockCode: x.stockCode, name: x.name, customerCode: x.customerCode })) }), true;
+      }
+      if (method === 'GET' && path === '/api/planning/packing/cards') {
+        return sendJson(res, 200, { items: planning.packing.cardsForOrder(url.searchParams.get('woNo') ?? '') }), true;
+      }
       if (method === 'POST' && path === '/api/planning/packing/rows') return sendJson(res, 201, planning.addPackingRow(await readJson(req), { by: who(req) })), true;
       if ((m = /^\/api\/planning\/packing\/rows\/(\d{1,12})$/.exec(path))) {
         if (method === 'PUT') return sendJson(res, 200, planning.updatePackingRow(Number(m[1]), await readJson(req), { by: who(req) })), true;
@@ -351,7 +396,8 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
       /* ---- fiyat calismasi: urun karti acilmadan onceki teknik resim + hammadde/sure on calismasi ---- */
       if (method === 'GET' && path === '/api/planning/price-studies') {
         return sendJson(res, 200, planning.priceStudies.list({
-          status: url.searchParams.get('status') ?? '', limit: intParam(url, 'limit', 200, { min: 1, max: 1000 }), offset: intParam(url, 'offset', 0, { max: 1_000_000 }),
+          q: url.searchParams.get('q') ?? '', status: url.searchParams.get('status') ?? '',
+          limit: intParam(url, 'limit', 200, { min: 1, max: 1000 }), offset: intParam(url, 'offset', 0, { max: 1_000_000 }),
         })), true;
       }
       if (method === 'POST' && path === '/api/planning/price-studies') {
@@ -496,6 +542,7 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
           return sendJson(res, 200, planning.measuringDevices.list({
             q: url.searchParams.get('q') ?? '', active: url.searchParams.get('active') ?? '',
             usable: url.searchParams.get('usable') ?? '', calibration: url.searchParams.get('calibration') ?? '',
+            name: url.searchParams.get('name') ?? '', department: url.searchParams.get('department') ?? '',
             limit: intParam(url, 'limit', 500, { min: 1, max: 2000 }), offset: intParam(url, 'offset', 0, { max: 1_000_000 }),
           })), true;
         }
@@ -505,10 +552,32 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
         const body = await readBuffer(req, MAX_CSV_BYTES);
         return sendJson(res, 200, planning.measuringDevices.importXlsx(body, { by: who(req) })), true;
       }
+      if (method === 'GET' && path === '/api/planning/devices/names') {
+        return sendJson(res, 200, { items: planning.measuringDevices.names() }), true;
+      }
+      if (method === 'GET' && path === '/api/planning/devices/departments') {
+        return sendJson(res, 200, { items: planning.measuringDevices.departments() }), true;
+      }
+      if (method === 'GET' && (m = /^\/api\/planning\/devices\/(\d{1,12})\/similar$/.exec(path))) {
+        return sendJson(res, 200, { items: planning.measuringDevices.similarDevices(Number(m[1])) }), true;
+      }
       if ((m = /^\/api\/planning\/devices\/(\d{1,12})$/.exec(path))) {
         if (method === 'GET') return sendJson(res, 200, planning.measuringDevices.get(Number(m[1]))), true;
         if (method === 'PUT') return sendJson(res, 200, planning.measuringDevices.update(Number(m[1]), await readJson(req), { by: who(req) })), true;
         if (method === 'DELETE') return sendJson(res, 200, planning.measuringDevices.delete(Number(m[1]))), true;
+      }
+      if ((m = /^\/api\/planning\/devices\/(\d{1,12})\/files$/.exec(path))) {
+        if (method === 'GET') return sendJson(res, 200, { items: planning.measuringDevices.listFiles(Number(m[1])) }), true;
+        if (method === 'POST') {
+          const data = await readBuffer(req, MAX_DRAWING_BYTES + 4096);
+          return sendJson(res, 201, { items: planning.measuringDevices.addFile(Number(m[1]), { name: url.searchParams.get('name'), data }, { by: who(req) }) }), true;
+        }
+      }
+      if (method === 'GET' && (m = /^\/api\/planning\/device-files\/(\d{1,12})$/.exec(path))) {
+        return sendProductFile(res, planning.measuringDevices.fileData(Number(m[1]))), true;
+      }
+      if (method === 'DELETE' && (m = /^\/api\/planning\/devices\/(\d{1,12})\/files\/(\d{1,12})$/.exec(path))) {
+        return sendJson(res, 200, { items: planning.measuringDevices.deleteFile(Number(m[1]), Number(m[2])) }), true;
       }
 
       /* ---- bakim (EYS.FR.016 + Bakim Sicil Kartlari) ---- */
@@ -540,12 +609,16 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
         return sendJson(res, 200, {
           items: planning.maintenance.listLogs(Number(m[1]), {
             itemId: url.searchParams.get('itemId') ?? '', kind: url.searchParams.get('kind') ?? '',
-            limit: intParam(url, 'limit', 50, { min: 1, max: 500 }),
+            from: url.searchParams.get('from') ?? '', to: url.searchParams.get('to') ?? '',
+            limit: intParam(url, 'limit', 50, { min: 1, max: 1000 }),
           }),
         }), true;
       }
       if (method === 'POST' && (m = /^\/api\/planning\/maintenance\/assets\/(\d{1,12})\/logs$/.exec(path))) {
         return sendJson(res, 201, planning.maintenance.addLog(Number(m[1]), await readJson(req), { by: who(req) })), true;
+      }
+      if (method === 'GET' && (m = /^\/api\/planning\/maintenance\/assets\/(\d{1,12})\/items\/(\d{1,12})\/grid$/.exec(path))) {
+        return sendJson(res, 200, planning.maintenance.yearGrid(Number(m[1]), Number(m[2]), intParam(url, 'year', new Date().getFullYear(), { min: 2000, max: 2100 }))), true;
       }
       if ((m = /^\/api\/planning\/maintenance\/assets\/(\d{1,12})$/.exec(path))) {
         if (method === 'PUT') return sendJson(res, 200, planning.maintenance.updateAsset(Number(m[1]), await readJson(req), { by: who(req) })), true;
@@ -598,6 +671,9 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
       }
       if (method === 'PUT' && (m = /^\/api\/planning\/drawing-tracking\/([^/]+)$/.exec(path))) {
         return sendJson(res, 200, planning.drawingTracking.update(decodeURIComponent(m[1]), await readJson(req), { by: who(req) })), true;
+      }
+      if (method === 'GET' && (m = /^\/api\/planning\/drawing-tracking\/([^/]+)\/files$/.exec(path))) {
+        return sendJson(res, 200, { items: planning.productDrawingFiles(decodeURIComponent(m[1])) }), true;
       }
 
       /* ---- siparisler ---- */
@@ -667,18 +743,28 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
         const b = await readJson(req);
         const customerCode = b.customerCode || (await planning.mikroOrders.resolveCustomerForStock(line.matchedStockCode))?.customerCode;
         if (!customerCode) throw new PlanningError('Müşteri kodu bulunamadı: elle seçin.', 400, 'no-customer');
-        // odemePlanNo musteri kartindan (sip_opno ile BIREBIR ayni, bkz. mikro-order.js), docSeri/docSira ofisin
-        // kendi "Yeni" ile yaptigi sira+1 hesabi - ikisi de GONDERMEDEN HEMEN ONCE taze okunur (preview'de de,
-        // send'de de; aralarinda baska bir siparis girilmis olabilir, en GUNCEL sirayi kullanmak icin).
-        const [odemePlanNo, doc] = await Promise.all([planning.mikroOrders.odemePlanOf(customerCode), planning.mikroOrders.nextOrderDocNo()]);
         // b.unitPriceValue gonderilmediyse (undefined - key hic yok) PDF'ten cikarilan/elle duzeltilmis
         // line.price'a dusulur; UNDEFINED kontrolu SART (bos string gonderip "fiyati sil" diyen bir istek
         // null gonderir, bu YOK SAYILMAMALI).
-        const preview = planning.mikroOrders.previewCreateOrder({
-          customerCode, custOrderNo: line.custOrderNo,
-          items: [{ stockCode: line.matchedStockCode, qty: line.qty, dueDateMs: line.deliveryDate, unitPriceValue: b.unitPriceValue !== undefined ? b.unitPriceValue : line.price }],
-          note: b.note, odemePlanNo, docSeri: doc.seri, docSira: doc.sira,
-        });
+        const unitPriceValue = b.unitPriceValue !== undefined ? b.unitPriceValue : line.price;
+        // REVIZYON ve var olan Mikro satiri bulunduysa (bkz. incoming-orders.js #findExistingLine): YENI evrak
+        // ACMAK yerine O satiri GUNCELLE (2026-11-24, kullanici istegi: "var olan siparişte gidip değişiklik
+        // yapmasını istiyoruz") - previewUpdateOrderLine henuz GERCEK Mikro'ya karsi DENENMEDI, bkz. mikro-order.js.
+        const preview = line.isRevision && line.existingEvrakSeri
+          ? planning.mikroOrders.previewUpdateOrderLine({
+            evrakSeri: line.existingEvrakSeri, evrakSira: line.existingEvrakSira, stockCode: line.matchedStockCode,
+            customerCode, qty: line.qty, dueDateMs: line.deliveryDate, unitPriceValue, note: b.note,
+          })
+          : await (async () => {
+            // odemePlanNo musteri kartindan (sip_opno ile BIREBIR ayni, bkz. mikro-order.js), docSeri/docSira
+            // ofisin kendi "Yeni" ile yaptigi sira+1 hesabi - ikisi de GONDERMEDEN HEMEN ONCE taze okunur.
+            const [odemePlanNo, doc] = await Promise.all([planning.mikroOrders.odemePlanOf(customerCode), planning.mikroOrders.nextOrderDocNo()]);
+            return planning.mikroOrders.previewCreateOrder({
+              customerCode, custOrderNo: line.custOrderNo,
+              items: [{ stockCode: line.matchedStockCode, qty: line.qty, dueDateMs: line.deliveryDate, unitPriceValue }],
+              note: b.note, odemePlanNo, docSeri: doc.seri, docSira: doc.sira,
+            });
+          })();
         if (m[2] === 'preview') return sendJson(res, 200, preview), true;
         return sendJson(res, 200, { preview, result: await planning.mikroOrders.send(preview) }), true;
       }
@@ -693,6 +779,17 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
       }
       if (method === 'POST' && (m = /^\/api\/planning\/incoming-orders\/(\d{1,12})\/mikro-(preview|send)$/.exec(path))) {
         const { lines } = planning.incomingOrders.approvedLinesForOrder(Number(m[1]));
+        // Bu yol HER ZAMAN TEK, YENI bir evrak acar (coklu kalem, bkz. asagi) - bu, VAR OLAN bir siparisi
+        // GUNCELLEMEK isteyen revizyon satirlari icin YANLIS (her biri FARKLI bir mevcut evraka ait olabilir;
+        // "hepsini tek yeni siparişte birleştir" revizyon icin anlamsiz ve var olan evraki YOK SAYAR). Boyle bir
+        // satir varsa reddedilir - revizyon satirlari TEK TEK (yukaridaki satir-bazli yoldan) gonderilmeli.
+        const revize = lines.find((l) => l.isRevision && l.existingEvrakSeri);
+        if (revize) {
+          throw new PlanningError(
+            `Satır ${revize.id} var olan SPR-${revize.existingEvrakSira} siparişini güncelleyecek bir revizyon: toplu/tek-evrak gönderime dahil edilemez, bu satırı tek başına (kendi "Mikro'ya gönder" düğmesiyle) gönderin.`,
+            409, 'revision-in-batch',
+          );
+        }
         const b = await readJson(req);
         let customerCode = b.customerCode;
         if (!customerCode) {
@@ -721,7 +818,7 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
         if (method === 'GET') {
           const status = url.searchParams.get('status') ?? 'aktif';
           return sendJson(res, 200, planning.listWorkOrders({
-            q: url.searchParams.get('q') ?? '', status: ['aktif', 'planlandi', 'uretimde', 'uretimde-bitti', 'bitti', 'iptal', 'tumu'].includes(status) ? status : 'aktif',
+            q: url.searchParams.get('q') ?? '', status: ['aktif', 'planlandi', 'uretimde', 'duraklatildi', 'uretimde-bitti', 'bitti', 'iptal', 'tumu'].includes(status) ? status : 'aktif',
             machineId: url.searchParams.get('machine') ?? '', limit: intParam(url, 'limit', 100, { min: 1, max: 500 }), offset: intParam(url, 'offset', 0, { max: 1_000_000 }),
           })), true;
         }
@@ -735,7 +832,7 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
         if (method === 'GET') return sendJson(res, 200, planning.getWorkOrder(m[1])), true;
         if (method === 'PUT') return sendJson(res, 200, planning.updateWorkOrder(m[1], await readJson(req), { by: who(req) })), true;
       }
-      if (method === 'POST' && (m = /^\/api\/planning\/work-orders\/(\d{10})\/(start|finish|reopen)$/.exec(path))) {
+      if (method === 'POST' && (m = /^\/api\/planning\/work-orders\/(\d{10})\/(start|finish|reopen|pause|resume)$/.exec(path))) {
         const by = who(req);
         if (m[2] === 'reopen') return sendJson(res, 200, planning.reopenWorkOrder(m[1], { by })), true;
         const body = await readJson(req);
@@ -746,6 +843,9 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
         if (m[2] === 'finish' && body.qty !== undefined && body.qty !== null && body.qty !== '' && !req.user?.isAdmin) {
           throw new PlanningError('Adedi elle girmek yönetici işidir.', 403);
         }
+        // Duraklat / devam ettir (ara verme): tezgah serbest kalir, duraklama araligi urun sayimindan/verimlilikten cikarilir.
+        if (m[2] === 'pause') return sendJson(res, 200, planning.pauseWorkOrder(m[1], body, { by })), true;
+        if (m[2] === 'resume') return sendJson(res, 200, planning.resumeWorkOrder(m[1], body, { by })), true;
         return sendJson(res, 200, m[2] === 'start' ? planning.startWorkOrder(m[1], body, { by }) : planning.finishWorkOrder(m[1], body, { by })), true;
       }
       // Yanlis tezgaha baglanmis (uretimdeki) is emrini dogru tezgaha tasir; planlandiyken tezgah normal duzenlemeden degisir.
@@ -759,6 +859,20 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
       // GECICI (bkz. planning.js correctFinishedQty): BITMIS is emrinde adedi dogrudan duzeltir, "geri al + yeniden bitir" gerekmez.
       if (method === 'POST' && (m = /^\/api\/planning\/work-orders\/(\d{10})\/correct-qty$/.exec(path))) {
         return sendJson(res, 200, planning.correctFinishedQty(m[1], await readJson(req), { by: who(req) })), true;
+      }
+      // Ikinci gecis (tak-cikar, second-pass.js): bitmis bir is emrinde ayni tezgahta ayni parcalarin ikinci kez
+      // islenmesini izler; result.produced'a DOKUNMAZ.
+      if (method === 'POST' && (m = /^\/api\/planning\/work-orders\/(\d{10})\/second-pass$/.exec(path))) {
+        return sendJson(res, 201, planning.secondPass.start(m[1], await readJson(req), { by: who(req) })), true;
+      }
+      if (method === 'GET' && (m = /^\/api\/planning\/second-pass\/(\d{1,12})$/.exec(path))) {
+        return sendJson(res, 200, planning.secondPass.get(Number(m[1]))), true;
+      }
+      if (method === 'POST' && (m = /^\/api\/planning\/second-pass\/(\d{1,12})\/(finish|cancel)$/.exec(path))) {
+        const by = who(req);
+        const body = await readJson(req);
+        const result = m[2] === 'finish' ? planning.secondPass.finish(Number(m[1]), body, { by }) : planning.secondPass.cancel(Number(m[1]), body, { by });
+        return sendJson(res, 200, result), true;
       }
       /* ---- bitmis urun depo akisi (Merkez<->Gecici, Mikro yazma MIKRO_WRITE_ENABLED=1 olmadan KAPALI; yalniz yonetici) ---- */
       if (method === 'GET' && (m = /^\/api\/planning\/work-orders\/(\d{10})\/depot-status$/.exec(path))) {
@@ -831,8 +945,21 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
         if (method === 'PUT') return sendJson(res, 200, planning.quality.updateGkk(Number(m[1]), await readJson(req), { by: who(req) })), true;
         if (method === 'DELETE') return sendJson(res, 200, planning.quality.deleteGkk(Number(m[1]))), true;
       }
-      if (method === 'GET' && (m = /^\/api\/planning\/gkk\/(\d{1,12})\/files$/.exec(path))) {
-        return sendJson(res, 200, planning.quality.filesOfGkk(Number(m[1]))), true;
+      if ((m = /^\/api\/planning\/gkk\/(\d{1,12})\/files$/.exec(path))) {
+        if (method === 'GET') return sendJson(res, 200, planning.quality.filesOfGkk(Number(m[1]))), true;
+        if (method === 'POST') {
+          const data = await readBuffer(req, MAX_DRAWING_BYTES + 4096);
+          return sendJson(res, 201, planning.quality.addGkkFileToRecord(Number(m[1]), { name: url.searchParams.get('name'), data }, { by: who(req) })), true;
+        }
+      }
+
+      /* ---- GKK kalite kontrol onayi (EYS.FR.006, dijital): tolerans tablosuyla doldurulup onaylanan form ---- */
+      if (method === 'GET' && (m = /^\/api\/planning\/gkk\/(\d{1,12})\/approval\/suggest$/.exec(path))) {
+        return sendJson(res, 200, planning.quality.suggestGkkApproval(Number(m[1]), url.searchParams.get('boruCubuk') ?? 'cubuk')), true;
+      }
+      if ((m = /^\/api\/planning\/gkk\/(\d{1,12})\/approval$/.exec(path))) {
+        if (method === 'GET') return sendJson(res, 200, planning.quality.getGkkApproval(Number(m[1]))), true;
+        if (method === 'PUT') return sendJson(res, 200, planning.quality.saveGkkApproval(Number(m[1]), await readJson(req), { by: who(req) })), true;
       }
 
       /* ---- GKK kalite raporu klasoru: dosyalari hammadde cinsine gore GKK kayitlarina esle (tek seferlik; yonetici) ---- */
@@ -908,11 +1035,15 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
       }
       if (method === 'PUT' && path === '/api/planning/crates/sequence') return sendJson(res, 200, planning.setCrateSequence((await readJson(req)).last)), true;
       if (method === 'GET' && (m = /^\/api\/planning\/crates\/(\d{1,12})$/.exec(path))) return sendJson(res, 200, planning.getCrate(Number(m[1]))), true;
-      if (method === 'POST' && (m = /^\/api\/planning\/crates\/(\d{1,12})\/(close|pack|void)$/.exec(path))) {
+      if (method === 'POST' && (m = /^\/api\/planning\/crates\/(\d{1,12})\/(close|pack|void|issue)$/.exec(path))) {
         const body = await readJson(req);
         const by = who(req);
         const id = Number(m[1]);
-        return sendJson(res, 200, m[2] === 'close' ? planning.closeCrate(id, body, { by }) : m[2] === 'pack' ? planning.packCrate(id, body, { by }) : planning.voidCrate(id, body, { by })), true;
+        const action = m[2] === 'close' ? planning.closeCrate(id, body, { by })
+          : m[2] === 'pack' ? planning.packCrate(id, body, { by })
+          : m[2] === 'void' ? planning.voidCrate(id, body, { by })
+          : planning.reportCrateIssue(id, body, { by });
+        return sendJson(res, 200, action), true;
       }
       if (method === 'POST' && (m = /^\/api\/planning\/work-orders\/(\d{10})\/cards$/.exec(path))) {
         return sendJson(res, 201, planning.issueCard(m[1], await readJson(req), { by: who(req) })), true;
@@ -923,7 +1054,10 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
 
       /* ---- verimlilik ve durus raporlari (yalniz yonetici) ---- */
       if (method === 'GET' && /^\/api\/planning\/(?:efficiency|downtime-report)(?:\.csv)?$/.exec(path)) {
-        const q = { from: url.searchParams.get('from') || undefined, to: url.searchParams.get('to') || undefined, machine: url.searchParams.get('machine') || '' };
+        const q = {
+          from: url.searchParams.get('from') || undefined, to: url.searchParams.get('to') || undefined, machine: url.searchParams.get('machine') || '',
+          stockCode: url.searchParams.get('stockCode') || '', // yalniz /efficiency kullanir (urun bazli ekran, 2026-11-24); downtimeReport yok sayar
+        };
         const isDowntime = path.includes('downtime-report');
         if (path.endsWith('.csv')) {
           const view = url.searchParams.get('view') ?? '';
@@ -941,7 +1075,10 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
       if (method === 'GET' && path === '/api/planning/material/stock') return sendJson(res, 200, planning.materialStock()), true;
       if (method === 'GET' && (path === '/api/planning/material/consumption' || path === '/api/planning/material/consumption.csv')) {
         const fis = url.searchParams.get('fis') ?? 'tumu';
-        const q = { from: url.searchParams.get('from') || undefined, to: url.searchParams.get('to') || undefined, fis: ['bekleyen', 'girildi', 'tumu'].includes(fis) ? fis : 'tumu' };
+        const q = {
+          from: url.searchParams.get('from') || undefined, to: url.searchParams.get('to') || undefined,
+          fis: ['bekleyen', 'girildi', 'tumu'].includes(fis) ? fis : 'tumu', hidden: url.searchParams.get('hidden') === '1',
+        };
         if (path.endsWith('.csv')) {
           const view = url.searchParams.get('view') === 'hammadde' ? 'hammadde' : 'is-emri';
           const { filename, text } = planning.materialCsv(q, view);
@@ -953,6 +1090,8 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
       }
       if (method === 'POST' && path === '/api/planning/material/fis') return sendJson(res, 200, planning.markFis(await readJson(req), { by: who(req) })), true;
       if (method === 'POST' && path === '/api/planning/material/fis/undo') return sendJson(res, 200, planning.clearFis(await readJson(req), { by: who(req) })), true;
+      if (method === 'POST' && path === '/api/planning/material/consumption/hide') return sendJson(res, 200, planning.hideConsumption(await readJson(req), { by: who(req) })), true;
+      if (method === 'POST' && path === '/api/planning/material/consumption/unhide') return sendJson(res, 200, planning.unhideConsumption(await readJson(req), { by: who(req) })), true;
 
       /* ---- depolar arasi sevkiyat / sarfiyat (virman) fisi: Mikro yazma, MIKRO_WRITE_ENABLED=1 olmadan KAPALI (yalniz yonetici) ---- */
       if (method === 'GET' && path === '/api/planning/material/mikro/depots') return sendJson(res, 200, { items: await planning.mikroStock.listDepots() }), true;
@@ -983,6 +1122,43 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
       }
       if (method === 'DELETE' && (m = /^\/api\/planning\/material\/quarantine\/(\d{1,12})$/.exec(path))) {
         return sendJson(res, 200, planning.materialQuarantine.delete(Number(m[1]))), true;
+      }
+
+      /* ---- hammadde sayimi: fiziksel sayim Excel'i -> taslak -> onay -> Mikro stok virman fisi ---- */
+      if (path === '/api/planning/material/stock-count') {
+        if (method === 'GET') return sendJson(res, 200, { batches: planning.stockCount.listBatches() }), true;
+        if (method === 'POST') {
+          const data = await readBuffer(req, MAX_CSV_BYTES);
+          return sendJson(res, 201, planning.stockCount.importXlsx(data, {
+            filename: url.searchParams.get('filename'), depotNo: Number(url.searchParams.get('depotNo')),
+            depotName: url.searchParams.get('depotName'), note: url.searchParams.get('note'), by: who(req),
+          })), true;
+        }
+      }
+      if ((m = /^\/api\/planning\/material\/stock-count\/(\d{1,12})$/.exec(path))) {
+        if (method === 'GET') return sendJson(res, 200, planning.stockCount.getBatch(Number(m[1]))), true;
+        if (method === 'DELETE') return sendJson(res, 200, planning.stockCount.deleteBatch(Number(m[1]))), true;
+      }
+      if (method === 'POST' && (m = /^\/api\/planning\/material\/stock-count\/(\d{1,12})\/approve-matched$/.exec(path))) {
+        return sendJson(res, 200, planning.stockCount.approveMatched(Number(m[1]), { by: who(req) })), true;
+      }
+      if (method === 'POST' && (m = /^\/api\/planning\/material\/stock-count\/(\d{1,12})\/send-all$/.exec(path))) {
+        return sendJson(res, 200, await planning.stockCount.sendAll(Number(m[1]), { by: who(req) })), true;
+      }
+      if (method === 'PUT' && (m = /^\/api\/planning\/material\/stock-count\/lines\/(\d{1,12})$/.exec(path))) {
+        return sendJson(res, 200, planning.stockCount.updateLine(Number(m[1]), await readJson(req))), true;
+      }
+      if (method === 'POST' && (m = /^\/api\/planning\/material\/stock-count\/lines\/(\d{1,12})\/approve$/.exec(path))) {
+        return sendJson(res, 200, planning.stockCount.approveLine(Number(m[1]), { ...(await readJson(req)), by: who(req) })), true;
+      }
+      if (method === 'POST' && (m = /^\/api\/planning\/material\/stock-count\/lines\/(\d{1,12})\/reject$/.exec(path))) {
+        return sendJson(res, 200, planning.stockCount.rejectLine(Number(m[1]), { by: who(req) })), true;
+      }
+      if (method === 'GET' && (m = /^\/api\/planning\/material\/stock-count\/lines\/(\d{1,12})\/preview$/.exec(path))) {
+        return sendJson(res, 200, planning.stockCount.previewLine(Number(m[1]))), true;
+      }
+      if (method === 'POST' && (m = /^\/api\/planning\/material\/stock-count\/lines\/(\d{1,12})\/send$/.exec(path))) {
+        return sendJson(res, 200, await planning.stockCount.sendLine(Number(m[1]), { by: who(req) })), true;
       }
 
       /* ---- program eslemesi ---- */

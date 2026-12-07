@@ -340,6 +340,13 @@ test('program onerisi: stok koduna gore (tire/nokta, Turkce I), musteri koduna g
   assert.equal(suggestProducts('TEST', lookup).kind, null, 'rakam içermeyen / kısa adlar ad önekiyle eşlenmez');
   assert.equal(suggestProducts('O9001', lookup).kind, null);
   assert.equal(suggestProducts('SR777-777', lookup).kind, null, 'urun karti olmayan kod oneri vermez');
+
+  // "(2)" gibi varyant sonekleri de AYNI urune (taban koda) eslenir (2026-11-24, kullanici isteği)
+  const v2 = suggestProducts('SR001-013 (2)', lookup);
+  assert.equal(v2.kind, 'kod', 'varyant soneki de kod onerisini tetikler');
+  assert.equal(v2.candidates[0].stockCode, 'SR001.013');
+  assert.equal(suggestProducts('SR001-013(3)', lookup).kind, 'kod', 'bosluksuz varyant soneki de kabul edilir');
+  assert.equal(suggestProducts('SR001-013 (12)', lookup).kind, 'kod', 'coklu rakamli varyant soneki de kabul edilir');
 });
 
 /* -------------------------------------------------------------- urun karti */
@@ -359,6 +366,7 @@ test('urun karti: olusturma dogrulamasi, kopya 409, net > brut reddi, birimler',
   assert.equal(c.source, 'elle');
   assert.equal(c.edited, true);
   assert.equal(c.updatedBy, 'ayse');
+  assert.equal(c.hasExtraProcess, false, 'verilmezse varsayilan hayir');
 
   assert.throws(() => p.createProduct({ stockCode: 'sr100.001' }), (e) => e instanceof PlanningError && e.status === 409 && e.code === 'exists');
   assert.throws(() => p.getProduct('YOK-1'), (e) => e.status === 404);
@@ -367,10 +375,18 @@ test('urun karti: olusturma dogrulamasi, kopya 409, net > brut reddi, birimler',
   assert.equal(g.grossKg, 0.04);
   assert.equal(g.netKg, 0.01, 'verilmeyen alana dokunulmaz');
   assert.equal(g.updatedBy, 'veli');
+  assert.equal(g.hasExtraProcess, false, 'verilmeyen alana dokunulmaz (hasExtraProcess da)');
   assert.throws(() => p.updateProduct('SR100.001', { netKg: 0.09 }), /Net ağırlık brüt/);
   assert.throws(() => p.updateProduct('YOK-1', {}), (e) => e.status === 404);
+  assert.throws(() => p.updateProduct('SR100.001', { hasExtraProcess: 'evet' }), /Ek işlem/);
   const bos = p.updateProduct('SR100.001', { note: '' });
   assert.equal(bos.note, null);
+
+  // admin elle isaretleyebilir/kaldirabilir (ekrandaki "Ek islem var" kutusu); kartin basma-ile-ogrenilen "yalniz evet yazilir" kuralindan AYRI
+  const ek = p.updateProduct('SR100.001', { hasExtraProcess: true }, { by: 'veli' });
+  assert.equal(ek.hasExtraProcess, true);
+  const kapat = p.updateProduct('SR100.001', { hasExtraProcess: false }, { by: 'veli' });
+  assert.equal(kapat.hasExtraProcess, false, 'elle KAPATILABILIR (markExtraProcess sticky kuralindan FARKLI: bu, admin elle duzenlemesi)');
 
   const arama = p.listProducts({ q: 'urun' });
   assert.equal(arama.total, 1, 'Ürün aramasi urun ile bulunur');

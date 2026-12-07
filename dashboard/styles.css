@@ -385,6 +385,11 @@ h1,h2,h3,h4{margin:0;letter-spacing:-.01em;}
 .tbl td.ctr,.tbl th.ctr{text-align:center;}
 .tbl tbody tr:hover{background:var(--surface-2);}
 .tbl td.trunc{max-width:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+/* `.trunc`'taki max-width:1px hilesi, ayni tabloda baska `.trunc` sutunlari da varsa (ör. Olcum Cihazlari Takip'te
+   "Cihaz tanimi" + "Bolum"), paylasilacak az alani onlar arasinda esit/ongorulemez bolusturuyor - bazi sutunlar
+   neredeyse 1 harfe kirpiliyordu (2026-11-27, gercek fabrika verisiyle bulundu). TEK bir uzunca metin alani icin,
+   diger `.trunc` sutunlariyla "kim daha cok kirpilsin" yarisina girmeyen, kendi somut genislik siniri olan sutun. */
+.tbl td.trunc-wide{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 /* Urun kodu + adi tek hucrede: kod HICBIR ZAMAN kirpilmez, yalniz ad (gerekirse) kisalir (sabit max-width ile -
    .trunc'taki max-width:1px hilesi TUM hucreyi kirpiyordu, dar sutunda kod bile "SR018..." gibi kesiliyordu). */
 .prod-cell{white-space:nowrap;}
@@ -734,18 +739,27 @@ dialog.pl-form-dlg-pdf .modal-body{overflow:hidden;}
 
 @media print {
   @page { size: A4 portrait; margin: 10mm; }
-  body.pl-printing{background:#fff;}
-  body.pl-printing > *:not(dialog.pl-form-dlg){display:none !important;}
-  body.pl-printing dialog.pl-form-dlg{
+  /* Tek, JS'ten BAGIMSIZ tetikleyici: acik bir .pl-form-dlg (showModal() ile acilmis HER yazdirma penceresi
+     hep pl-form-dlg sinifini tasir ve printModal() cagrildigi an hala [open]'dir) TEK BASINA yeterli. Eskiden
+     `body.pl-printing` (printModal()'un window.print()'ten once ekledigi JS sinifi) ile paralel, cift sutunlu
+     bir sekilde tutuluyordu ("iOS Safari'de bu JS calismayabilir" gerekcesiyle, bkz. CLAUDE.md "Mobilde otomatik
+     yazdirma") — ama printModal() dialogu print'ten once hic KAPATMADIGI icin (2026-11-25'teki demote denemesi
+     GERI ALINDI) `body.pl-printing` her zaman acik bir `.pl-form-dlg[open]` ile BIRLIKTE gelir, hicbir zaman
+     TEK BASINA degil: `:has()`/`[open]` tek basina zaten HER iki yolu (JS calissa da calismasa da) kapsiyor,
+     ikinci sutun olu agirlikti (2026-11-26, kod incelemesinde bulundu). `body.pl-printing` sinifi JS'te hala
+     eklenir (zararsiz, baska bir seye bagli degil) ama CSS artik ona bakmiyor. */
+  body:has(> dialog.pl-form-dlg[open]){background:#fff;}
+  body:has(> dialog.pl-form-dlg[open]) > *:not(dialog.pl-form-dlg){display:none !important;}
+  dialog.pl-form-dlg[open]{
     position:static;display:block;width:auto;max-width:none;max-height:none;margin:0;padding:0;
     border:none;box-shadow:none;background:#fff;color:#111;overflow:visible;
   }
-  body.pl-printing dialog.pl-form-dlg::backdrop{display:none;}
-  body.pl-printing dialog.pl-form-dlg .modal-head,
-  body.pl-printing dialog.pl-form-dlg .pl-form-actions{display:none !important;}
-  body.pl-printing dialog.pl-form-dlg .modal-body{padding:0;background:#fff;max-height:none;overflow:visible;}
-  body.pl-printing dialog.pl-form-dlg .modal-inner{max-height:none;}
-  body.pl-printing .pl-form{border:none;padding:0;margin:0;max-width:none;}
+  dialog.pl-form-dlg[open]::backdrop{display:none;}
+  dialog.pl-form-dlg[open] .modal-head,
+  dialog.pl-form-dlg[open] .pl-form-actions{display:none !important;}
+  dialog.pl-form-dlg[open] .modal-body{padding:0;background:#fff;max-height:none;overflow:visible;}
+  dialog.pl-form-dlg[open] .modal-inner{max-height:none;}
+  dialog.pl-form-dlg[open] .pl-form{border:none;padding:0;margin:0;max-width:none;}
 }
 
 /* uygulama secimi ve uygulama kabugu (Telemetri / Planlama ayri) */
@@ -786,6 +800,11 @@ dialog.pl-form-dlg-pdf .modal-body{overflow:hidden;}
 .pk-suggest p{margin:3px 0;}
 .pk-chip{cursor:pointer;font-variant-numeric:tabular-nums;}
 .pk-chk{align-self:end;padding-bottom:6px;}
+.pk-cards{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0;align-items:center;}
+.pk-cards[hidden]{display:none;}
+.pk-cards>.hint{width:100%;margin:0 0 2px;}
+.pk-card-chk{padding:4px 9px;border:1px solid var(--line);border-radius:999px;background:var(--surface);}
+.pk-card-chk input{margin:0;}
 .pk-total{margin:6px 0;font-size:15px;font-weight:650;font-variant-numeric:tabular-nums;min-height:1.4em;}
 .pl-pk{background:#fff;color:#111;border:1px solid #888;padding:10px 12px;margin:10px 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;page:paket;min-width:980px;}
 .pl-pk-head{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #111;padding-bottom:5px;}
@@ -801,6 +820,30 @@ dialog.pl-form-dlg-pdf .modal-body{overflow:hidden;}
 @page paket{size:A4 landscape;margin:8mm;}
 @media print {
   body.pl-printing .pl-pk{border:none;padding:0;margin:0;min-width:0;}
+}
+
+/* Bakim kayit formu (EYS.FR.016, 2026-12-03): "Gecmis" tiklaninca acilan basilabilir form - kagit formdaki gibi
+   kucuk, numarali hafta/ay kutulari (ticked = dolu siyah kare, renk tek basina DEGIL - B/W yazicida da ayirt edilsin). */
+.pl-mnt{background:#fff;color:#111;border:1px solid #888;padding:12px 14px;font-size:12px;max-width:800px;margin:10px auto 0;font-family:Arial,Helvetica,sans-serif;}
+.pl-mnt-head{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;border-bottom:2px solid #111;padding-bottom:6px;margin-bottom:6px;}
+.pl-mnt-title{font-size:20px;font-weight:800;letter-spacing:.12em;}
+.pl-mnt-no{text-align:right;font-size:12px;line-height:1.5;}
+.pl-mnt-meta{display:flex;flex-wrap:wrap;gap:4px 20px;font-size:11px;margin:4px 0 8px;}
+.pl-mnt-meta b{font-size:13px;}
+.pl-mnt-item{margin:0 0 10px;font-size:12px;}
+.pl-mnt-sub{display:flex;align-items:center;gap:8px;font-size:11px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;
+  margin:12px 0 4px;border-bottom:1px solid #111;padding-bottom:2px;}
+.pl-mnt-year{font-variant-numeric:tabular-nums;}
+.pl-mnt-grid{border-collapse:collapse;table-layout:fixed;width:100%;margin-bottom:2px;}
+.pl-mnt-grid td{border:1px solid #111;text-align:center;font-size:9px;font-weight:700;height:20px;padding:0;}
+.pl-mnt-grid td.is-on{background:#111;color:#fff;}
+.pl-mnt-log{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:4px;}
+.pl-mnt-log th,.pl-mnt-log td{border:1px solid #111;padding:1px 4px;font-size:9px;text-align:center;overflow:hidden;}
+.pl-mnt-log thead th{background:#f0f0f0;font-weight:800;height:20px;}
+.pl-mnt-log td{height:18px;}
+.pl-mnt-foot{margin:8px 0 0;font-size:9px;color:#555;text-align:right;}
+@media print {
+  body.pl-printing .pl-mnt{border:none;padding:0;margin:0;max-width:none;}
 }
 .pl-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:4px 0 6px;}
 /* Bolum basligindaki ozet seridi: tam genislige gerilmez, icerigi kadar yer kaplayan kucuk kutular. */
@@ -868,19 +911,27 @@ dialog.pl-form-dlg-pdf .modal-body{overflow:hidden;}
 .shop-crate .hint{margin:0;}
 .pack-qty{width:7.5em;min-height:44px;padding:6px 10px;font:inherit;font-size:15px;border:1px solid var(--line-strong);border-radius:12px;background:var(--surface);color:var(--ink);}
 .pack-qty:focus-visible{border-color:var(--accent);outline:none;}
-.pl-card{background:#fff;color:#111;border:1px solid #888;padding:14px 16px;max-width:520px;margin:10px auto 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;page:kart;}
-.pl-c-head{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;border-bottom:2px solid #111;padding-bottom:8px;margin-bottom:10px;}
-.pl-c-title{font-size:20px;font-weight:800;letter-spacing:.06em;}
-.pl-c-no{white-space:nowrap;font-size:13px;}
-.pl-c-no b{font-size:20px;letter-spacing:.05em;}
-.pl-c-pending{font-size:12px;font-weight:400;color:#666;letter-spacing:0;}
+/* Satir yukseklikleri/yazi boyutlari (2026-11-25, kullanici geri bildirimiyle 3 turda ayarlandi): eskiden
+   64px/24px'lik satirlarla kart A5'e SIGMIYORDU (icerik yuksekligi ~900px, A5+8mm kenar boslugunda kullanilabilir
+   alan yalniz ~733px - iOS Safari'nin Paylas->Yazdir yolunda 2 sayfaya bolunuyordu). 1. tur: 34px/15px (~500px) -
+   tek sayfaya sigdi, GERCEK iPhone'da yazdirma calisti ama yazi COK kucuk bulundu. 2. tur: 42px/18px (~606px) -
+   masaustunde buyudugu dogrulandi, kullanici yine "biraz daha buyut" dedi. **3. tur (simdiki):** 48px/20px
+   (~688px) - ~733px butceden hala ~45px pay birakir (eski 900px'in cok altinda) ama 2. turdan BELIRGIN buyuk;
+   DAHA FAZLA buyutulurse 2 sayfaya bolunme riski geri gelir, bir sonraki buyutme talebinde butceyi (A5 +
+   8mm kenar = ~733px kullanilabilir yukseklik) tekrar hesapla. */
+.pl-card{background:#fff;color:#111;border:1px solid #888;padding:9px 11px;max-width:480px;margin:10px auto 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;page:kart;}
+.pl-c-head{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;border-bottom:2px solid #111;padding-bottom:5px;margin-bottom:6px;}
+.pl-c-title{font-size:18px;font-weight:800;letter-spacing:.06em;}
+.pl-c-no{white-space:nowrap;font-size:12px;}
+.pl-c-no b{font-size:17px;letter-spacing:.05em;}
+.pl-c-pending{font-size:11.5px;font-weight:400;color:#666;letter-spacing:0;}
 .pl-c-label{font-size:10px;font-weight:700;letter-spacing:.03em;color:#333;text-transform:uppercase;}
 /* 6 alanli tablo: etiket solda, deger buyuk ve kalin (kasanin kenarindan okunsun) */
 .pl-c-table{width:100%;border-collapse:collapse;table-layout:fixed;border:2px solid #111;}
-.pl-c-table th,.pl-c-table td{border:1px solid #111;padding:8px 10px;height:64px;vertical-align:middle;}
-.pl-c-table th{width:38%;text-align:left;font-size:11px;font-weight:800;letter-spacing:.04em;background:#f0f0f0;}
-.pl-c-table td{font-size:24px;font-weight:800;word-break:break-word;}
-.pl-c-foot{margin:8px 0 0;font-size:9px;color:#555;text-align:right;}
+.pl-c-table th,.pl-c-table td{border:1px solid #111;padding:6px 9px;height:48px;vertical-align:middle;}
+.pl-c-table th{width:38%;text-align:left;font-size:10.5px;font-weight:800;letter-spacing:.04em;background:#f0f0f0;}
+.pl-c-table td{font-size:20px;font-weight:800;word-break:break-word;}
+.pl-c-foot{margin:5px 0 0;font-size:9px;color:#555;text-align:right;}
 .pl-warns{list-style:none;margin:6px 0;padding:0;}
 
 /* olcu kontrolu: giris penceresi (tablet dostu) ve EYS.FR.005 foyu (A4 yatay; siyah-beyaz baskida da okunur: ▲/▼ isaretleri) */
@@ -892,6 +943,10 @@ dialog.pl-form-dlg-pdf .modal-body{overflow:hidden;}
 .ms-in:focus-visible,.ms-in-w:focus-visible{border-color:var(--accent);outline:none;}
 .ms-seg button{min-height:44px;padding:6px 14px;font-size:14px;}
 .ms-st{white-space:nowrap;}
+/* GKK kalite kontrol onayi (EYS.FR.006): bir hucrede yan yana alt/ust tolerans girisi. */
+.gk-tol{display:flex;gap:4px;}
+.gk-tol .ms-in{width:5.5em;}
+.gk-crit th,.gk-crit td{vertical-align:top;}
 .ms-person{max-width:22em;margin-top:8px;}
 .pl-ms-scroll{overflow:auto;}
 .pl-ms{background:#fff;color:#111;border:1px solid #888;padding:10px 12px;margin:10px 0;font-family:Arial,Helvetica,sans-serif;font-size:10px;page:olcu;min-width:980px;}
@@ -916,7 +971,8 @@ dialog.pl-form-dlg-pdf .modal-body{overflow:hidden;}
 }
 @page kart{size:A5 portrait;margin:8mm;}
 @media print {
-  body.pl-printing .pl-card{border:none;padding:0;margin:0;max-width:none;}
+  /* `dialog.pl-form-dlg[open]` tek başına yeterli — bkz. ana `@media print` bloğundaki açıklama (2026-11-26). */
+  dialog.pl-form-dlg[open] .pl-card{border:none;padding:0;margin:0;max-width:none;}
 }
 
 /* planlama: verimlilik (E) - tek ton (vurgu rengi), sayilar her zaman yazili; renk tek basina anlam tasimaz (▼ / ▲ isaretleri) */
@@ -975,11 +1031,11 @@ dialog.pl-form-dlg-pdf .modal-body{overflow:hidden;}
 
 
 /* ürün tanıtım kartı: yıkama / kurutma / tavlama işaretleri (kartta kutu çiftleri; kartı basarken tiklenen kutular) */
-.pl-c-table tr.pl-c-step th,.pl-c-table tr.pl-c-step td{height:46px;padding-top:6px;padding-bottom:6px;}
-.pl-c-table tr.pl-c-step td{font-size:12.5px;font-weight:700;}
-.pl-c-opt{display:inline-flex;align-items:center;gap:6px;margin:2px 14px 2px 0;white-space:nowrap;}
-.pl-c-box{display:inline-block;flex:0 0 auto;position:relative;width:16px;height:16px;border:2px solid #111;font-style:normal;}
-.pl-c-box.is-on::after{content:'';position:absolute;left:3px;top:-3px;width:5px;height:11px;border:solid #111;border-width:0 3px 3px 0;transform:rotate(40deg);}
+.pl-c-table tr.pl-c-step th,.pl-c-table tr.pl-c-step td{height:34px;padding-top:3px;padding-bottom:3px;}
+.pl-c-table tr.pl-c-step td{font-size:13px;font-weight:700;}
+.pl-c-opt{display:inline-flex;align-items:center;gap:7px;margin:1px 12px 1px 0;white-space:nowrap;}
+.pl-c-box{display:inline-block;flex:0 0 auto;position:relative;width:15px;height:15px;border:2px solid #111;font-style:normal;}
+.pl-c-box.is-on::after{content:'';position:absolute;left:2px;top:-2.5px;width:5px;height:10.5px;border:solid #111;border-width:0 2.5px 2.5px 0;transform:rotate(40deg);}
 .pl-steps{border:1px solid var(--line);border-radius:14px;background:var(--surface-2);padding:8px 14px 10px;margin:8px 0;min-width:0;text-align:left;}
 .pl-steps legend{font-size:12px;font-weight:700;color:var(--ink-soft);padding:0 6px;}
 .pl-steps-row{display:grid;grid-template-columns:90px 1fr 1fr;gap:6px 14px;align-items:center;padding:4px 0;border-top:1px solid var(--line);}
@@ -990,5 +1046,5 @@ dialog.pl-form-dlg-pdf .modal-body{overflow:hidden;}
 
 /* kartta "ÜRÜN RET" tiki: işaretliyse satır belirgin (siyah-beyaz baskıda da: kalın çerçeve + yazı) */
 .pl-c-table tr.pl-c-reject.is-on th,.pl-c-table tr.pl-c-reject.is-on td{background:#e6e6e6;}
-.pl-c-table tr.pl-c-reject.is-on td{font-size:13px;font-weight:800;}
+.pl-c-table tr.pl-c-reject.is-on td{font-size:13.5px;font-weight:800;}
 .pl-steps-reject .pl-steps-opt{grid-column:2 / -1;}

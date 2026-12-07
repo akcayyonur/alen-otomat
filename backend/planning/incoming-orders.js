@@ -81,6 +81,11 @@ CREATE TABLE IF NOT EXISTS incoming_lines (
   existing_line_id    INTEGER,
   existing_qty        REAL,
   existing_due_date   INTEGER,
+  -- var olan satirin Mikro kimligi (yalniz existing_line_id doluysa VE o satir MikroAPI'den senkronlanmissa dolu -
+  -- bkz. order_lines yorumu): revizyonu YENI siparis olarak DEGIL, bu satiri GUNCELLEYEREK gondermek icin.
+  existing_evrak_seri TEXT,
+  existing_evrak_sira INTEGER,
+  existing_mikro_guid TEXT,
   status              TEXT    NOT NULL DEFAULT 'bekliyor',
   decided_at          INTEGER,
   decided_by          TEXT
@@ -154,16 +159,26 @@ export function classifyRevisionNote(raw) {
 
 /* ============================================================================= e-posta HTML tablosu */
 
-/** `<table>` içindeki satır/hücreleri çıkarır; hücrenin sarı vurgulu olup olmadığını (`style`/`bgcolor`) işaretler. */
+const YELLOW_RE = /background(-color)?\s*:\s*#?(FFFF00|FFF200|yellow)\b/i;
+const YELLOW_ATTR_RE = /bgcolor\s*=\s*"?#?(FFFF00|yellow)/i;
+
+/**
+ * `<table>` içindeki satır/hücreleri çıkarır; hücrenin sarı vurgulu olup olmadığını (`style`/`bgcolor`) işaretler.
+ * **Vurgu NESTED bir elemanda olabilir** (2026-11-25, GERÇEK bir revizyon e-postasının ham HTML'iyle bulundu):
+ * Outlook/Word kaynaklı tablolarda hücrenin kendi `<td style="...">`'si DÜZ kalıp, sarı arka plan HÜCRENİN
+ * İÇİNDEKİ `<span style="...background: yellow;">` elemanında duruyor - yalnız `<td>`'nin KENDİ attr'larına
+ * bakmak bunu HİÇ yakalamıyordu. Bu yüzden vurgu hem `<td>` attr'larında hem hücrenin HAM iç HTML'inde aranır.
+ */
 function parseHtmlTableRows(html) {
   const rows = [];
   for (const tr of String(html ?? '').matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
     const cells = [];
     for (const c of tr[1].matchAll(/<t[dh]\b([^>]*)>([\s\S]*?)<\/t[dh]>/gi)) {
       const attrs = c[1];
-      const text = c[2].replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&')
+      const inner = c[2];
+      const text = inner.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&')
         .replace(/&quot;/gi, '"').replace(/\s+/g, ' ').trim();
-      const highlighted = /background(-color)?\s*:\s*#?(FFFF00|FFF200|yellow)/i.test(attrs) || /bgcolor\s*=\s*"?#?(FFFF00|yellow)/i.test(attrs);
+      const highlighted = YELLOW_RE.test(attrs) || YELLOW_ATTR_RE.test(attrs) || YELLOW_RE.test(inner) || YELLOW_ATTR_RE.test(inner);
       cells.push({ text, highlighted });
     }
     if (cells.length) rows.push(cells);
@@ -181,7 +196,9 @@ const EMAIL_HEADER_KEYS = [
 
 /**
  * E-posta gövdesindeki HTML tabloyu satırlara çözer. Başlık satırı anahtar kelimelerle tanınır (en az 3
- * alan eşleşmeli); tanınmazsa `null`. **Gerçek ham HTML örneğiyle DENENMEDİ** (bkz. dosya başı).
+ * alan eşleşmeli); tanınmazsa `null`. **GERÇEK bir revizyon e-postasının ham HTML'iyle doğrulandı (2026-11-25)**
+ * - bkz. dosya başı ve `headerWidth`/`highlighted` ile ilgili notlar; dosya başındaki "DENENMEDİ" ibaresi artık
+ * GEÇERSİZ (bu fonksiyon için - PDF yolu ayrı).
  * @param {string} html @returns {{deliveryDate:string, custOrderNo:string, code:string, description:string, qty:string, revisionNote:(string|null)}[] | null}
  */
 export function parseEmailTable(html) {
@@ -193,16 +210,24 @@ export function parseEmailTable(html) {
     for (const h of EMAIL_HEADER_KEYS) if (h.keys.some((k) => f.includes(k)) && headerIdx[h.field] === undefined) headerIdx[h.field] = i;
   });
   if (Object.keys(headerIdx).length < 3) return null;
-  const headerWidth = rows[0].length;
+  // headerWidth = TANINAN sutunlarin sayisi, basligin HAM hucre sayisi DEGIL (2026-11-25, GERCEK bir revizyon
+  // e-postasinda bulundu): basligin sonunda etiketsiz, BOS bir <td> (revizyon sutununun kendisi, mail yazan
+  // kisi baslik yazmamis) varsa `rows[0].length` bunu da sayip headerWidth'i GERCEKTEN oldugundan 1 fazla
+  // veriyordu - bu yuzden HICBIR satirda `row.length > headerWidth` hic DOGRU olmuyordu (ikisi de ayni sayida
+  // hucre tasiyordu), revizyon olan HICBIR satir yakalanmiyordu. En buyuk taninan sutun index'i + 1 kullanmak
+  // bu bos/etiketsiz kuyruk sutununu headerWidth'in DISINDA birakir, boylece revizyon sutunu (basligi bos olsa
+  // bile) dogru sekilde "fazladan hucre" sayilir.
+  const headerWidth = Math.max(...Object.values(headerIdx)) + 1;
   const get = (row, field) => (headerIdx[field] !== undefined ? row[headerIdx[field]]?.text ?? null : null);
   return rows.slice(1).map((row) => ({
     deliveryDate: get(row, 'deliveryDate'), custOrderNo: get(row, 'custOrderNo'), code: get(row, 'code'),
     description: get(row, 'description'), qty: get(row, 'qty'),
-    // Revizyon isareti IKI farkli bicimde gelebilir: sari vurgulu bir hucre (ilk tasarimin varsayimi, bir
-    // ekran goruntusunden) YA DA basligin sutun sayisini asan EK bir hucre (GERCEK revizyon e-postasinda
-    // gorulen bicim, 2026-11-19: satirin SONUNA eski degerin yanina YENI deger/"iptal" eklenir, ör. "...1.200
-    // 1500" -> eski 1200, yeni 1500). Once vurgulu hucre denenir, yoksa tasan son hucre alinir (bos ise
-    // falsy, cagiran `if (row.revisionNote)` ile zaten dogru islenir).
+    // Revizyon isareti IKI farkli bicimde gelebilir: sari vurgulu bir hucre (GERCEK revizyon e-postasinda da
+    // GORULDU, 2026-11-25 - yalniz vurgu hucrenin NESTED bir span'inde, bkz. parseHtmlTableRows) YA DA
+    // basligin TANINAN sutun sayisini asan EK bir hucre (GERCEK revizyon e-postasinda gorulen bicim, 2026-11-19:
+    // satirin SONUNA eski degerin yanina YENI deger/"iptal" eklenir, ör. "...1.200 1500" -> eski 1200, yeni
+    // 1500). Once vurgulu hucre denenir, yoksa tasan son hucre alinir (bos ise falsy, cagiran
+    // `if (row.revisionNote)` ile zaten dogru islenir).
     revisionNote: row.find((c) => c.highlighted)?.text ?? (row.length > headerWidth ? row[row.length - 1].text : null),
   }));
 }
@@ -223,6 +248,9 @@ export class IncomingOrders {
     const have = new Set(this.db.prepare('PRAGMA table_info(incoming_lines)').all().map((c) => c.name));
     if (!have.has('raw_price')) this.db.exec('ALTER TABLE incoming_lines ADD COLUMN raw_price TEXT');
     if (!have.has('price')) this.db.exec('ALTER TABLE incoming_lines ADD COLUMN price REAL');
+    if (!have.has('existing_evrak_seri')) this.db.exec('ALTER TABLE incoming_lines ADD COLUMN existing_evrak_seri TEXT');
+    if (!have.has('existing_evrak_sira')) this.db.exec('ALTER TABLE incoming_lines ADD COLUMN existing_evrak_sira INTEGER');
+    if (!have.has('existing_mikro_guid')) this.db.exec('ALTER TABLE incoming_lines ADD COLUMN existing_mikro_guid TEXT');
   }
 
   /** Müşteri ürün koduyla (satırın ilk sözcüğü) ürün kartı arar. Birden çok eşleşirse `ambiguous`. */
@@ -235,17 +263,35 @@ export class IncomingOrders {
     return { status: 'yok', candidates: [] };
   }
 
-  /** Aynı (müşteri sipariş no, Alen stok kodu) için GERÇEK sipariş satırı arar (revizyon karşılaştırması). */
-  #findExistingLine(custOrderNo, codeKey, deliveryMs) {
+  /**
+   * Aynı (müşteri sipariş no, Alen stok kodu) için GERÇEK sipariş satırı arar (revizyon karşılaştırması).
+   * AYNI stok kodu bir müşteri siparişinde BİRDEN FAZLA satırda görülebilir (gerçek örnek, 2026-11-24: SPR-715'te
+   * SR001.013 üç farklı teslim tarihiyle) — aynı ürün olması AYNI SATIR demek değildir, terminleri ya da
+   * adetleri farklı olabilir. Bu yüzden ALT KIRILIMA bakılarak daraltılır (kullanıcının kendi tarifi):
+   *   1) ÖNCE teslim tarihi (`deliveryMs`) TAM eşleşenler — birden fazla olabilir, hepsi adaya girer.
+   *   2) O KADAR DA eşitse (aynı tarih, birden çok satır) ADET (`reportedQty` — revizyon satırının "SİPARİŞ
+   *      MİKTARI" sütunundaki ESKİ/mevcut değer, YENİ hedef değil) ile AYRICA daraltılır.
+   *   3) Hâlâ birden fazla adayla kalınırsa (aynı tarih VE aynı adet): bunlar GERÇEKTEN ayırt edilemez —
+   *      hangisi seçilirse seçilsin iş sonucu AYNIDIR (iki satır birbirinin birebir kopyası), bu yüzden
+   *      SESSİZCE en sonuncusu (en güncel eklenen) alınır; keyfi ama zararsız bir seçim.
+   * Hiçbir aşamada daraltma mümkün olmazsa (ör. `deliveryMs`/`reportedQty` bilinmiyor, ya da hiçbiri eşleşmiyor)
+   * en SON satıra (en güncel) düşülür — eskisiyle AYNI "elimizdeki en iyi tahmin" davranışı.
+   */
+  #findExistingLine(custOrderNo, codeKey, deliveryMs, reportedQty = null) {
     const key = looseKey(custOrderNo);
     if (!key || !codeKey) return null;
     const rows = this.db.prepare('SELECT * FROM order_lines WHERE stale = 0 AND cust_order_key = ? AND code_key = ? ORDER BY due_date').all(key, codeKey);
     if (rows.length === 0) return null;
+    let candidates = rows;
     if (deliveryMs != null) {
-      const exact = rows.find((r) => r.due_date === deliveryMs);
-      if (exact) return exact;
+      const dateMatches = rows.filter((r) => r.due_date === deliveryMs);
+      if (dateMatches.length > 0) candidates = dateMatches;
     }
-    return rows[rows.length - 1];
+    if (candidates.length > 1 && reportedQty != null) {
+      const qtyMatches = candidates.filter((r) => r.qty === reportedQty);
+      if (qtyMatches.length > 0) candidates = qtyMatches;
+    }
+    return candidates[candidates.length - 1];
   }
 
   /**
@@ -307,6 +353,10 @@ export class IncomingOrders {
     // (ilk yazimda 'matched' yoksa not siniflandirmasi hic calismiyordu - gercek test verisiyle bulunup duzeltildi).
     let isRevision = 0; let revisionType = null; let revisionRaw = null;
     let existingLineId = null; let existingQty = null; let existingDueDate = null;
+    let existingEvrakSeri = null; let existingEvrakSira = null; let existingMikroGuid = null;
+    // "SIPARIS MIKTARI" sutunundaki HAM deger: revizyon TIPI 'miktar' ise birazdan `qty` YENI hedefe cevrilecek -
+    // bu yuzden ESKI/mevcut deger (var olan satiri ayirt etmek icin, bkz. #findExistingLine) ONCEDEN saklanir.
+    const reportedQty = qty;
     if (kind === 'revizyon') {
       if (row.revisionNote) {
         const cls = classifyRevisionNote(row.revisionNote);
@@ -321,9 +371,16 @@ export class IncomingOrders {
         }
       }
       if (matched) {
-        const existing = this.#findExistingLine(row.custOrderNo, matched.codeKey, baseDeliveryMs);
+        // reportedQty: ayni (musteri siparis no, stok kodu) icin BIRDEN FAZLA satir varsa (ayni urun FARKLI
+        // terminlerde/adetlerde olabilir) ALT KIRILIMA inip dogru satiri ayirt etmek icin (2026-11-24, kullanici
+        // istegi: "aynı ürün olması aynı demek değil, terminleri veya adetleri farklı olabilir").
+        const existing = this.#findExistingLine(row.custOrderNo, matched.codeKey, baseDeliveryMs, reportedQty);
         if (existing) {
           existingLineId = existing.id; existingQty = existing.qty; existingDueDate = existing.due_date;
+          // Mikro'nun kendi satir kimligi (yalniz MikroAPI'den senkronlanmis bir satirda dolu - Excel/CSV
+          // kaynagindaysa hep NULL): revizyonu "yeni siparis" yerine "var olani guncelle" olarak gondermek icin
+          // (2026-11-24, kullanici istegi: "yeni sipariş oluşturuyor ama var olan siparişte değişiklik yapmalı").
+          existingEvrakSeri = existing.evrak_seri ?? null; existingEvrakSira = existing.evrak_sira ?? null; existingMikroGuid = existing.mikro_guid ?? null;
           if (!row.revisionNote) {
             // vurgulu not YOK (ör. PDF'ten gelen revizyon): var olan degerle karsilastirip CIKARSA
             if (qty != null && existing.qty != null && qty !== existing.qty) { isRevision = 1; revisionType = 'miktar'; }
@@ -336,14 +393,14 @@ export class IncomingOrders {
     this.db.prepare(
       `INSERT INTO incoming_lines (batch_id, row_no, raw_code, raw_description, raw_qty, raw_delivery_date, raw_price, cust_order_no, qty, price, delivery_date,
           matched_code_key, matched_stock_code, matched_name, match_status, candidate_count, is_revision, revision_type, revision_raw,
-          existing_line_id, existing_qty, existing_due_date, status)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'bekliyor')`,
+          existing_line_id, existing_qty, existing_due_date, existing_evrak_seri, existing_evrak_sira, existing_mikro_guid, status)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'bekliyor')`,
     ).run(
       batchId, rowNo, row.code ?? null, row.description ?? null, row.qty == null ? null : String(row.qty), row.deliveryDate == null ? null : String(row.deliveryDate),
       row.price == null ? null : String(row.price),
       row.custOrderNo ?? null, qty, price, deliveryMs,
       matched?.codeKey ?? null, matched?.stockCode ?? null, matched?.name ?? null, product.status, product.candidates.length,
-      isRevision, revisionType, revisionRaw, existingLineId, existingQty, existingDueDate,
+      isRevision, revisionType, revisionRaw, existingLineId, existingQty, existingDueDate, existingEvrakSeri, existingEvrakSira, existingMikroGuid,
     );
   }
 
@@ -471,6 +528,7 @@ export class IncomingOrders {
       matchStatus: r.match_status, candidateCount: r.candidate_count,
       isRevision: !!r.is_revision, revisionType: r.revision_type, revisionRaw: r.revision_raw,
       existingLineId: r.existing_line_id, existingQty: r.existing_qty, existingDueDate: r.existing_due_date,
+      existingEvrakSeri: r.existing_evrak_seri ?? null, existingEvrakSira: r.existing_evrak_sira ?? null, existingMikroGuid: r.existing_mikro_guid ?? null,
       status: r.status, decidedAt: r.decided_at, decidedBy: r.decided_by,
     };
   }

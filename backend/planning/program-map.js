@@ -7,10 +7,17 @@
  *   3. Urun adi bu kodla basliyorsa ("600000000001 TEST NİPEL ...", musteri kodu karta girilmemisse): ONERI, daha zayif kanit.
  * Bunlarin disinda kalan adlar (ör. ortak alt programlar) otomatik eslenmez; elle secilir.
  * Oneri HICBIR ZAMAN kendiliginden uygulanmaz: kullanici onaylar.
+ *
+ * **"(2)" gibi VARYANT sonekleri de koda gore eslenir (2026-11-24, kullanici isteği):** CLAUDE.md'de "aynı ürün
+ * farklı takımla/aralarına bekleme konularak iki ayrı programla (SR001.001 ve SR001.001 (2)) üretiliyor" diye
+ * belgelenmiş GERÇEK bir örüntü — önceden `CODE_LIKE` TAM eşleşme istediği için " (2)" soneki olan ad hiç
+ * öneri tetiklemiyordu, elle seçmek gerekiyordu. Artık sonda isteğe bağlı " (N)" (bosluklu/bosluksuz, 1+ rakam)
+ * kabul edilir ve AYNI ürüne (varyantın kendisi degil, taban kodun kartina) öneri verir — "muhtemelen aynı ürün"
+ * varsayımı kullanıcının kendi onayladığı gerçek fabrika pratiğiyle tutarlı.
  */
 import { foldTr } from './normalize.js';
 
-const CODE_LIKE = /^([A-Z]{2})(\d{3})[-_. ](\d{3})$/;
+const CODE_LIKE = /^([A-Z]{2})(\d{3})[-_. ](\d{3})(?:\s*\(\d+\))?$/;
 
 /** Esleme anahtari: buyuk/kucuk harf ve Turkce harf duyarsiz (tornanin dosya sistemi de buyuk/kucuk duyarsiz). */
 export const programKey = (name) => foldTr(name);

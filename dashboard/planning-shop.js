@@ -10,11 +10,12 @@
 import { escapeHtml, stateOf } from './format.js';
 import { api, post } from './lib-common.js';
 import { del, cellText, fmtNum, fmtDec, openModal, chip, debounce, rememberedPerson, rememberPerson, canWrite, isAdminRole, sectionClosed, truncCell } from './planning-common.js';
-import { openStartDialog, openFinishDialog, openEditFieldsDialog } from './planning-production.js';
+import { openStartDialog, openFinishDialog, openEditFieldsDialog, openPauseDialog, openResumeDialog } from './planning-production.js';
 import { openCrateCard, openIssueCard } from './planning-card.js';
 import { openMeasureDialog, openMeasureReport } from './planning-measure.js';
 import { openWorkOrderForm } from './planning-wo-form.js';
 import { createFirstApproval } from './planning-approvals.js';
+import { handleSecondPassAction } from './planning-second-pass.js';
 
 const REFRESH_MS = 10_000;
 const pad = (n) => String(n).padStart(2, '0');
@@ -104,6 +105,27 @@ export async function renderShop(host) {
       (readOnly ? '' : `<button type="button" class="icon-btn shop-btn btn-primary" data-act="bind" data-no="${escapeHtml(x.no)}"${start ? ` data-start="${start}"` : ''} data-program="${escapeHtml(m.program.name)}" title="Üretim sayımı programın başladığı andan itibaren (en fazla 72 saat geriye) yapılır">İş emrini bağla</button>`) + '</span></li>').join('') + '</ul>';
   }
 
+  /**
+   * İkinci geçiş (tak-çıkar): bitmiş bir iş emrinde aynı tezgahta aynı parçaların ikinci kez (diğer tarafının)
+   * işlenmesini izler — `second-pass.js` ile AYNI kavram, Ürün Tanıtım Kartı'ndaki "Ek işlem var mı?"
+   * (yıkama/kurutma/tavlama) ile KARIŞTIRILMASIN. Uyuşmazlık (mismatch) burada KALICI bir "▲" çipiyle gösterilir
+   * (tek seferlik bir alert() değil, kart her tazelendiğinde — 10 sn'de bir — görünmeye devam eder).
+   */
+  function secondPassBlock(f) {
+    const sp = f.secondPass;
+    if (sp?.status === 'acik') {
+      return `<p class="hint">İkinci geçiş (tak-çıkar): <b>${fmtNum(sp.countedQty)} adet</b> (canlı sayılıyor)${sp.note ? ` · ${escapeHtml(sp.note)}` : ''}</p>` +
+        (readOnly ? '' : `<div class="shop-actions"><button type="button" class="icon-btn shop-btn btn-primary" data-act="sp-finish" data-id="${sp.id}">İkinci geçişi tamamla…</button>` +
+          `<button type="button" class="icon-btn shop-btn" data-act="sp-cancel" data-id="${sp.id}">İptal…</button></div>`);
+    }
+    const badge = sp?.status === 'tamamlandi'
+      ? `<p class="hint">${sp.mismatch
+        ? chip('bad', '▲', `ikinci geçiş ${fmtNum(sp.countedQty)} adet — asıl üretilenle (${fmtNum(sp.asilUretilen)}) UYUŞMUYOR`)
+        : chip('ok', '✓', `ikinci geçiş tamamlandı: ${fmtNum(sp.countedQty)} adet`)}</p>`
+      : '';
+    return badge + (readOnly ? '' : `<div class="shop-actions"><button type="button" class="icon-btn shop-btn" data-act="sp-start" data-no="${escapeHtml(f.no)}">İkinci geçiş (tak-çıkar) başlat…</button></div>`);
+  }
+
   function cardHtml(m) {
     const live = m.live;
     const info = stateOf(live?.connected ? live.state : 'NO_DATA');
@@ -116,12 +138,14 @@ export async function renderShop(host) {
         `<p class="shop-wo"><b class="mono">${escapeHtml(a.no)}</b> · <span class="mono">${escapeHtml(a.stockCode)}</span><br><span class="shop-prod">${cellText(a.productName)}</span></p>` +
         `<div class="pl-meter" role="img" aria-label="${fmtNum(a.produced)} / ${fmtNum(a.targetQty)} adet"><span class="${over ? 'is-over' : ''}" style="width:${Math.min(100, a.pct ?? 0)}%"></span></div>` +
         `<p class="pl-meter-t"><b>${fmtNum(a.produced)} / ${fmtNum(a.targetQty)} adet</b> · %${fmtDec(a.pct ?? 0, 0)}${a.remaining > 0 ? ` · kalan ${fmtNum(a.remaining)}` : ''}</p>` +
-        `<p class="hint">başlangıç ${escapeHtml(when(a.startedAt))}${a.eta ? ` · tahmini bitiş ${escapeHtml(when(a.eta.ms))}` : ''}${a.eta?.lateRisk ? ` ${chip('bad', '▲', 'termin riski')}` : ''}${a.warnings > 0 ? ` ${chip('info', '▲', `${a.warnings} uyarı`)}` : ''}</p>` +
+        // termin durumu IKI AYRI hal, birbirini DISLAR: "gecti" (kirmizi, termin tarihi coktan gecmis - eta hesaplanamasa bile) daha agir, "riskli" (turuncu, henuz gecmedi ama mevcut hizla +1 gun asilacak)
+        `<p class="hint">başlangıç ${escapeHtml(when(a.startedAt))}${a.eta ? ` · tahmini bitiş ${escapeHtml(when(a.eta.ms))}` : ''}${a.overdue ? ` ${chip('bad', '✕', 'termini geçmiş')}` : a.eta?.lateRisk ? ` ${chip('warn', '◔', 'termin riski')}` : ''}${a.warnings > 0 ? ` ${chip('info', '▲', `${a.warnings} uyarı`)}` : ''}</p>` +
         refsBlock(a) +
         cardBlock(a) +
         (readOnly ? '' : `<div class="shop-actions"><button type="button" class="icon-btn shop-btn" data-act="edit-wo" data-no="${escapeHtml(a.no)}" title="İlk onay rapor no, ölçülen net gramaj, GKK rapor no...">İş emrini düzenle</button>` +
           `<button type="button" class="icon-btn shop-btn" data-act="approval-new" data-no="${escapeHtml(a.no)}" title="İlk parça ölçülüp onaylanınca sıradaki ilk onay numarasını verir">İlk onay numarası al</button>` +
           (isAdminRole() ? `<button type="button" class="icon-btn shop-btn" data-act="reassign" data-no="${escapeHtml(a.no)}" data-machine="${escapeHtml(m.id)}" title="Yanlışlıkla bu tezgaha bağlanmışsa doğru tezgaha taşır (yalnız yönetici)">Tezgahı düzelt…</button>` : '') +
+          `<button type="button" class="icon-btn shop-btn" data-act="pause" data-no="${escapeHtml(a.no)}" title="Acil bir siparis icin tezgahi serbest birakir; adet duraklama anina kadar dondurulur">Duraklat…</button>` +
           `<button type="button" class="icon-btn shop-btn btn-primary" data-act="finish" data-no="${escapeHtml(a.no)}">İş emrini bitir</button></div>`);
     } else {
       const running = m.program?.state === 'calisiyor';
@@ -129,12 +153,20 @@ export async function renderShop(host) {
       const planned = m.planned.filter((x) => !shown.has(x.no)); // bagla listesinde zaten gosterilenler tekrarlanmaz
       body =
         `<p class="hint shop-none">${running ? '<b>İş emri bağlı değil.</b> Program çalışıyor; üretim, iş emri bağlanınca programın başladığı andan (en fazla 72 saat) geriye dönük sayılır.' : 'Bu tezgahta üretimde iş emri yok.'}</p>` +
+        // Duraklatilmis (ara verilmis) bir is emri varsa - tezgah SERBEST olsa bile (baska is emri bekliyor/baslatilabilir
+        // olsa bile) - bu BAGIMSIZ olarak gosterilir: tezgah ayni anda hem bos/baska ise acik hem duraklamis bir isi bekliyor olabilir.
+        (m.paused
+          ? `<div class="shop-crate"><p class="hint">${chip('warn', '⏸', 'duraklatıldı')} <b class="mono">${escapeHtml(m.paused.no)}</b> · <b>${fmtNum(m.paused.produced)}</b> / ${fmtNum(m.paused.targetQty)} adet` +
+            `${m.paused.pausedAt ? ` · ${escapeHtml(when(m.paused.pausedAt))}'den beri` : ''}${m.paused.pauseReason ? ` · ${escapeHtml(m.paused.pauseReason)}` : ''}</p>` +
+            (readOnly ? '' : `<div class="shop-actions"><button type="button" class="icon-btn shop-btn btn-primary" data-act="resume" data-no="${escapeHtml(m.paused.no)}">Devam ettir…</button></div>`) + '</div>'
+          : '') +
         waitingBlock(m) +
         // Son kasa iş emri bittikten sonra da dolabilir: son 24 saatte biten iş emri için kart basılabilir.
         (m.finished
           ? `<div class="shop-crate"><p class="hint">Son biten iş emri: <b class="mono">${escapeHtml(m.finished.no)}</b> · <span class="mono">${escapeHtml(m.finished.stockCode)}</span> (${escapeHtml(when(m.finished.finishedAt))})</p>` +
             `<div class="shop-actions"><button type="button" class="icon-btn shop-btn" data-act="wo-form" data-no="${escapeHtml(m.finished.no)}">İş emri formu</button>` +
-            (readOnly ? '' : `<button type="button" class="icon-btn shop-btn" data-act="card-issue" data-no="${escapeHtml(m.finished.no)}">Ürün tanıtım kartı bas</button>`) + '</div></div>'
+            (readOnly ? '' : `<button type="button" class="icon-btn shop-btn" data-act="card-issue" data-no="${escapeHtml(m.finished.no)}">Ürün tanıtım kartı bas</button>`) + '</div>' +
+            secondPassBlock(m.finished) + '</div>'
           : '') +
         (planned.length
           ? `<ul class="shop-planned">${planned.slice(0, 3).map((w) =>
@@ -172,7 +204,7 @@ export async function renderShop(host) {
   }
 
   const refresh = () => load();
-  host.onclick = (ev) => {
+  host.onclick = async (ev) => {
     const btn = ev.target.closest('[data-act]');
     if (!btn) return;
     const machine = btn.closest('.shop-card')?.dataset.machine;
@@ -186,6 +218,8 @@ export async function renderShop(host) {
       });
     }
     else if (act === 'finish') openFinishDialog(btn.dataset.no, refresh);
+    else if (act === 'pause') openPauseDialog(btn.dataset.no, refresh);
+    else if (act === 'resume') openResumeDialog(btn.dataset.no, refresh);
     else if (act === 'edit-wo') openEditFieldsDialog(btn.dataset.no, refresh);
     else if (act === 'pick') openPicker(machine, refresh);
     else if (act === 'stops') openStopsDialog(machine, data.machines.find((x) => x.id === machine)?.name ?? machine, refresh, { readOnly });
@@ -196,6 +230,7 @@ export async function renderShop(host) {
     else if (act === 'approval-new') createFirstApproval(btn.dataset.no, refresh);
     else if (act === 'crate-card') openCrateCard(Number(btn.dataset.id));
     else if (act === 'reassign') openReassignDialog(btn.dataset.no, btn.dataset.machine, data.machines, refresh);
+    else if (act?.startsWith('sp-')) await handleSecondPassAction(act, btn.dataset.id, { no: btn.dataset.no }, refresh);
   };
 
   await load();

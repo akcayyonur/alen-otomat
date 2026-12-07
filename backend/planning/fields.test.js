@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { text, number, day } from './fields.js';
+import { text, number, day, xlsxDecimal } from './fields.js';
 
 test('number: bos -> null', () => {
   assert.equal(number(undefined, 'X', { max: 10 }), null);
@@ -42,6 +42,18 @@ test('number: Turkce yazim — "." HER ZAMAN binlik ayracidir (virgulsuz de olsa
 
 test('number: plain JS sayisi string ayristirmadan dogrudan kullanilir', () => {
   assert.equal(number(12.5, 'Kilo', { max: 100, allowZero: true }), 12.5);
+});
+
+test('xlsxDecimal: readXlsx gercek sayisal hucresinde "." binlik ayraci SAYILMAZ (number()\'un tam tersi) — paketleme/bakim ortak kok hatasi (2026-11-26)', () => {
+  assert.deepEqual(xlsxDecimal('17.55', { max: 500 }), { ok: true, value: 17.55 }, 'number() olsaydi 1755 olup 500 siniri asip reddedilirdi');
+  assert.deepEqual(xlsxDecimal('7.5', { max: 1000 }), { ok: true, value: 7.5 });
+  assert.deepEqual(xlsxDecimal('', { max: 500 }), { ok: true, value: null }, 'bos -> gecerli, deger null');
+  assert.deepEqual(xlsxDecimal(undefined, { max: 500 }), { ok: true, value: null });
+  assert.deepEqual(xlsxDecimal('0', { max: 500 }), { ok: false, value: null }, '0 gecersiz (allowZero yok)');
+  assert.deepEqual(xlsxDecimal('-5', { max: 500 }), { ok: false, value: null });
+  assert.deepEqual(xlsxDecimal('501', { max: 500 }), { ok: false, value: null }, 'ust sinir asildi');
+  assert.deepEqual(xlsxDecimal('bozuk', { max: 500 }), { ok: false, value: null });
+  assert.deepEqual(xlsxDecimal('17,55', { max: 500 }), { ok: true, value: 17.55 }, 'virgul de ondalik ayraci olarak kabul edilir');
 });
 
 test('text/day: degismedi (regresyon)', () => {

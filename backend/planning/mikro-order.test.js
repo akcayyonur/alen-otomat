@@ -102,6 +102,35 @@ test('previewCreateOrder: BİRDEN ÇOK kalem TEK evrakta — evrak düzeyi alanl
   }
 });
 
+test('previewUpdateOrderLine: doğru gövde kurulur (SiparisDuzeltV2), ağa gitmez; evrak seri/sıra doğru taşınır', () => {
+  const { o, calls } = kur();
+  const p = o.previewUpdateOrderLine({
+    evrakSeri: 'SPR', evrakSira: 715, stockCode: 'SR001.013', customerCode: '140.10.0001',
+    qty: 200, dueDateMs: new Date(2026, 11, 1).getTime(), unitPriceValue: 31.99, note: 'revizyon',
+  });
+  assert.equal(calls.length, 0, 'önizleme hiçbir Mikro çağrısı yapmaz');
+  assert.equal(p.endpoint, 'SiparisDuzeltV2');
+  assert.equal(p.kind, 'siparis-guncelle');
+  const satir = p.body.evraklar[0].satirlar[0];
+  assert.equal(satir.sip_evrakno_seri, 'SPR');
+  assert.equal(satir.sip_evrakno_sira, 715);
+  assert.equal(satir.sip_stok_kod, 'SR001.013');
+  assert.equal(satir.sip_miktar, 200);
+  assert.equal(satir.sip_musteri_kod, '140.10.0001');
+  assert.equal(satir.sip_teslim_tarih, '2026-12-01');
+  assert.equal(satir.sip_tutar, 6398);
+  assert.deepEqual(p.body.evraklar[0].evrak_aciklamalari, [{ aciklama: 'revizyon' }]);
+  assert.ok(p.assumed.length > 0, 'hangi satirin hedeflendigi belirsizligi acikca bildiriliyor');
+});
+
+test('previewUpdateOrderLine: evrak seri/sıra eksikse (var olan satır bulunamadıysa) reddeder', () => {
+  const { o } = kur();
+  assert.throws(() => o.previewUpdateOrderLine({ evrakSeri: null, evrakSira: null, stockCode: 'SR001.013', customerCode: '140.10.0001', qty: 1 }),
+    (e) => e.code === 'no-evrak');
+  assert.throws(() => o.previewUpdateOrderLine({ evrakSeri: 'SPR', evrakSira: undefined, stockCode: 'SR001.013', customerCode: '140.10.0001', qty: 1 }),
+    (e) => e.code === 'no-evrak');
+});
+
 test('resolveCustomerForStock: en son GERÇEKTEN sipariş eden müşteri SQL\'i doğru kurar (sip_tip=0, sip_tarih DESC, TOP 1)', async () => {
   const { o, calls } = kur({ sqlQuery: async () => [{ sip_musteri_kod: '120.10.0002', ad: 'HACI AYVAZ ENDÜSTRİYEL MAMÜLLER SANAYİ VE TİCARET A.Ş.' }] });
   const r = await o.resolveCustomerForStock('SR018.002');
@@ -369,6 +398,108 @@ test('HTTP: taslagin onayli satirlari FARKLI musterilere cikarsa (elle customerC
     const r2 = await post(`/api/planning/incoming-orders/${batch.id}/mikro-preview`, { customerCode: '120.10.0002' });
     assert.equal(r2.status, 200);
     assert.equal(r2.json.body.evraklar[0].satirlar[0].sip_musteri_kod, '120.10.0002');
+  } finally {
+    await new Promise((r) => srv.close(r));
+    p.close();
+  }
+});
+
+/* -------------------------------------------------------- HTTP: REVIZYON -> var olan Mikro siparisini GUNCELLE (2026-11-24) */
+
+test('HTTP: revizyon satirinda VAR OLAN (Mikro-senkronlu) bir siparis bulunursa, tek-satir yolu YENI siparis DEGIL SiparisDuzeltV2 ile GUNCELLEME onizler', async () => {
+  const http = await import('node:http');
+  const { createPlanningRoutes } = await import('./routes.js');
+  const { Planning } = await import('./planning.js');
+  const client = {
+    configured: () => true,
+    sqlQuery: async (sql) => {
+      if (sql.includes('SIPARISLER') && !sql.includes('MAX(')) {
+        // Mikro'dan yenile: gercek SPR-715'teki gibi, musteri siparis no + stok koduyla eslesen var olan satir.
+        return [{
+          Mamul_Kodu: 'SR001.013', Mamul_Adi: 'ORNEK', Evrak_No: 'SPR-715', Must_Sip_No: '211015073',
+          Miktar: 150, Sevk_Edilen_Miktar: 0, Kalan_Miktar: 150, Musteri: 'FIRMA X',
+          Sip_Tarihi: '01.11.2026', Teyit_Edilen_Tarih: '24.11.2026', HM: '', BR: '', NT: '', SN: '', 'TAM BOY': '',
+          Evrak_Seri: 'SPR', Evrak_Sira: 715, Satir_No: 9, Satir_Guid: '{63C0684F-ADAA-401E-8992-78969A81D633}',
+        }];
+      }
+      if (sql.includes('CARI_HESAPLAR')) return [{ cari_odemeplan_no: -90 }];
+      if (sql.includes('MAX(sip_evrakno_sira)')) return [{ son: 754 }];
+      return [];
+    },
+    call: async () => { throw new Error('çağrılmamalı'); },
+  };
+  const p = new Planning({ dbFile: ':memory:', listMachines: () => [], productionEvents: () => [], liveMachine: () => null, mikroClient: client });
+  p.createProduct({ stockCode: 'SR001.013', name: 'ORNEK', customerCode: '140100296' });
+  await p.mikro.refresh(); // order_lines'a evrak_seri/evrak_sira/satir_no/mikro_guid DOLU bir satir yazar
+
+  // Revizyon: AYNI musteri siparis no + malzeme kodu, adet 150 -> 200 (highlighted hucre yok, karsilastirmayla cikarilir)
+  const html = `<table><tr><th>TESLİM TARİHİ</th><th>SİPARİŞ NUMARASI</th><th>MALZEME KODU</th><th>MALZEME AÇIKLAMASI</th><th>SIPARIS MIKTARI</th></tr>
+    <tr><td>24.11.2026</td><td>211015073</td><td>140100296</td><td>ORNEK</td><td>200</td></tr></table>`;
+  const batch = p.incomingOrders.importEmailTable(html, { kind: 'revizyon' });
+  const line = batch.lines[0];
+  assert.equal(line.isRevision, true, 'adet farkli - revizyon olarak taninmali');
+  assert.equal(line.existingEvrakSeri, 'SPR', 'var olan Mikro satirinin evrak serisi taslaga tasindi');
+  assert.equal(line.existingEvrakSira, 715);
+
+  const routes = createPlanningRoutes({ planning: p });
+  const srv = http.default.createServer(async (req, res) => { if (!(await routes(req, res, new URL(req.url, 'http://x')))) res.writeHead(404).end(); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const j = async (yol, init) => { const r = await fetch(base + yol, init); return { status: r.status, json: await r.json() }; };
+  const post = (yol, body) => j(yol, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    await post(`/api/planning/incoming-orders/lines/${line.id}/approve`, {});
+
+    const pv = await post(`/api/planning/incoming-orders/lines/${line.id}/mikro-preview`, { customerCode: '140.10.0001' });
+    assert.equal(pv.status, 200);
+    assert.equal(pv.json.endpoint, 'SiparisDuzeltV2', 'YENI siparis DEGIL, var olan SPR-715i GUNCELLEYEN uc secildi');
+    const satir = pv.json.body.evraklar[0].satirlar[0];
+    assert.deepEqual([satir.sip_evrakno_seri, satir.sip_evrakno_sira, satir.sip_stok_kod, satir.sip_miktar], ['SPR', 715, 'SR001.013', 200]);
+    // nextOrderDocNo/odemePlanOf HIC cagrilmamali (yeni evrak acilmiyor) - "MAX(sip_evrakno_sira)" sorgusu YOK sayilmali
+    assert.equal(satir.sip_belgeno, undefined, 'guncelleme govdesinde sip_belgeno hic yok (SiparisDuzeltV2 semasinda bu alan yok)');
+
+    // Ayni satir "hepsi tek siparişte" (batch) yoluna sokulmaya calisilirsa REDDEDILIR - var olan FARKLI bir
+    // evraki hedefleyen bir revizyon, "hepsini TEK YENI evrakta birlestir" semantigine UYMAZ.
+    const pvBatch = await post(`/api/planning/incoming-orders/${batch.id}/mikro-preview`, {});
+    assert.deepEqual([pvBatch.status, pvBatch.json.code], [409, 'revision-in-batch']);
+  } finally {
+    await new Promise((r) => srv.close(r));
+    p.close();
+  }
+});
+
+test('HTTP: revizyon satirinda var olan Mikro satiri BULUNAMAZSA (eslesen order_lines yok), eskisi gibi YENI siparis onizlenir', async () => {
+  const http = await import('node:http');
+  const { createPlanningRoutes } = await import('./routes.js');
+  const { Planning } = await import('./planning.js');
+  const client = {
+    configured: () => true,
+    sqlQuery: async (sql) => {
+      if (sql.includes('CARI_HESAPLAR')) return [{ cari_odemeplan_no: -90 }];
+      if (sql.includes('MAX(sip_evrakno_sira)')) return [{ son: 754 }];
+      return [{ sip_musteri_kod: '120.10.0002', ad: 'A' }];
+    },
+    call: async () => { throw new Error('çağrılmamalı'); },
+  };
+  const p = new Planning({ dbFile: ':memory:', listMachines: () => [], productionEvents: () => [], liveMachine: () => null, mikroClient: client });
+  p.createProduct({ stockCode: 'SR001.013', name: 'ORNEK', customerCode: '140100296' });
+  const html = `<table><tr><th>TESLİM TARİHİ</th><th>SİPARİŞ NUMARASI</th><th>MALZEME KODU</th><th>MALZEME AÇIKLAMASI</th><th>SIPARIS MIKTARI</th></tr>
+    <tr><td>24.11.2026</td><td>211015073</td><td>140100296</td><td>ORNEK</td><td>200</td><td>iptal</td></tr></table>`;
+  const batch = p.incomingOrders.importEmailTable(html, { kind: 'revizyon' });
+  const line = batch.lines[0];
+  assert.equal(line.existingEvrakSeri, null, 'order_lines hic senkronlanmadi - esleme bulunamaz');
+
+  const routes = createPlanningRoutes({ planning: p });
+  const srv = http.default.createServer(async (req, res) => { if (!(await routes(req, res, new URL(req.url, 'http://x')))) res.writeHead(404).end(); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const j = async (yol, init) => { const r = await fetch(base + yol, init); return { status: r.status, json: await r.json() }; };
+  const post = (yol, body) => j(yol, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    await post(`/api/planning/incoming-orders/lines/${line.id}/approve`, {});
+    const pv = await post(`/api/planning/incoming-orders/lines/${line.id}/mikro-preview`, {});
+    assert.equal(pv.status, 200);
+    assert.equal(pv.json.endpoint, 'SiparisKaydetV2', 'hedeflenecek var olan satir yok - eski davranis (yeni evrak) korunur');
   } finally {
     await new Promise((r) => srv.close(r));
     p.close();

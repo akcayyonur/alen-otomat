@@ -57,7 +57,7 @@ export function renderOrders(host) {
       const r = await api(`/api/planning/orders?${new URLSearchParams({ q: st.q, ...(st.openOnly ? { open: '1' } : {}), limit: 100 })}`);
       if (seq !== st.seq) return;
       st.orders = r.orders;
-      if (st.selected && !st.orders.some((o) => groupKey(o) === st.selected)) { st.selected = null; $('detail').innerHTML = ''; }
+      if (st.selected && !st.orders.some((o) => groupKey(o) === st.selected)) { st.selected = null; const box = $('detail'); box.innerHTML = ''; delete box.dataset.order; }
       drawList();
     } catch (err) {
       if (seq === st.seq) $('count').textContent = `Siparişler alınamadı: ${err.message}`;
@@ -68,11 +68,17 @@ export function renderOrders(host) {
     st.selected = groupKey(order);
     drawList();
     const box = $('detail');
-    box.innerHTML = '<p class="empty">Satırlar yükleniyor…</p>';
+    // Ayni siparis zaten acikken (ör. "İş emri aç" sonrası tazeleme) kutuyu "yükleniyor" metnine İNDİRİP
+    // sonra yeniden DOLDURMAK, sayfanin o anki yuksekligini bir an icin cok kucultuyor ve tarayici kaydirma
+    // konumunu (scrollY) o kucuk yuksekliğe KENETLİYOR - kullanici asagi kaydirmişken sayfa "en tepeye" atıyormuş
+    // gibi görünüyordu. Ayni siparis icin sadece TAZELEME ise eski tabloyu ekranda birakip yerinde degistiriyoruz.
+    const refreshing = box.dataset.order === groupKey(order);
+    if (!refreshing) box.innerHTML = '<p class="empty">Satırlar yükleniyor…</p>';
     try {
       const { lines } = await api(`/api/planning/orders/lines?${new URLSearchParams({ customerKey: order.customerKey, custOrderKey: order.custOrderKey, docKey: order.docKey })}`);
       if (st.selected !== groupKey(order)) return;
       st.lines = lines;
+      box.dataset.order = groupKey(order);
       box.innerHTML =
         `<h4 class="sub">${escapeHtml(order.customer || '—')} · müşteri sip. no ${escapeHtml(order.custOrderNo || '—')} · evrak ${escapeHtml(order.docNo || '—')} — ${lines.length} satır</h4>` +
         '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Ürün kodu</th><th>Ürün adı</th><th class="num">Sipariş</th><th class="num">Sevk edilen</th>' +

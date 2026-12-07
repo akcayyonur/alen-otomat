@@ -10,8 +10,13 @@
 import { SHIFTS, shiftOf, shiftWindows, addDays, parseDateKey, daysBetween } from '../shared/shifts.js';
 import { csvDocument } from './csv.js';
 
-/** Bir raporda en fazla bu kadar uretim gunu (sorgu sayisini sinirlar). */
-export const MAX_REPORT_DAYS = 93;
+/**
+ * Bir raporda en fazla bu kadar uretim gunu (sorgu sayisini sinirlar). `production` tablosundaki olaylar zaten
+ * yalnizca 400 gun saklaniyor (backend/production.js) — bu sinir o sureyle AYNI (2026-12-04, "Tum zamanlar"
+ * secenegi icin yukseltildi; eskiden 93'tu): "tum zamanlar" istegi sistemin tuttugu TUM gecmisi kapsasin, daha
+ * fazlasi zaten kayitli degil.
+ */
+export const MAX_REPORT_DAYS = 400;
 
 const blank = () => ({ qty: 0, approxQty: 0, cycleN: 0, cycleSum: 0, cycleMin: null, cycleMax: null });
 
@@ -161,6 +166,8 @@ export function buildReport({ db, machines, from, to, machineId = null, now = Da
       yesterday: { from: addDays(current.date, -1), to: addDays(current.date, -1) },
       last7: { from: addDays(current.date, -6), to: current.date },
       last30: { from: addDays(current.date, -29), to: current.date },
+      // "Tum zamanlar": MAX_REPORT_DAYS ile AYNI (production tablosunun kendi saklama suresi) — daha eskisi zaten yok.
+      allTime: { from: addDays(current.date, -(MAX_REPORT_DAYS - 1)), to: current.date },
     },
     suspect,
     ...view,

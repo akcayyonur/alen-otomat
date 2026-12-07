@@ -941,6 +941,194 @@ Tezgahın parça sayacından **kaç adet, hangi programdan, hangi vardiyada, ka�
       `c4274e5cf337d63ad18537f06c62f7d2dcefc21b2bc9a56e14c7f2026b551ecb`, duman testinden geçti (11TB + 22TB, ajan her iki Syntec DLL ailesini de yüklüyor, kapalı bölüm yok, MikroAPI yazma açık, bitmiş ürün depo akışı hâlâ kapalı). **Fabrika PC'sine henüz kurulmadı** — kullanıcı bu kurulumu fabrikaya götürüp kuracak.
     - **v1.0.5 (2026-11-16):** Hurda Girişi/Numune/Karantina-depo Mikro hata düzeltmeleri (kod incelemesinde bulunan), Bakım + Numune hammadde/teknik resim seçimi, kütüphane adı beyaz listesi, ürün kodu kırpma + sipariş satırı arama vurgusu, yazdırma önizleme pencerelerinin kaydırılamaması ve numune akışının `StokKaydetV2`/`KayitKaydetV2` düzeltmesi (§6 "Tezgaha bağlama + YENİ ürün kodu oluşturma" sonu) biriktikten sonra aynı bayraklarla (`-KapaliBolumler @() -MikroWriteEnabled`, **`-ProductDepotEnabled` kullanıcı kararıyla hâlâ verilmedi** — bitmiş ürün depo akışı ikinci bir emre kadar kapalı üretilecek) derlendi. Çıktı: `CNC-Telemetri-Kurulum-1.0.5.exe`, 84,3 MB, SHA256 `C0480D07343C77CC`, duman testi aynı şekilde doğruladı ("...bitmiş ürün depo akışı: KAPALI (fabrika PC henüz sahada değil)"). **Fabrika PC'sine henüz kurulmadı.**
     - **v1.0.6 (derlenmiş ama bu dosyaya hiç yazılmamış — şimdi geriye dönük not düşülüyor):** Paketleme Listesi (EYS.LS.005), Teknik Resim Takip müşteri filtresi, esnek rol sistemindeki Mikro/karantina-depo düzeltmeleri ve Bakım/Numune takip eklemeleri biriktikten sonra derlenmiş (`CNC-Telemetri-Kurulum-1.0.6.exe`, 84,4 MB). Aynı bayraklar. Sonraki derlemede (v1.0.7) `installer\output\` temizlendiği için bu dosya artık diskte yok, yalnız bu not kaldı. **Fabrika PC'sine kurulup kurulmadığı bu oturumda bilinmiyor.**
+    - **v1.0.24 (2026-12-01, kullanıcı "installer üret" dedi — aynı günün bir düzeltmesinden sonra):** **Hammadde
+      ekranı artık yalnız MERKEZ depoyu sayıyor, GEÇİCİ'yi SAYMIYOR** (`planning.js#materialStock`, §6 "Hammadde
+      depo stoğu" → "DEĞİŞTİ (2026-12-01)") — kullanıcı gerçek bir Sayım düzeltmesinden sonra Hammadde ekranının hâlâ
+      büyük negatif sayılar gösterdiğini fark edip sordu; kök neden Geçici depoda hammaddeyle hiç ilgisi olmayan,
+      periyodik "HM" evrak serili bir sarfiyat sürecinin 4 kez yanlışlıkla Geçici'ye işlenmiş olmasıydı (152 kod
+      etkilenmiş). Kullanıcı kararıyla (Geçici depo yalnız bitmiş ürün/paketleme akışının kendi deposu, hammadde
+      için anlamlı değil) Hammadde ekranı artık o depoyu hiç toplamıyor. `npm test` 978/978 yeşil. Aynı bayraklarla
+      (`-KapaliBolumler @() -MikroWriteEnabled`, `-ProductDepotEnabled` hâlâ verilmedi) derlendi. Çıktı:
+      `installer\output\CNC-Telemetri-Kurulum-1.0.24.exe`, 102,2 MB, SHA256 `E395EDA46DAC1D02`, 11TB + 22TB; duman
+      testi geçti ("kapalı bölümler ... yok (hepsi açık)", "MikroAPI ... yazma: AÇIK - bitmiş ürün depo akışı:
+      KAPALI"). **Fabrika PC'sine henüz kurulmadı** (orada hâlâ v1.0.16 çalışıyor).
+    - **v1.0.26 (2026-12-04, kullanıcı "sonra installer üret" dedi — Verimlilik/Üretim raporunda ürün arama +
+      "Tüm zamanlar" aralığı eklendikten sonra):** bkz. §6 "Verimlilik ve Üretim raporunda ürün arama…" — iki
+      ekranda da istemci-tarafı ürün arama kutusu (yeni, paylaşılan `format.js#matchesSearch`) + "Tüm zamanlar"
+      hazır aralığı (Verimlilik: 400 gün, mevcut sunucu sınırıyla AYNI; Üretim raporu: `MAX_REPORT_DAYS` 93'ten
+      400'e yükseltildi — `production` olaylarının kendi 400 günlük saklama süresiyle AYNI). `npm test` 1022/1022
+      yeşil; gerçek dev sunucusunda UÇTAN UCA doğrulandı (845/558 satırlık tablolarda arama tek satıra indi,
+      Verimlilik'in "Ürün" sekmesindeki yeni arama+datalist seçicisiyle gerçek bir ürün seçildi, geçersiz metin
+      `st.stockCode`'a yazılmadı). Aynı bayraklarla (`-MikroWriteEnabled`, `-KapaliBolumler` varsayılan = hepsi
+      açık, `-ProductDepotEnabled` hâlâ verilmedi) derlendi. Çıktı: `installer\output\CNC-Telemetri-Kurulum-1.0.26.exe`,
+      102,2 MB, SHA256 `F976C0F00B0C701A`, 11TB + 22TB; duman testi geçti ("kapalı bölümler ... yok (hepsi açık)",
+      "MikroAPI ... yazma: AÇIK - bitmiş ürün depo akışı: KAPALI"). **Fabrika PC'sine henüz kurulmadı** (orada hâlâ
+      v1.0.16 çalışıyor — v1.0.17–1.0.26 arası hiçbiri henüz kurulmadı).
+    - **v1.0.25 (2026-12-03, kullanıcı "installer üret" dedi — "Ek işlem" verimlilik düzeltmesi eklendikten sonra):**
+      ürün tanıtım kartı basarken "Ek işlem var mı? Var" işaretlenirse ürün kartına KALICI yazılır (`products.
+      has_extra_process`, `box_qty` öğrenmesiyle AYNI sticky-positive desen); Verimlilik raporu bu üründe TOPLAM
+      verimlilik %150'yi aşarsa planlanan süreyi yarıya indirip hesaplar (hem verimlilik hem performans metriği
+      aynı anda düzelir, `efficiency.js#applyExtraProcessCorrection`), düzeltme Özet ve Ürün görünümünde "½" ikonlu
+      bir chip ile açıkça gösterilir; admin Ürün kartları formundan elle de açıp kapatabilir. `npm test` 997/997
+      yeşil; gerçek dev sunucusunda (simülatör üretirken) Tezgah başı'ndan GERÇEK bir kart basılarak uçtan uca
+      doğrulandı (bkz. §6 "'Ek işlem' (yıkama/kurutma/tavlama) işaretli üründe verimlilik absürt yüksekse..."). Aynı
+      bayraklarla (`-MikroWriteEnabled`, `-KapaliBolumler` varsayılan = hepsi açık, `-ProductDepotEnabled` hâlâ
+      verilmedi) derlendi. Çıktı: `installer\output\CNC-Telemetri-Kurulum-1.0.25.exe`, 102,2 MB, SHA256
+      `3E9DD3C3770120D8`, 11TB + 22TB; duman testi geçti ("kapalı bölümler ... yok (hepsi açık)", "MikroAPI ...
+      yazma: AÇIK - bitmiş ürün depo akışı: KAPALI"). **Fabrika PC'sine henüz kurulmadı** (orada hâlâ v1.0.16 çalışıyor
+      — v1.0.17–1.0.25 arası hiçbiri henüz kurulmadı).
+    - **v1.0.23 (2026-12-01, kullanıcı isteğiyle — aynı günün iki değişikliğinden sonra derlendi):** **Hammadde sayımı:
+      "ADET" (çubuk/parça sayısı) yerine "HESABI" (gerçek kg) okunuyordu** (§6 "Hammadde sayımı" — GERÇEK HATA, kullanıcı
+      fabrika PC'sinde gerçek bir sayım dosyasıyla bulup bildirdi: "sayılan kg yerinde adet çubuk sayısı yazıyor") — bazı
+      satırlarda ~22 kata kadar yanlış kilo gösteriyordu; `ADET` kg adayı listesinden tamamen çıkarıldı, `HESABI` eklendi,
+      hiç kg sütunu yoksa dosya artık reddediliyor (sessizce yanlış okumak yerine). **Ayrıca eski/yanlış sayım dosyalarını
+      silmek için** Sayım listesine her satıra bir **"Sil…"** düğmesi eklendi (`DELETE /api/planning/material/stock-count/:id`,
+      `hammadde`/yazabilir) — Mikro'ya gerçekten gönderilmiş bir satırı olan bir sayım silinemez, güvenlik için.
+      `npm test` 978/978 yeşil; gerçek kullanıcı dosyasıyla (114 satır) hem production import yolu hem tarayıcıda
+      uçtan uca doğrulandı. Aynı bayraklarla (`-KapaliBolumler @() -MikroWriteEnabled`, `-ProductDepotEnabled` hâlâ
+      verilmedi) derlendi. Çıktı: `installer\output\CNC-Telemetri-Kurulum-1.0.23.exe`, 102,2 MB, SHA256
+      `C26924E56E59C8DF`, 11TB + 22TB; duman testi geçti. **Fabrika PC'sine (192.168.1.50) henüz kurulmadı** (orada hâlâ
+      v1.0.16 çalışıyor — v1.0.17 ile v1.0.23 arası hiçbiri henüz kurulmadı; bu yüzden o makinedeki Sayım ekranı hâlâ
+      ADET tabanlı yanlış kiloları gösteriyor olabilir, v1.0.23 kurulana kadar).
+    - **v1.0.22 (2026-12-01, kullanıcı isteğiyle — gerçek bir kullanıcı şikayetinden bulunup düzeltilen hatalardan sonra
+      derlendi):** **`MATERIAL_STOCK_SQL`'in dış SELECT'inde RTRIM eksikliği** (§6 "Hammadde depo stoğu — CANLI MikroAPI
+      okuma" sonundaki "GERÇEK HATA bulunup düzeltildi" notu) — `STOKLAR.sto_kod` sabit genişlikte (sondan boşluklu) bir
+      alan olduğu için canlı sorgudan dönen HER hammadde kodu `material_stock`a sonunda görünmez bir boşlukla yazılıyordu
+      (bu makinede ölçülen gerçek bir kopyada 215 satırın **90'ı, %42'si** kirliydi); her tam-eşleşme araması (Sayım
+      ekranının "Hammadde seç ve onayla…"si dahil) bu yüzden "kayıt yok" diyordu — veri eksik değildi, yanlış anahtarla
+      saklanmıştı. İki katmanlı düzeltildi (SQL'de RTRIM + `refresh()`'te savunmacı `.trim()`); `replaceMaterialStock`'un
+      tam-değiştirme mantığı sayesinde bir dahaki "Mikro'dan yenile" kirli satırları KENDİLİĞİNDEN temizliyor (test
+      edildi: "90 yeni, 0 güncellendi, 90 artık yok"). **Ayrıca** "Mikro'dan al" özet penceresinin "değişiklik var mı"
+      hesabı hammadde depo stoğu değişikliklerini (`t.stock`) hiç saymıyordu — gerçekten değişiklik olsa bile "değişiklik
+      çıkmadı" diyebiliyordu; düzeltildi, artık "Hammadde depo stoğu: N yeni, M güncellendi" satırı da gösteriliyor.
+      `npm test` 971/971 yeşil; gerçek Mikro'ya karşı (izole scratch kopya, gerçek `data/planlama.db`'ye dokunulmadı)
+      uçtan uca doğrulandı. Aynı bayraklarla (`-KapaliBolumler @() -MikroWriteEnabled`, `-ProductDepotEnabled` hâlâ
+      verilmedi) derlendi. Çıktı: `installer\output\CNC-Telemetri-Kurulum-1.0.22.exe`, 102,2 MB, SHA256
+      `F658BDE01B512869`, 11TB + 22TB; duman testi geçti. **Fabrika PC'sine (192.168.1.50) henüz kurulmadı** (orada hâlâ
+      v1.0.16 çalışıyor — v1.0.17/18/19/21/22 hiçbiri henüz kurulmadı; bu sürüm kurulana kadar o makinedeki
+      `material_stock`'ta da muhtemelen aynı kirlilik duruyor).
+    - **v1.0.21 (2026-11-30, kullanıcı isteğiyle — iki gerçek değişiklikten sonra derlendi; v1.0.20 ARADA ÜRETİLDİ ama
+      yalnız ilk değişikliği taşıyordu, kullanıcıya teslim edilmeden hemen bu sürümle değiştirildi, bu dosyaya ayrıca
+      not düşülmedi):** (1) **Hammadde sayımı (`stock-count.js`) gerçek sayım dosyasına göre düzeltildi** — gerçek
+      başlık (`Stok Kodu`/`ADET`/`HESABI`/…) tanınmıyordu (`ADET` aday listesinde yoktu) ve sayfa sonundaki `Toplam`
+      özet satırı veri satırı gibi içeri alınıyordu; ikisi de düzeltildi, gerçek dosyayla (114 gerçek satır) uçtan uca
+      doğrulandı (§6 "Hammadde sayımı" sonu). (2) **Hammadde depo stoğu artık CANLI MikroAPI'den okunuyor** (§6
+      "Hammadde depo stoğu — CANLI MikroAPI okuma") — gerçek Mikro'da `fn_Stok_Depo_Dagilim` bulunup doğrulandı (bu,
+      projenin eski "Mikro'nun stok sorgusu tek depo mu toplam mı" belirsizliğini KESİN çözdü: gerçekten depo bazında);
+      `material_stock` artık `(stock_code, depot_no)` PER DEPO, eski şemadan göç eder; Hammadde ekranına Siparişler/
+      Ürün kartları'ndaki AYNI "Mikro'dan yenile" düğmesi eklendi; gerçek Mikro'ya karşı (salt okuma) 159 hammadde ×
+      depo canlı doğrulandı. (3) **Sarfiyat/fiş listesinden "gizleme"** (§6 "Sarfiyat/fiş listesinden 'gizleme'") —
+      iş emri KAYDI SİLİNMEZ, yalnız bu rapordan/toplamlardan çıkar, yalnız fişi bekleyen iş emirleri gizlenebilir,
+      "Gizlenenler" ile geri getirilebilir; izole scratch sunucuda uçtan uca doğrulandı (yalnız `window.confirm()`
+      gerektiren "Gizle…" butonunun kendisi bu tarayıcı aracında tıklanamadı, API + reaktif liste güncellemesiyle
+      doğrulandı). `npm test` 970/970 yeşil. Aynı bayraklarla (`-KapaliBolumler @() -MikroWriteEnabled`,
+      `-ProductDepotEnabled` hâlâ verilmedi) derlendi. Çıktı: `installer\output\CNC-Telemetri-Kurulum-1.0.21.exe`,
+      102,2 MB, SHA256 `1C95E5AC84CE943B`, 11TB + 22TB; duman testi geçti ("kapalı bölümler ... yok (hepsi açık)",
+      "MikroAPI ... yazma: AÇIK - bitmiş ürün depo akışı: KAPALI"). **Fabrika PC'sine (192.168.1.50) henüz kurulmadı**
+      (orada hâlâ v1.0.16 çalışıyor — v1.0.17/18/19/21 hiçbiri henüz kurulmadı).
+    - **v1.0.19 (2026-11-30, kullanıcı isteğiyle — iki gerçek değişiklikten sonra derlendi):**
+      (1) **Hammadde sayımı** (fiziksel sayım Excel'i → onay → Mikro stok virman fişi, `backend/planning/
+      stock-count.js`, §6 "Hammadde sayımı") — Hammadde ekranına yeni "Sayım" sekmesi; onaylı farklar hâlâ
+      `MIKRO_WRITE_ENABLED` olmadan gönderilmez, **gerçek Mikro'ya karşı henüz denenmedi** (yalnız 18 test +
+      izole bir tarayıcı testiyle doğrulandı). (2) **`product-files/:id` izin düzeltmesi** — Teknik Resim
+      Takip'te satıra basınca PDF'in gerçekten açıldığı uç yalnız "Paketleme" ekranına kilitliydi (kullanıcı
+      fabrika PC'sinde "Operatör" rolüyle — Teknik resim takip: yazabilir, Paketleme: kapalı — gerçek 403
+      bulup bildirdi); bu dosya ürün kartları/teknik resim takip/paketleme etiketinin PAYLAŞTIĞI ortak bir
+      kaynak olduğu için, yetki sistemine "birden fazla ekranın paylaştığı bir uç, herhangi birinde okuma
+      yeterli" (OR semantiği) desteği eklendi (bkz. §6 "İKİNCİ bir 'dar uç' eksiği"). `npm test` 964/964 yeşil,
+      gerçek girişle kurulan izole bir sunucuda (sahte roller, gerçek HTTP) doğrulandı. Aynı bayraklarla
+      (`-KapaliBolumler @() -MikroWriteEnabled`, `-ProductDepotEnabled` hâlâ verilmedi) derlendi. Çıktı:
+      `installer\output\CNC-Telemetri-Kurulum-1.0.19.exe`, 102,2 MB, SHA256 `8A8B907504C60AC6`, 11TB + 22TB;
+      duman testi geçti ("kapalı bölümler ... yok (hepsi açık)", "MikroAPI ... yazma: AÇIK - bitmiş ürün depo
+      akışı: KAPALI"). **Kullanıcıya teslim edildi, fabrika PC'sine (192.168.1.50) henüz kurulmadı** (orada
+      hâlâ v1.0.16 çalışıyor — v1.0.17/18/19 hiçbiri henüz kurulmadı).
+    - **v1.0.18 (2026-11-27, kullanıcı isteğiyle — Ölçüm Cihazları Takip liste ekranına "Not" ve "Hata" tik sütunu
+      eklendikten sonra derlendi):** bkz. §6 "Liste ekranına 'Bölüm' sütunu..." → "'Not' ve 'Hata bilgisi' doluysa
+      liste ekranında tik". `npm test` 945/945 yeşil. `package.json` 1.0.17 → 1.0.18. Aynı bayraklarla derlendi.
+      Çıktı: `installer\output\CNC-Telemetri-Kurulum-1.0.18.exe`, 102,2 MB, SHA256 `C367537056E27B92`, 11TB + 22TB;
+      duman testi geçti. **Kullanıcıya teslim edildi, fabrika PC'sine (192.168.1.50) henüz kurulmadı** (orada hâlâ
+      v1.0.16 çalışıyor — v1.0.17/18 henüz kurulmadı).
+    - **v1.0.17 (2026-11-27, kullanıcı fabrika PC'sinde — 192.168.1.50 — v1.0.16'yı gerçek 157 cihazla canlı test
+      ederken bulunan bir hatanın düzeltmesiyle derlendi):** **Ölçüm Cihazları Takip listesindeki "Bölüm" sütunu
+      birkaç harfe kırpılıyordu** (bkz. §6 "Liste ekranına 'Bölüm' sütunu..." → "v1.0.16 fabrika PC'sinde gerçek
+      157 cihazla denendi") — aynı tabloda ikinci bir `.trunc` sütunu (Cihaz tanımı) olduğu için `.trunc`'ın
+      `max-width:1px` hilesi ikisi arasında az alanı öngörülemez paylaştırıyordu; yeni `.tbl td.trunc-wide{max-width:
+      220px}` sınıfıyla düzeltildi (yalnız CSS, backend/JS değişmedi). `npm test` 945/945 yeşil. `package.json`
+      1.0.16 → 1.0.17. Aynı bayraklarla derlendi. Çıktı: `installer\output\CNC-Telemetri-Kurulum-1.0.17.exe`,
+      102,2 MB, SHA256 `CEE4275B0CD9FC97`, 11TB + 22TB; duman testi geçti. **Kullanıcıya teslim edildi, fabrika
+      PC'sine (192.168.1.50) henüz kurulmadı** (orada hâlâ v1.0.16 çalışıyor, "Bölüm" sütunu orada hâlâ kırpık).
+    - **v1.0.16 (2026-11-27, kullanıcı "installer üret" dedi — iki yeni özellik eklendikten sonra derlendi):**
+      (1) **Paketleme formu satırı ürün tanıtım kartına (kasaya) bağlanabiliyor — İZLENEBİLİRLİK** (bkz. §6
+      "Paketleme formu (EYS.FR.007)" → "Satır, ürün tanıtım kartına (kasaya) bağlanabilir"): iş emri seçilince o
+      iş emrindeki kartlar listelenir, satır bir/birden fazla karta bağlanır; paketlemede sorun çıkarsa kart → tezgah
+      zinciriyle hangi CNC'den geldiği bulunur. (2) **Ölçüm Cihazları Takip: liste ekranına "Bölüm" sütunu + kalibrasyon
+      tarihi girilince gelecek tarihin otomatik 1 yıl ileri atması** (bkz. §6 "Liste ekranına 'Bölüm' sütunu..."). İkisi
+      de tarayıcıda gerçek sunucuya (izole, AUTH_DISABLED) karşı uçtan uca doğrulandı. `npm test` 945/945 yeşil.
+      `package.json` 1.0.15 → 1.0.16. Aynı bayraklarla (`-MikroWriteEnabled`, bölümler hepsi açık, `-ProductDepotEnabled`
+      verilmedi) derlendi. Çıktı: `installer\output\CNC-Telemetri-Kurulum-1.0.16.exe`, 102,2 MB, SHA256 `DB694998CF7C7172`,
+      11TB + 22TB; duman testi geçti. **Kullanıcıya teslim edildi, fabrika PC'sine (192.168.1.50) henüz kurulmadı**
+      (orada hâlâ v1.0.12 çalışıyor — v1.0.13/14/15/16 hiçbiri henüz kurulmadı).
+    - **v1.0.15 (derlenmiş ama bu dosyaya hiç yazılmamış — şimdi geriye dönük not düşülüyor, v1.0.6'daki AYNI durum):**
+      Paketleme formu — "aynı ürün + iş emri için ikinci kez satır açmak yerine var olan satırı DÜZENLEME moduna
+      otomatik geçer" (bkz. §6 "Paketleme formu (EYS.FR.007)" → "Aynı ürün + iş emri için ikinci kez satır açmak...")
+      eklendikten sonra derlenmiş (`CNC-Telemetri-Kurulum-1.0.15.exe`, 102,2 MB, SHA256 `24DE81C4CE15FC34`). Aynı
+      bayraklar. **Fabrika PC'sine kurulup kurulmadığı bu oturumda bilinmiyor.**
+    - **v1.0.14 (2026-11-26, kullanıcı "installer üret" dedi — v1.0.13'ten sonra fabrika PC'sinde bulunan dördüncü
+      gerçek hatanın düzeltmesiyle derlendi):** **"Excel'den içeri aktar…" 5 ekranda İKİ pencere birden açıyordu**
+      (bkz. §6 "Paketleme listesi (EYS.LS.005)" → "GERÇEK HATA bulunup düzeltildi — Excel'den içeri aktar…") —
+      Paketleme Liste/Ölçüm Cihazları Takip/Teknik Resim Takip/Bakım/Takım ve Pens Takip'in kendi "Excel'den içeri
+      aktar…" düğmeleri `planning-view.js`'nin HER sekmede aktif genel `data-act="import"` dinleyicisiyle
+      çakışıyordu (tesadüfen AYNI öznitelik değeri); tıklama hem o ekranın doğru penceresini hem `planning-view.js`'nin
+      alakasız genel penceresini AYNI ANDA açıyordu. Beş ekranın kendi düğme+dinleyicisi benzersiz isimlere taşındı
+      (`import-packing-list`, `import-devices`, `import-drawing-tracking`, `import-maintenance`, `import-tools`).
+      `npm test` 944/944 yeşil; tarayıcıda gerçek sunucuya karşı UÇTAN UCA doğrulandı (Paketleme Liste + Ölçüm
+      Cihazları Takip, artık yalnız tek doğru pencere açılıyor). `package.json` 1.0.13 → 1.0.14. Aynı bayraklarla
+      derlendi. Çıktı: `installer\output\CNC-Telemetri-Kurulum-1.0.14.exe`, 102,2 MB, SHA256 `342731978684ADBF`,
+      11TB + 22TB; duman testi geçti. **Kullanıcıya teslim edildi, fabrika PC'sine (192.168.1.50) henüz kurulmadı**
+      (orada hâlâ v1.0.12 çalışıyor).
+    - **v1.0.13 (2026-11-26, kullanıcı fabrika PC'sinde "paketleme" adlı dar yetkili bir rolle test ederken bulunan
+      üçüncü gerçek hatanın düzeltmesiyle derlendi):** **Paketleme formunun ürün arama kutusu `paketleme`-dışı bir
+      ekranın yetkisine bağımlıydı** (bkz. §6 "Paketleme formu (EYS.FR.007)" → "GERÇEK HATA bulunup düzeltildi —
+      ürün arama kutusu") — eski uç (`programs/product-search`) `programlar` ekranı yetkisi istiyordu, admin'de
+      sorun görünmüyordu ama yalnız `paketleme` yetkisi olan bir rolde arama kutusu sessizce hiç sonuç
+      göstermiyordu. Paketleme formuna kendi dar ucu (`packing/product-search`) verildi, `policy.js`'te
+      `paketleme`/`read` altına eklendi. `npm test` 944/944 yeşil. `package.json` 1.0.12 → 1.0.13. Aynı bayraklarla
+      derlendi. Çıktı: `installer\output\CNC-Telemetri-Kurulum-1.0.13.exe`, 102,2 MB, SHA256 `97336654CF10680E`,
+      11TB + 22TB; duman testi geçti. **Kullanıcıya teslim edildi, fabrika PC'sine (192.168.1.50) henüz kurulmadı.**
+    - **v1.0.12 (2026-11-26, kullanıcı fabrikada canlı test ederken bulunan iki gerçek hatanın düzeltmesiyle derlendi):**
+      **(1) E-posta tablosu revizyon ayrıştırma** (`incoming-orders.js`, bkz. §6 "GERÇEK HTML'de 2 hata bulunup
+      düzeltildi") — başlık satırındaki etiketsiz kuyruk hücresi ve iç içe `<span>`'deki sarı vurgu artık doğru
+      tanınıyor; kullanıcının GERÇEK bir revizyon e-postasıyla (SPR-751 / 211112069, Berg Metal, 8 satır) gerçek
+      Mikro'ya bağlı dev sunucusuna karşı **UÇTAN UCA DOĞRULANDI** (hepsi doğru sınıflandı + gerçek siparişe
+      eşleşti). **(2) Paketleme listesi (EYS.LS.005) Excel içeri aktarma** (`packing-specs.js`, bkz. §6 "GERÇEK
+      HATA bulunup düzeltildi — KOLİ AĞIRLIĞI") — `KOLİ AĞIRLIĞI (KG)` sütunundaki gerçek sayısal hücreler
+      (`readXlsx`'ten nokta-ondalık METİN olarak gelir) paylaşılan `number()`'ın "." = binlik ayracı kuralından
+      YANLIŞLIKLA geçiyordu (ör. "17.55" → "1755", 500 sınırını aşıp REDDEDİLİYORDU) ve bu da satırın TAMAMINI
+      (koli içi adet dahil) düşürüyordu — `maintenance.js`'teki motor gücü ile AYNI hata sınıfı, `importXlsx`'e
+      özel yeni bir ayrıştırıcıyla (`#koliAgirligiFromXlsx`) düzeltildi. `npm test` 943/943 yeşil. `package.json`
+      1.0.11 → 1.0.12. Aynı bayraklarla (`-MikroWriteEnabled`, bölümler hepsi açık, `-ProductDepotEnabled`
+      verilmedi) derlendi. Çıktı: `installer\output\CNC-Telemetri-Kurulum-1.0.12.exe`, 102,2 MB, SHA256
+      `C15B60AFA6BE2AB5`, 11TB + 22TB; duman testi doğruladı ("kapalı bölümler ... yok (hepsi açık)", "MikroAPI
+      ... yazma: AÇIK - bitmiş ürün depo akışı: KAPALI"). **Kullanıcıya teslim edildi, fabrika PC'sine (192.168.1.50)
+      henüz kurulmadı** — kurulunca (a) revizyon e-postası orada da denenmeli (yalnız dev sunucuda doğrulandı,
+      kurulu kopyada henüz değil), (b) `EYS.LS.005` dosyası orada yeniden içeri aktarılıp uyarıların kalktığı ve
+      koli içi adetlerin dolduğu teyit edilmeli.
+    - **v1.0.11 (2026-11-25, kullanıcı isteği "installer hazırla aşağıya kurulum yapalım"):** v1.0.10'dan sonra birikenlerle derlendi:
+      **Ürün Tanıtım Kartı / İlk Onay Etiketi yazdırma** — iPhone/Safari'de gerçek testle bulunan sorun: kartın içeriği A5'e sığmıyordu (eski
+      64px/24px'lik satırlar ~900px içerik üretiyordu, A5+8mm kenar boşluğunda kullanılabilir alan yalnız ~733px), bu yüzden hem otomatik
+      `window.print()` hem Safari'nin kendi Paylaş→Yazdır'ı 2 sayfaya bölüyordu; `styles.css`'teki `.pl-card`/`.pl-c-table` satır yükseklik/yazı
+      boyutları kullanıcıyla birlikte üç turda ayarlanıp (~688px) tek sayfaya sığdırıldı ve GERÇEK iPhone'da çalıştığı doğrulandı (bkz. §6 "Mobilde
+      otomatik yazdırma"). Ayrıca `@media print` kuralları artık `body.pl-printing` JS sınıfına EK olarak `:has()` ile de tetikleniyor (JS hiç
+      çalışmasa — Safari'nin Paylaş→Yazdır'ı gibi — bile doğru biçimlenir). Bir önceki, GERİ ALINAN deneme (dialog'u print'ten önce modal'dan
+      çıkarıp geri döndürme) masaüstünde 2 sayfaya bölünme VE iPhone'da pencerenin yazdırmadan kapanması gibi iki yeni bozukluğa yol açmıştı,
+      tamamen geri alındı — bu paket o denemeyi İÇERMİYOR. · **Fiyat çalışması** ekranına arama çubuğu eklendi (`price-studies.js`'e `search_key`
+      sütunu + `list({q})`; başlık/dosya adı/hammadde/not içinde, Türkçe harf ve büyük/küçük harf duyarsız arar); yolda gerçek bir hata bulunup
+      düzeltildi — eski kayıtların arama anahtarı bazı durumlarda boş kalabiliyordu, artık her açılışta kendiliğinden onarılıyor (self-healing
+      migrate). `npm test` 941/941 yeşil. Aynı bayraklarla (`-MikroWriteEnabled`, bölümler hepsi açık, `-ProductDepotEnabled` verilmedi) derlendi;
+      `package.json` 1.0.10 → 1.0.11. Çıktı: `installer\output\CNC-Telemetri-Kurulum-1.0.11.exe`, 102,2 MB, SHA256 `09AB4D45A7121724`, 11TB + 22TB;
+      duman testi doğruladı ("kapalı bölümler ... yok (hepsi açık)", "MikroAPI ... yazma: AÇIK - bitmiş ürün depo akışı: KAPALI"). **Kullanıcı bu
+      sürümü fabrika PC'sine kuracak** (bu oturumda henüz kurulmadı).
+    - **v1.0.10 (2026-11-24, kullanıcı isteği "installer üret"):** v1.0.9'dan sonra birikenlerle derlendi: **İkinci geçiş** (tak-çıkar, aynı tezgahta aynı iş emrinin ters yüzünü çevirip ikinci kez işleme — `backend/planning/second-pass.js`, bağımsız modül, bitmiş iş emrinin `result.produced`'ına hiç dokunmaz, mismatch uyarısı kalıcı/yeniden hesaplanan bir alan; Tezgah başı kartında ve İş emri detayında gösterilir) · Mikro **`SiparisDuzeltV2`** ile revizyon güncelleme + aynı sipariş no'da yinelenen stok kodu satırlarını tarih→adet sırasıyla ayırt etme (`incoming-orders.js` `#findExistingLine`) + "Sipariş PDF'i yükle" penceresine **doğrudan Outlook'tan sürükle-bırak** · Verimlilik'e **"Ürün"** sekmesi (başlangıç/bitiş tarihi + ürün seçimi, o ürüne daralan KPI/matris/günlük trend; backend'de yeni hesap gerekmedi, var olan pure fonksiyonlar filtrelenmiş segment listesiyle çağrıldı) · **Termin durumu iki ayrı hal**: "termin riski" (turuncu `◔`, henüz geçmedi ama mevcut hızla +1 gün aşılacak) ile "termini geçmiş" (kırmızı `✕`, termin tarihinin kendisi çoktan geçmiş — eta hesaplanamasa bile) artık ayrı, birbirini dışlıyor (`progress.js` yeni `overdue` alanı) · **Bakım**: "Geçmiş" tablosuna gerçek saati gösteren **Saat** sütunu eklendi (`createdAt`'ten, `doneOn` yalnız tarih tutar), otomatik tikte "Kim" artık `'Otomatik'` değil **`'admin'`** yazıyor, "Otomatik tik" anahtarı Bakım ekranından **Telemetri > Ayarlar**'a taşındı (aynı uç, `/api/planning/maintenance/auto-tick`, yalnız kontrolün yeri değişti — Planlama'nın kendi Ayarlar'ı yok). `package.json` 1.0.9 → 1.0.10; `npm test` 931/931 yeşil. Aynı bayraklarla (`-KapaliBolumler @() -MikroWriteEnabled`, **`-ProductDepotEnabled` hâlâ verilmedi**) derlendi. Çıktı: `installer\output\CNC-Telemetri-Kurulum-1.0.10.exe`, 102,2 MB, SHA256 `CC7EEA60A7011A7E`, 11TB + 22TB; duman testi doğruladı ("kapalı bölümler ... yok (hepsi açık)", "MikroAPI ... yazma: AÇIK - bitmiş ürün depo akışı: KAPALI"). **Fabrika PC'sine henüz kurulmadı.**
     - **v1.0.9 (2026-11-19, kullanıcı isteği "niye tesseractı gömmedin installer a onu da koy öyle hazırla"):** Tesseract OCR installer'a gömüldü (`runtime\tesseract\` — `runtime\python\` deseniyle AYNI): `installer/build-installer.ps1` `tesseract.exe`'nin PE import tablosundan yalnızca çalışma zamanının kullandığı yerel DLL'leri toplar (`TesseractBagimliDosyalar`: 34 dosya, ~46 MB — eğitim araçları ve 33 MB ICU hariç), `tur`/`eng`/`osd.traineddata` + `configs`/`tessconfigs` + `LICENSE`/`TESSERACT-NOTICE.txt` ile pakete koyar (`cnc-telemetri.iss` `runtime\*` üzerinden kurar). `backend/planning/ocr.js`: `tesseractBin()` önceliği `TESSERACT_BIN` > `runtime\tesseract\tesseract.exe` > bilinen kurulum yolları > PATH; gömülü ikili çalışırken `TESSDATA_PREFIX` paketteki `tessdata`'ya sabitlenir (`runOpts`). Duman testi `tesseract --list-langs` (tur/eng/osd), `ocr.js#tesseractBin()`'in paket içi yolu seçtiğini ve gerçek TIFF üzerinde `-l tur+eng --psm 1 tsv` çalıştığını doğruladı; ek olarak paketteki `payload\runtime\node.exe` ile gerçek taranmış `2189_001.pdf` sayfa 0'da 239 kelime okundu. `package.json` 1.0.8 → 1.0.9; `npm test` 890/890 yeşil. Aynı bayraklarla (`-MikroWriteEnabled`, bölümler hepsi açık, `-ProductDepotEnabled` verilmedi) derlendi. Çıktı: `installer\output\CNC-Telemetri-Kurulum-1.0.9.exe` (102,2 MB, SHA256 `46E278F0A45AF44E`, 11TB + 22TB). **Fabrika PC'sine henüz kurulmadı.**
     - **v1.0.8 (2026-11-19, kullanıcı isteği "installer üret gidip aşağıya kuralım"):** Sipariş PDF okuma düzeltmeleri + SiparisKaydetV2 yazma akışı + Mikro sipariş testi sonrası derlendi: `pdf-table.js` — **çok satıra yayılan kalemler çapa (adet/tarih satırı) etrafında birleştirilir** (`mergeMultiLineRows`; gerçek Konveyör SAP formu: bir kalem 3-4 satır, 48 çöp satır → 11 doğru kalem), iki çapa arası **en büyük dikey boşluktan** bölünür, sayfa sonunda yarım kalan kalem `carry` ile sonraki sayfanın ilk satırına eklenir (`importPdf`), "No" sütunu satır numarası sayılır (`lineNo`), "Malzeme/Numarası" iki satırlı başlığı tanınır, pencere eşleşmesi alt-pencerenin x'ine yanlış oturmaz (Miktar sütunu Pyp Öğesi'ne kayıyordu); HAVANA'nın "500,00Adet" açıklamasından adet çıkarılır; ürün tanımı (kod/açıklama) olmayan OCR gürültü satırları taslak sayılmaz. **Gerçek Mikro testi (2026-11-19):** Konveyör 4100018539 PDF'i → taslak → 11 kalem, müşteri `120.10.0011` (ürünlerin sipariş geçmişinden), `TEST-4100018539` belge no'su ile `SPR-755` olarak GERÇEK yazıldı (`StatusCode:200`, geri okumada 11 satır, 471.878,40 TL; PDF ile fiyat/tutar/tarih birebir). Mikro'daki mevcut `SPR-747` (aynı sipariş, 11.11'de elle girilmiş) ile 11 kalemde stok kodu/fiyat/tarih tuttu; **adet 3 kalemde farklı** (SR132.011 290↔280, SR098.011 2291↔1000, SR091.011 600↔500 — PDF "Revizyon 01" olabilir, revizyon akışının konusu). **SPR-755 test kaydı kullanıcı tarafından Mikro'dan silindi.** **Öğrenilen:** yerel `products` kartları Mikro'dan eski kalabilir (1. kalem `1050600045` yerelde yoktu ama Mikro'da `SR132.011`) → eşleşmeyen satır yazılmadan önce "Mikro'dan yenile" ya da stok kodu elle verilir (`updateLine({stockCode})`). Aynı bayraklarla (`-MikroWriteEnabled`, bölümler hepsi açık, `-ProductDepotEnabled` verilmedi) derlendi; `package.json` 1.0.7 → 1.0.8; testler yeşil (889). Çıktı: `installer\\output\\CNC-Telemetri-Kurulum-1.0.8.exe`. **Fabrika PC'sine kurulumu kullanıcı yapacak.** **Hâlâ eksik:** Tesseract installer'a gömülü DEĞİL (taranmış PDF fabrikada çalışmaz), taranmış PDF OCR kalitesi zayıf (2189_001: 18 satırdan yalnız 1'i doğru), mükerrer mail tespiti/revizyon eşleştirmesi/mail bağlantısı.
     - **v1.0.7 (2026-11-18, kullanıcı isteği "installer üret"):** v1.0.6'dan sonra birikenlerle derlendi: ürün tanıtım kartında "Ek işlem var mı?" artık YIKAMA/KURUTMA/TAVLAMA kutularını kilitlemiyor (bkz. yukarıdaki "DÜZELTME" notu), Fiyat çalışması kaydettikten sonra da düzenlenebiliyor, **İlk onay etiketi** (A5 yapışkan etiket, numara alınca otomatik popup+yazdırma; bu sırada `listApprovals()`'ın CNC NO'yu hiç hesaplamadığı gerçek bir hata da bulunup düzeltildi — bkz. "İlk onay etiketi" bölümü) ve duruş nedeni **"Ürün değişikliği" (D1) artık verimlilik hesabından çıkarılıyor** (bkz. §6 "E aşaması" altındaki 2026-11-18 notu). Aynı bayraklarla (`-MikroWriteEnabled`, `-KapaliBolumler`/`-ProductDepotEnabled` varsayılan — hepsi açık, bitmiş ürün depo akışı hâlâ kapalı) derlendi. Çıktı: `installer\output\CNC-Telemetri-Kurulum-1.0.7.exe`, 84,4 MB, SHA256 `435DB77B98D552EE`, duman testi geçti (11TB + 22TB, kapalı bölüm yok, MikroAPI yazma açık, bitmiş ürün depo akışı kapalı). **Fabrika PC'sine henüz kurulmadı.**
@@ -965,8 +1153,74 @@ Tezgahın parça sayacından **kaç adet, hangi programdan, hangi vardiyada, ka�
     Satırdaki adet serbestçe değiştirilir, standart DEĞİŞMEZ (ürün kartından elle düzeltilir: "Koli içi" sütunu); son paketlemelerde sık görülen değerler ("500 × 3", "510 × 1") ayrıca tıklanabilir öneridir. Önerinin yanında ürüne ait iş emirleri (tek üretimdeki iş emri otomatik seçilir) ve ürünün **kutu etiketi dosyaları** (indirme bağlantısı; her dosyanın yanında geldiği müşteri klasörü: aynı ürünün farklı müşteri klasörlerinde aynı adlı iki etiketi olabilir) görünür.
   - **Satır silinmez:** düzenlenir (`PUT /packing/rows/:id`) ya da **iptal edilir** (neden, kim, ne zaman kayıtlı; sayfa ve toplamda görünmez, tabloda kalır). İş emri ayrıntısı ve kasa paneli o iş emrine bağlı satırların toplamını gösterir (`getWorkOrder().packing`: koli, adet, satır, hurda).
   - **Yazdırma:** "Formu yazdır…" kâğıt formun düzeninde A4 yatay (`@page paket`, 14 satıra tamamlanan boş satırlar elle doldurulur; altta EYS.FR.007 yayın tarihi, toplam).
-  - **Yetki:** sayfa/öneri/satır ekle-düzenle-iptal/hava basıncı **operatör + yönetici** (`policy.js` `OPERATOR_PLANNING`); izleyici göremez. **Bölüm kapısı:** `/api/planning/packing/*` `paketleme` bölümüne bağlıdır (`config/features.json`; kapalı kurulumda 403 `section-closed`). Ürün arama operatörün zaten sahip olduğu dar `programs/product-search`'tür.
-  - **Uçlar:** `GET /api/planning/packing/sheet?day=&shift=` · `PUT /packing/sheet/air {day,shift,airBar}` · `GET /packing/suggest?stockCode=` · `POST /packing/rows` (yanıt `learned`, `standardBoxQty`) · `PUT|DELETE /packing/rows/:id` (`DELETE ?reason=`). Tablolar `packing_sheets`, `packing_rows` (`planlama.db`, eski veritabanları açılışta genişler). Testi `packing.test.js` (9).
+  - **Yetki:** sayfa/öneri/satır ekle-düzenle-iptal/hava basıncı `paketleme` ekranına yazabilen her rol (esnek rol sistemi, bkz. §6 "Esnek rol sistemi"); izleyici/erişimi olmayan rol göremez. **Bölüm kapısı:** `/api/planning/packing/*` `paketleme` bölümüne bağlıdır (`config/features.json`; kapalı kurulumda 403 `section-closed`).
+  - **GERÇEK HATA bulunup düzeltildi — ürün arama kutusu, `paketleme` DIŞINDA başka bir ekranın yetkisine BAĞIMLIYDI
+    (2026-11-26, fabrika PC'sinde — 192.168.1.50 — admin dışında yalnız "Paketleme" ekranına yetkili özel bir rolle
+    bulundu):** form eskiden Program eşleme ekranının `GET /api/planning/programs/product-search`'ünü yeniden
+    kullanıyordu — bu uç `programlar` ekranının `read` yetkisini istiyor. Admin her ekrana eriştiği için sorun
+    görünmüyordu; ama yalnız `paketleme` yetkisi verilmiş bir role (esnek rol sistemi, admin'in Ayarlar > Roller'den
+    kurduğu bir rol) `programlar` erişimi YOKSA, arama isteği sessizce 403 alıyor ve ürün arama kutusunun açılır
+    listesi hiçbir zaman dolmuyordu (hata görünmüyordu — `searchProducts`'ın `catch` bloğu kutuyu yalnız gizliyor).
+    **Düzeltme:** Paketleme formuna kendi, dar arama ucu verildi — `GET /api/planning/packing/product-search`
+    (`incoming-orders/product-search`/`samples/materials` ile AYNI "ekranın kendi yetkisinden geçsin, başka bir
+    ekrana bağımlı olmasın" deseni); `policy.js`'te `paketleme`/`read` altına eklendi, `planning-packing-form.js`
+    artık BUNU çağırıyor. Testi `packing.test.js` (dar aramanın gerçek ürün döndürdüğünü + kapalı bölümde de
+    aynı 403'ü aldığını doğrular) + `policy.test.js`. `npm test` 943/943 yeşil (yeni `test()` bloğu değil, var olan
+    testlere eklenen assertion'lar).
+  - **Uçlar:** `GET /api/planning/packing/sheet?day=&shift=` · `PUT /packing/sheet/air {day,shift,airBar}` · `GET /packing/suggest?stockCode=` · `GET /packing/product-search?q=&limit=` (dar ürün arama, `programs/product-search`'ün kopyası değil) · `POST /packing/rows` (yanıt `learned`, `standardBoxQty`) · `PUT|DELETE /packing/rows/:id` (`DELETE ?reason=`). Tablolar `packing_sheets`, `packing_rows` (`planlama.db`, eski veritabanları açılışta genişler). Testi `packing.test.js`.
+  - **DENENMEDİ:** bu düzeltmenin fabrika PC'sinde (192.168.1.50) gerçek "paketleme" rolüyle yeniden denenmesi
+    (yalnız sentetik testle doğrulandı; bir sonraki installer kurulduktan sonra orada tekrar denenmeli).
+  - **Aynı ürün + iş emri için ikinci kez satır açmak yerine var olan satırı DÜZENLEME moduna otomatik geçer
+    (2026-11-26, kullanıcı isteği — fabrikadaki ustalar: "5 adet paketlendi sonra 2 tane daha yapıldı, baştan
+    ürün/iş emri seçip Satırı ekle yapmak yerine direkt önceki satırı düzenleme şeklinde olsun"):** ürün arama
+    kutusundan bir ürün seçilince (`pick()`), bugünkü vardiya sayfasında AYNI ürün + (varsa) AYNI iş emri için
+    zaten bir satır varsa, form otomatik olarak o satırın değerleriyle dolup "Satırı güncelle" moduna geçer — var
+    olan "Düzenle" düğmesiyle AYNI mekanizma (`enterEditRow`, tablo satırındaki "Düzenle" de artık BUNU çağırıyor,
+    kod tekrarı kaldırıldı). İş emri eşleşmesi BELİRSİZSE (aynı üründen birden çok iş emirli satır varsa ve tek bir
+    "üretimde" iş emri de yoksa) güvenli tarafta kalınır: normal yeni-satır akışına düşülür, YANLIŞ satır
+    ezilmez. **Koli içi adedin standarttan farklı olduğu durumlar (kutuya 10-15 fazla sıkıştırma, ya da koli
+    israf etmemek için kalan az miktarı tek koliye sıkıştırma) zaten var olan "Koli içi adet" (serbestçe
+    değiştirilebilir) ve "Yarım koli adedi" alanlarıyla çözülüyordu** — kullanıcı kendi testiyle doğruladı (3×400+50
+    yarım koli = 1.250 adet); bu konuda kod değişikliği gerekmedi. Saf dashboard JS (`dashboard/planning-packing-form.js`),
+    backend değişmedi, `npm test` 944/944 (etkilenmedi). **Tarayıcıda gerçek sunucuya karşı uçtan uca doğrulandı:**
+    bir ürüne 1×5=5 adetlik satır eklendi → aynı ürün tekrar seçilince form otomatik "Satırı güncelle" moduna
+    geçip 1/5 değerleriyle doldu (iş emri de aynı şekilde önceden seçili geldi) → koli içi adet 7'ye değiştirilip
+    kaydedilince **hâlâ TEK satır** (ikinci bir satır açılmadı), toplam 7 adede güncellendi. Test satırı API ile
+    temizlendi.
+- **Satır, ürün tanıtım kartına (kasaya) bağlanabilir — İZLENEBİLİRLİK (2026-11-27, kullanıcı isteği):** "kasalara ürün tanıtım kartı atılıyor, o kasadakiler
+  paketleniyor; paketlemede sıkıntı çıkarsa hangi tezgahtan/CNC'den geldiğini bulmak için" — iş emri seçilince o iş emrindeki (iptal hariç) ürün tanıtım
+  kartları (K000...) listelenir, satır bir ya da birden fazla karta bağlanır (isteğe bağlı). Kart → tezgah (`crates.machine_id`) zaten var: ayrıca bir şey
+  tutulmaz, satırdan karta, karttan tezgaha zincirle gidilir.
+  - **Backend:** `packing_rows` tablosuna `crate_ids` (JSON dizi, eski veritabanları açılışta `ALTER TABLE` ile genişler). `#fields` doğrular: kart seçilmişse
+    önce iş emri seçilmiş OLMALI (`woNo === null` ise 400), seçilen her kart o iş emrine ait olmalı (`cratesOfWo(woNo)`'ya karşı, değilse 409 `crate-mismatch`).
+    `#decorate` satıra (varsa) bağlı kartların kart no + tezgahını ekler (`crateCards`); `sheet()`/`addRow()`/`updateRow()` hepsi bunu döner.
+  - **DAR, ekrana özel uç** (`GET /api/planning/packing/cards?woNo=`, `programs/product-search`/`incoming-orders/product-search` ile AYNI ilke): var olan
+    `GET /api/planning/crates?woNo=` KULLANILMADI — o uç `tezgahbasi` yetkisi istiyor, yalnız `paketleme` yetkisi olan bir rol (2026-11-26'da fabrika
+    PC'sinde bulunan AYNI hata sınıfı: "paketleme" rolünün ürün arama kutusu `programlar` yetkisine bağımlıydı) bu uca erişemeyebilirdi. Yeni uç `paketleme`
+    ekranının kendi yetkisinden geçer (`policy.js`).
+  - **Ekran** (`dashboard/planning-packing-form.js`): iş emri `<select>`'i değişince kartlar çekilir ve "Bu adedin geldiği ürün tanıtım kartı/kartları
+    (izlenebilirlik, isteğe bağlı)" başlığıyla onay kutusu listesi (kart no · tezgah · durum) gösterilir; "Düzenle" moduna girince var olan seçim geri
+    gelir. Satır listesine **"Kart no (izlenebilirlik)"** sütunu eklendi (üzerine gelince tezgah adı `title`'da). Kâğıt forma (EYS.FR.007, "Formu yazdır…")
+    BİLEREK eklenmedi — bu yalnız dijital bir izlenebilirlik alanı, resmi formun düzenini değiştirmiyor.
+  - **Testleri:** `backend/planning/packing.test.js` (iş emri seçilmeden kart seçilememesi, başka iş emrinin kartının reddi, olmayan kart id'si, tek/çoklu
+    kart ekleme + tekrarların silinmesi, düzeltmede kart listesinin güncellenmesi/boşaltılması, `cardsForOrder` dar ucu, HTTP uçtan uca + yetki sınıflandırması
+    + kapalı `paketleme` bölümünde 403). `npm test` 945/945 yeşil. **Tarayıcıda gerçek sunucuya (izole, AUTH_DISABLED) karşı uçtan uca doğrulandı:** iş emri
+    seçilince iki kart (K000001, K000002) listelendi, biri seçilip satır eklendi → listede "K000001" (hover: CNC-01) göründü → "Düzenle" ile seçim doğru geri
+    geldi → ikinci kart da eklenip güncellenince satır "K000001, K000002" gösterdi, API'den de iki kartın da bağlı olduğu doğrulandı.
+  - **DENENMEDİ:** fabrika PC'sinde gerçek kullanım; bir kartın birden fazla paketleme satırına bölünerek bağlanması (sistem engellemiyor, kullanıcı kararına
+    bırakıldı — bilerek exclusivity zorlanmadı).
+- **Satır listesine "Not" sütunu — var olan alan ekranda hiç görünmüyordu (2026-11-30, kullanıcı fabrika PC'sinde (192.168.1.50) gerçek bir satırda not
+  yazdığını ama listede göremediğini fark etti — ekran görüntüsünde 129 hurdalı bir satırın nedeni not alanına yazılmış):** `note` (0.19.0'dan beri satır
+  ekleme/düzenleme formunda VAR, backend'e kaydediliyor, `rowOut()`'ta zaten dönüyordu) satır tablosunda HİÇ gösterilmiyordu — yalnız giriş formunda
+  yazılabiliyor, kaydedildikten sonra görmenin tek yolu veritabanına bakmaktı. **Fiyat çalışması**'nın "Not" sütunuyla (2026-11-19) BİREBİR AYNI desen
+  eklendi (`dashboard/planning-packing-form.js` `drawSheet`): "Toplam adet" ile işlem (Düzenle/İptal) sütunu arasına `<th class="ctr">Not</th>`, satırda
+  doluysa ortalanmış **✓** (hücrenin `title`'ında tam metin, üzerine gelince görülür), boşsa soluk **—**; `tfoot`'a karşılık gelen boş bir `<th>` eklendi
+  (sütun sayısı kayması olmasın diye). **Kağıt forma (`openPrint`, "Formu yazdır…") BİLEREK eklenmedi** — Ölçüm Cihazları Takip'teki "Not"/"Hata" sütunlarıyla
+  AYNI ilke (kağıt EYS.FR.007'de de böyle bir sütun yok, kullanıcı yalnız ekranı sordu). Backend hiç değişmedi (`note` zaten dönüyordu), `npm test` 964/964
+  (sayı değişmedi). **İzole bir scratch sunucuda (geçici `PLANNING_DB_FILE`, gerçek dev veritabanına HİÇ DOKUNULMADI) tarayıcıda uçtan uca doğrulandı:** iki
+  sentetik ürüne (TESTNOT.001/002) birer satır eklendi, biri "129 hurda neden: kalıp sorunu, test notu" notuyla — liste satırında ✓ ve diğerinde — doğru
+  göründü, DOM'dan `title` özniteliğinin tam not metnini taşıdığı (`129 hurda neden: kalıp sorunu, test notu`) doğrulandı. Scratch sunucu/veritabanı
+  oturum sonunda tamamen silindi.
 - **Teknik resim klasörü ve Etiket klasörü — iki AYRI klasör, ürün koduna göre eşleme (0.19.0, 2026-10-15, kullanıcı isteği):** teknik resim PDF'leri ve kutu etiketi dosyaları (Word) fabrikada bilgisayarda dosya adında Alen Otomat ürün koduyla durur; iş emri açarken tek tek PDF yüklemek yerine dosyalar klasöre konur,
   Ürün kartları başlığındaki **"Teknik resimleri eşle…"** ve **"Etiketleri eşle…"** düğmeleri (yalnız yönetici) klasörü tarar ve dosyaları ürün kartlarına bağlar (`backend/planning/doc-folder.js` `DocFolder`; her tür için ayrı örnek: `planning.drawingFolder`, `planning.stickerFolder`; `dashboard/planning-docs.js`).
   - **İki klasör:** teknik resim (`.pdf`; ayar `docs.cizim.dir`, varsayılan `data/teknik-resim`, `DRAWINGS_DIR`) ve etiket (`.docx`/`.doc`/`.pdf`; `docs.etiket.dir`, varsayılan `data/etiket`, `STICKERS_DIR`). Klasör yolu düğmenin penceresinden ayarlanır (mutlak yol, var olan dizin; ayarlı klasör ASLA oluşturulmaz). Kurulu PC'de `C:/CNC-Telemetri/data/teknik-resim` ve `.../etiket`.
@@ -1044,15 +1298,72 @@ Tezgahın parça sayacından **kaç adet, hangi programdan, hangi vardiyada, ka�
 - **Form:** kâğıt iş emri formunun alt TARİH/VARDİYA/ADET tablosu, üretime başlamış iş emrinde vardiya adetleriyle dolar (sütun sütun; kalanı elle yazılır).
 - **Telemetri bağlantısı enjeksiyonla** (planlama telemetriyi import etmez): `server.js` `productionEvents` (= `store.db.productionEvents`) ve `liveMachine` (= `store.liveInfo`, ömür boyu/vardiya parça sayacı `partTotal/partCount` eklendi) verir.
   Eski `planlama.db` dosyaları açılışta yeni sütunlarla genişler (`#migrate`).
-- **Uçlar:** `POST /api/planning/work-orders/:no/start` (`machineId?, startAt?, person?, fields?`) · `/finish` (`endAt?, person?`) · `/reopen`; liste `?status=aktif|planlandi|uretimde|bitti|iptal|tumu` (üretimdekiler en üstte;
-  `aktif` = planlandı + üretimde). Dosyalar: `backend/planning/progress.js`, `planning.js`, `dashboard/planning-production.js`, `planning-workorders.js`.
+- **Uçlar:** `POST /api/planning/work-orders/:no/start` (`machineId?, startAt?, person?, fields?`) · `/finish` (`endAt?, person?`) · `/reopen` · `/pause` (`note?`) · `/resume` (`resumeAt?, person?`, bkz. "Duraklat / devam ettir" altta);
+  liste `?status=aktif|planlandi|uretimde|duraklatildi|bitti|iptal|tumu` (üretimdekiler en üstte; `aktif` = planlandı + üretimde + duraklatıldı). Dosyalar: `backend/planning/progress.js`, `planning.js`, `dashboard/planning-production.js`, `planning-workorders.js`.
 - **Doğrulama (C):** `lifecycle.test.js` 12 test (sentetik olaylarla saf hesap, vardiya sınırı 19:00, durum geçişleri, çakışma, dondurma, geri alma, eski veritabanı geçişi, HTTP); demo'da (gerçek kayıt oynatması, CNC-08)
   başlat → canlı adet → bitir → form denendi. **Gerçek tezgahta, gerçek vardiya geçişinde ve fabrika PC'sinde denenmedi.**
 - **Sınırlar:** kasa kartı (K) ve sarfiyat (D) sonraki aşamalar; tahmini bitiş vardiya/duruşları hesaba katmaz.
 
+**Duraklat / devam ettir (ara verme, 2026-12-07, kullanıcı isteği):** büyük (ör. 30.000 adetlik) bir iş emri üretimdeyken
+acil, küçük bir sipariş gelebiliyor — usta büyük iş emrini **duraklatıp** tezgahı acil işe ayırmak, acil iş bitince
+büyük iş emrini **AYNI tezgahta** devam ettirmek istiyor (kullanıcının kendi senaryosu). Yeni durum `duraklatildi`
+(`planlandi → uretimde → duraklatildi ⇄ uretimde → bitti` + `iptal`).
+- **Tasarım: tezgah SABİT kalır (farklı tezgaha taşıma bu özelliğin kapsamı DIŞINDA — "Tezgahı düzelt" ayrı kalıyor),
+  sayım olay-bazlı FİLTRELENİR** — `work_orders.started_at`/`machine_id` duraklatma/devam ettirmede hiç değişmez; tek
+  yeni kolon `pauses_json` (duraklama aralıkları, `[{from, to, by, reason, resumedBy}]`; son girdinin `to:null`
+  olması o an duraklatılmış demek). `backend/planning/progress.js#excludePauses(events, pauses, now)` (saf, export
+  edilir) duraklama aralığına denk gelen üretim olaylarını eler VE elenen aralığın hemen sonrasındaki ilk olayın
+  `gapMs`'ini duraklama süresiyle büyütür (yoksa "ölçülen çevrim"/"parçalar arası süre" hesabı duraklamayı bir
+  üretim boşluğuymuş gibi yutup çevrim süresini saçma şişirir). `planning.js#compute` (hem canlı ilerleme hem
+  `finishWorkOrder`'ın dondurduğu nihai sonuç hem `cancelWorkOrder`'ın dondurması TEK bu fonksiyonu çağırıyor) BU
+  TEK noktadan `excludePauses` uygulanır — ayrı bir "segment listesi birleştirme" mantığı YAZILMADI.
+  `machineWindows` (tezgah-meşguliyet kontrolü) **hiç değişmedi**: `duraklatildi` zaten `status IN ('uretimde',
+  'bitti')` listesinde olmadığı için tezgah kendiliğinden serbest kalıp başka bir iş emrine açılıyor.
+- **Verimlilik (`efficiency.js#orderSegments`) de ÇİFT SAYMAMA için düzeltildi:** `efficiencyReport`'un
+  `events: this.productionEvents(...)` çağrısı da `excludePauses`'tan geçiyor (yoksa acil işin ürettiği adet,
+  duraklatılan iş emrinin segmentine de sayılırdı) ve `orderSegments`'e yeni, isteğe bağlı `pauses` parametresi
+  eklendi — D1 ("Ürün değişikliği") duruş kodu dışlamasıyla AYNI `allottedSec` düşme mekanizmasını paylaşıyor,
+  çakışsalar bile (yeni `mergeRanges` yardımcısıyla) İKİ KEZ düşülmüyor. `listOrdersOverlapping`'in durum listesine
+  `duraklatildi` eklendi (yoksa duraklatılmış bir iş emri raporun kapsadığı aralıkta olsa da listeden kaybolurdu).
+- **`pauseWorkOrder`/`resumeWorkOrder`** (`planning.js`, `startWorkOrder`/`finishWorkOrder`'ın yanında): duraklatma
+  yalnız `uretimde`'den — açık kasa varsa `#closeCrateRow` ile otomatik kapanır (reassignMachine/finishWorkOrder'daki
+  AYNI desen, tezgahın sayacı artık başka bir iş emrine ait olacağı için). Devam ettirme yalnız `duraklatildi`'den,
+  **AYNI tezgahta** — `startWorkOrder`'daki tezgah-meşguliyet/ikinci-geçiş kontrol döngüsünü TEKRAR EDER (kod
+  tabanının kendi geleneği: `reassignMachine`/`reopenWorkOrder` da bu döngüyü paylaşılan bir yardımcıya çıkarmadan
+  kendi içinde tekrarlıyor). `cancelWorkOrder` artık `duraklatildi` durumundan da iptali kabul eder (o ana kadarki,
+  duraklama hariç, adet dondurulur — `uretimde`'den iptalle AYNI davranış).
+- **Arayüz:** `WO_STATUS` haritasına `duraklatildi: ['warn','⏸','duraklatıldı']` (tek yerde, `woStatusChip`'in 4
+  kullanım yerini de kapsar). Tezgah başı kartında üretimdeki iş emrin yanına **"Duraklat…"**; makine serbestken
+  (başka iş emir bekliyor/başlatılabiliyor OLSA DA) duraklatılmış bir iş emri varsa AYRI, bağımsız bir blok
+  ("⏸ duraklatıldı · N/hedef adet · not" + **"Devam ettir…"**) — ikisi birlikte gösterilir, birbirini dışlamaz.
+  İş emirleri listesinde/detayında da aynı iki düğme (`openPauseDialog`/`openResumeDialog`, `planning-production.js`
+  — `openStartDialog`/`openFinishDialog`'un yanına, aynı üslup). `backend/planning/planning.js#shopOverview`'a
+  `machines[].paused` alanı eklendi (`active`'den BAĞIMSIZ: tezgah "active:null" olsa da duraklamış iş emri
+  gösterilir). Yetki: `POST .../pause|resume` `start`/`finish` ile AYNI `tezgahbasi`/`write` seviyesinde — kullanıcı
+  "operatör de ara verebilmeli" dedi.
+- **Doğrulama:** `backend/planning/progress.js`/`efficiency.js`/`lifecycle.test.js`/`efficiency.test.js`/
+  `policy.test.js`'e +7 test (saf `excludePauses`, `orderSegments`'in `pauses` parametresi + D1 ile çakışınca iki
+  kez düşmemesi, duraklat/devam ettir durum geçişleri + tezgah-meşguliyet/çakışma reddi, duraklatınca açık kasanın
+  otomatik kapanması, duraklatılmışken iptal, `shopOverview`'un `paused` alanı, **gerçek bir çift-WO senaryosunda
+  verimlilik raporunda adedin/sürenin ÇİFT SAYILMADIĞI** uçtan uca entegrasyon testi, HTTP uçları). `npm test`
+  1029/1029 yeşil. **Tarayıcıda, GERÇEK dev sunucusuna (bu makinenin gerçek `data/planlama.db`'si, canlı simülatör)
+  karşı uçtan uca denendi:** CNC-02'de (boştaki gerçek tezgah) sentetik bir test iş emri (2026001203) açılıp
+  başlatıldı, birkaç gerçek üretim olayı birikince "Duraklat…" (not: "acil siparis - tarayici testi") ile duraklatıldı
+  — `shopOverview`'da o tezgah `active:null` + `paused:{...}` oldu, kart aynı anda "⏸ duraklatıldı" bloğunu VE
+  normal "bekleyen iş emri"/"başka iş emri başlat" bloklarını birlikte gösterdi (tezgah gerçekten serbest kaldı).
+  "Devam ettir…" ile aynı tezgahta devam ettirildi (`started_at` DEĞİŞMEDİ, duraklama aralığı kapandı), sonraki
+  gerçek üretim olayları doğru sayıya eklendi ve `cycle.intervalSec`/`measuredAvgSec` makul kaldı (duraklama süresi
+  çevrim hesabını şişirmedi — sınır olayın `gapMs` büyütmesi gerçek veride de doğru çalıştı). Test iş emri sonunda
+  `cancelWorkOrder` ile temizlendi (iş emrinde silme ucu yok, iptal = temizlik).
+- **DENENMEDİ:** gerçek fabrika PC'sinde/gerçek tezgahta (yalnız dev sunucusunun canlı simülatörüyle denendi); AYNI
+  tezgahta birden çok kez duraklatıp devam ettirmek (tek döngü denendi); duraklatılmış bir iş emrin `startAt`'i 72
+  saat sınırına yakın backdate edilerek devam ettirilmesi; "Ölçü kontrolü"/"Ürün tanıtım kartı" gibi diğer tezgah
+  başı özelliklerinin duraklatılmış bir iş emrinde davranışı (kart basma zaten yalnız `uretimde`/`bitti` ile
+  sınırlı olduğu için duraklatılmışken erişilemiyor — bilinçli, test edilmedi).
+
 **T aşaması — fabrika bilgisayarında operatör ekranı ve duruş nedeni (0.11.0, 2026-10-12):** Kullanıcı kararları: tablet donanımı beklenmez (aşağıdaki PC yeterli), **ortak hesap**, **ret/hurda/fire tutulmaz**.
 - **`operator` rolü** (ortak hesap, ör. "fabrika"): yalnız Planlama uygulamasının **"Tezgah başı"** bölümünü görür (Telemetri, Ürün/Sipariş/İş emirleri listesi yönetimi, Ayarlar, Program kütüphanesi YOK; seçim ekranı yok, girişte doğrudan Tezgah başı).
-  Sunucuda yeni yetki sınıfı `operator` (`policy.js` `OPERATOR_PLANNING`, TEK yerde): `GET summary | downtime-codes | shop/overview | shop/stops | work-orders[/:no]`, `POST work-orders/:no/start|finish`, `POST|DELETE shop/downtime-reasons`;
+  Sunucuda yeni yetki sınıfı `operator` (`policy.js` `OPERATOR_PLANNING`, TEK yerde): `GET summary | downtime-codes | shop/overview | shop/stops | work-orders[/:no]`, `POST work-orders/:no/start|finish|pause|resume`, `POST|DELETE shop/downtime-reasons`;
   bunlar operator ve yöneticiye açık, **viewer'a kapalı**; geri kalan her planlama ucu (ürün, sipariş, içe aktarma, program eşleme, iş emri açma/düzenleme/iptal/geri alma) yöneticiye özel. Operatör ayrıca viewer gibi izleme verisini okuyabilir (IP/port görmez).
   **Başlatırken operatör yalnız şu alanları yazabilir:** gerçek hammadde, GKK no, ilk onay no, ölçülen net gramaj, not (`routes.js` `OPERATOR_START_FIELDS`; hedef adet/ağırlık/boy/hammadde kodu gibi planlama alanları 403). Oturum viewer gibi uzun (30 gün boşta / 90 gün mutlak): fabrika PC'si sürekli açık.
   `auth.db` `users` tablosunun CHECK kısıtı yeni rolü almadığı için **açılışta tablo yeniden kurulur** (`AuthDb.#migrate`; kullanıcılar ve oturumlar korunur, testli). Hesap: Ayarlar > Kullanıcılar (rol "Operatör") ya da `auth-cli.js ekle <ad> operator`.
@@ -1298,6 +1609,29 @@ Yukarıdaki G aşaması HAMMADDE'nin Merkez→Üretimde akışıydı; bu, kullan
   **Yan etki (bilinçli, dokunulmadı):** matristeki `unassignedSec` (vardiya süresi − ayrılan süre) D1 dışlandıkça büyür, çünkü "ayrılan süre" zaten tek kaynak; bu süre fiilen bir iş emrine atanmıştı, yalnız verimlilik hesabından çıkarıldı — kullanıcı yalnız verimliliği sordu, bu ikincil etki belgelenir, ayrıca düzeltilmedi.
 - **Testi:** `efficiency.test.js`'e 2 yeni test (saf `orderSegments`: D1 allotted/excludedSec'i etkiler ama A'yı etkilemez, D4 gibi başka kod hiç etkilemez; `Planning.efficiencyReport` uçtan uca: gerçek `addDowntimeReason` + gerçek SQLite ile aynı sonuç + uyarı metni). `npm test` 836/836 yeşil. **Tarayıcıda gerçek bir duruşla henüz denenmedi** (yalnız backend testleriyle; dashboard tarafında yeni kod yazılmadığı için — uyarı zaten var olan genel liste render'ından geçiyor — ayrı bir tarayıcı doğrulamasına gerek görülmedi).
 
+**"Ek işlem" (yıkama/kurutma/tavlama) işaretli üründe verimlilik absürt yüksekse planlanan süre/2 ile hesaplanır (2026-12-03, kullanıcı isteği):** kullanıcının kendi tarifi — bir ürün tanıtım kartı basılırken "Ek işlem var mı?" işaretlenen bir üründe, "planlanan süre" genelde **TÜM süreç** (tezgah + ek işlem) için girilir, ama tezgah yalnız **kendi payını** yapar (ek işlem tezgah dışında sürer, ölçülemez); bu yüzden normal hesapla verimlilik GERÇEK DIŞI yüksek çıkar (gerçek örnek, Nİ198.002: planlanan 150 sn girilmiş, tezgah ~65 sn'de üretiyor, verimlilik %231,5–243,1 çıkıyor). Kullanıcı önce 3 soruyla netleştirdi (`AskUserQuestion`), üçünde de önerilen seçeneği onayladı:
+1. İşaret **ürün kartına kalıcı bir özellik** olarak yazılır (iş emrine/karta değil) — `box_qty` öğrenmesiyle AYNI "bir kez görülürse öğren" felsefesi.
+2. Eşik **%150** (`ABSURD_EFFICIENCY`, `efficiency.js`).
+3. Düzeltme her zaman **sabit /2** (`EXTRA_PROCESS_DIVISOR`), ürüne göre ayarlanabilir değil.
+- **Kayıt:** `products.has_extra_process` (TEXT, `'evet'`/`'hayir'`, diğer boolean alanlarla AYNI desen; eski veritabanları açılışta `ALTER TABLE` ile genişler). `PlanningDb.markExtraProcess(codeKey, now)` — `setBoxQtyIfEmpty` ile AYNI "öğrenilen değer" deseni: `saveProduct`'ı BYPASS EDER (kartı `edited` işaretlemez, Mikro senkronuyla çakışmaz), **yalnız `'evet'` yazar** (`WHERE has_extra_process != 'evet'`) — "Hayır" ya da hiç gönderilmemesi ÖNCEDEN YAZILMIŞ işareti SİLMEZ (sticky-positive: bir ürün bir kez "ek işlemli" görüldüyse öyle kalır). `listExtraProcessStockCodes()` işaretli tüm stok kodlarını döner. **Admin ürün kartından elle de açıp kapatabilir** (`updateProduct({hasExtraProcess})` → normal `saveProduct` yolundan, `edited:true` ile) — bu, `markExtraProcess`'in "yalnız evet yazılır" sticky kuralından BİLİNÇLİ OLARAK FARKLI: elle düzenleme kapatmayı da destekler (ör. yanlışlıkla işaretlenmiş bir ürünü düzeltmek için).
+- **Kart basma akışı** (`card-steps.js#parseHasExtraProcess` — diğer kart alanı doğrulayıcılarıyla AYNI desen, `undefined`/`null` → `false`, boolean olmayan → 400): `Planning#issueCard`'a `hasExtraProcess?: boolean` eklendi; `true` gönderilince kart basma işleminin AYNI transaction'ı içinde `this.db.markExtraProcess(w.codeKey, now)` çağrılır. `dashboard/planning-card.js`: "Ek işlem var mı?" (Var/Yok, zaten var olan zorunlu radyo — bkz. 2026-11-06/18 notları) **"Var" seçilince** `hasExtraProcess: true` POST gövdesine eklenir; "Yok" ya da seçilmemiş durumda **hiç gönderilmez** (var olan işareti yanlışlıkla silmesin diye — zaten `parseHasExtraProcess` "Yok" göndermiş olsa da `false` sticky kuralı bozmaz, ama ekran bilinçli olarak hiç göndermiyor).
+- **Düzeltme mekanizması** (`efficiency.js#applyExtraProcessCorrection(segs, extraProcessStockCodes)`, saf fonksiyon): `Planning#efficiencyReport`'ta `orderSegments()`'in TÜM segmentleri (`allSegs`) oluşturulduktan HEMEN SONRA, `summarize`/`matrixRows`/`productRows`/`dayRows` çağrılmadan ÖNCE **tek bir yerde** çalışır — segmentleri **stok koduna göre gruplar**, her grup için NORMAL (düzeltilmemiş) `plannedSec` ile TOPLAM verimliliği hesaplar; yalnız (a) ürün `extraProcessStockCodes` kümesindeyse VE (b) o TOPLAM verimlilik %150'yi aşıyorsa, grubun TÜM segmentlerinde `plannedSec` YARIYA indirilir (`earnedSec = qty × yeni plannedSec` yeniden hesaplanır) — **segmentler YERİNDE (in-place) değiştirilir**, bu yüzden tek bir düzeltme noktası Özet/Matris/Günlük/Ürün bazlı/CSV'nin HEPSİNE aynı anda yansır (ayrı ayrı düzeltme kodu YAZILMADI). `plannedSec` hem `earnedSec`'i (Verimlilik) hem `summarize()`'daki `perfPlanned`'i (Performans/P) beslediği için **performans da aynı anda ve tutarlı şekilde düzelir** — iki ayrı düzeltme GEREKMEDİ. **Ek işlemli AMA normal hesapla zaten makul (%150 altı) çıkan bir ürüne DOKUNULMAZ** ("planlanan süre doğru girilmiş" sayılır); **planlanan süresi olmayan (`null`) segmentler** toplam hesaba hiç katılmaz ve asla değiştirilmez.
+- **Görünürlük:** `efficiencyReport` dönüşünde her `products[]` satırına `extraProcessCorrected: boolean` eklendi; düzeltme gerçekten uygulanmışsa genel uyarı listesine ("1 ek işlemli üründe verimlilik absürt yüksek çıktığı için planlanan süre/2 ile hesaplandı...") bir satır eklenir. `dashboard/planning-efficiency.js`: "Ürün bazında" tablosunda (Özet görünümü) ve tekil "Ürün" görünümünde (ürün adının yanında) **"½" ikonlu bir chip** (`extraProcessChip()`, `chip('info', '½', ...)`) — sessizce "doğru" bir sayı göstermek yerine düzeltmenin yapıldığı açıkça belli olsun diye.
+- **Ürün kartı ekranı:** `dashboard/planning-products.js`'e "Ek işlem var (yıkama/kurutma/tavlama gibi tezgah dışında süren bir sonraki adım)" checkbox'ı eklendi (hem yeni ürün hem düzenleme formunda), bir hint ile mekanizma açıklanıyor.
+- **Testler:** `efficiency.test.js`'e 6 yeni saf-fonksiyon testi (eşik üstü düzelir/segment yerinde değişir, eşik altı — sınırda dahil — dokunulmaz, işaretli olmayan ürüne asla dokunulmaz, birden çok segment TOPLAM verimliliğe göre tek karar verir, planlanan süresi olmayan segment hesaba katılmaz, performans metriğinin de düzeldiği) + 1 uçtan uca entegrasyon testi (`issueCard({hasExtraProcess:true})` → `products.has_extra_process` kalıcı yazılır → sonraki `efficiencyReport` TÜM segmentleri düzeltir ve `extraProcessCorrected`/uyarı doğru çıkar → "Hayır" ya da hiç göndermemek önceki işareti SİLMEZ) · `card-steps.test.js`'e `parseHasExtraProcess` doğrulama testi · `planning.test.js`'teki ürün kartı testine `hasExtraProcess` oluşturma/güncelleme/elle aç-kapa assertion'ları eklendi. `npm test` 997/997 yeşil.
+- **Tarayıcıda gerçek dev sunucusuna (AUTH_DISABLED) karşı UÇTAN UCA doğrulandı:** (1) Ürün kartları ekranında yeni ürün oluşturulup checkbox UI'dan işaretlenip kaydedildi, API'den `hasExtraProcess` doğru döndü (hem açma hem kapama); (2) GERÇEK bir iş emri (CNC-02, `plannedSec=3000`) simülatörle üretim yaparken Tezgah başı ekranından "Ürün tanıtım kartı bas" → "Ek işlem var mı? Var" → "Kartı oluştur ve yazdır" ile GERÇEKTEN basıldı, ürünün `hasExtraProcess`'i API'den `true` döndü (tam UI tıklama zincirinden); (3) Verimlilik ekranında bu ürünün hem "Ürün bazında" tablosunda hem tekil "Ürün" görünümünde **"½" chip'i** ve genel uyarı satırı gerçek veriyle doğru göründü (gerçek API: `plannedSec` 3000→1500, `extraProcessCorrected:true`).
+- **DENENMEDİ:** gerçek fabrika kullanımında birden çok ürünün gerçek "ek işlem" geçmişiyle eşiğin (%150) isabet oranı; admin'in ürün kartından elle kapattığı bir işaretin, kart basarken "Var" seçilince TEKRAR "evet"e dönmesi (beklenen davranış — testle doğrulandı — ama fabrika PC'sinde gözlenmedi).
+
+**Verimlilik ve Üretim raporunda ürün arama + "Tüm zamanlar" aralığı (2026-12-04, kullanıcı isteği):** iki ayrı küçük iyileştirme, iki ekranda da.
+- **Ürün arama:** Verimlilik'in "Özet" görünümündeki "Ürün bazında" tablosu (gerçek dev veritabanında 845 satıra kadar çıkabiliyor) ve Üretim raporu'nun "Ürün (program) bazlı" tablosu (558 satır) artık bir arama kutusuyla SÜZÜLEBİLİYOR — veri ZATEN seçili tarih aralığı için tek seferde yüklendiğinden (sunucuya gitmeden) satırlar **istemci tarafında**, her tuşa basışta `hidden` özniteliğiyle gizlenir/gösterilir (yeniden çizim YOK, odak kaybolmaz). Yeni, iki app'in de paylaştığı küçük bir yardımcı: `dashboard/format.js#matchesSearch(text, query)` (Türkçe büyük/küçük harf duyarsız alt dize arama, `toLocaleLowerCase('tr-TR')`). Her satıra `data-fkey="<stok kodu> <ürün adı>"` (Verimlilik) ya da `data-fkey="<program adı>"` (Üretim raporu) yazılır; filtre kutusu yalnız birden fazla satır varsa gösterilir (tek satırlık tabloda arama anlamsız).
+  - Verimlilik'in **"Ürün" sekmesindeki tek-ürün seçici** (tezgah/gün/matris derinlemesine incelemesi için) de aynı vesileyle düz bir `<select>`'ten (yüzlerce seçenekte kullanışsız) **arama kutusu + `<datalist>`**'e çevrildi (`productPicker()`): yazarken kod/ad eşleşenler native tarayıcı önerisiyle çıkar, seçilince `value` doğrudan stok kodu olur. `host.onchange`'de **henüz geçerli bir ürüne karşılık gelmeyen** (datalist'ten seçilmemiş, elle yazılmakta olan) metin `st.stockCode`'a YAZILMAZ/sunucuya GÖNDERİLMEZ — yalnız boş ya da bilinen bir stok koduyla eşleşen değer kabul edilir (yanlış kodla boş sorgu atılmasın).
+- **"Tüm zamanlar":** 
+  - **Verimlilik:** yeni bir yerel `EFF_PRESETS` dizisi (`RANGE_PRESETS`'e — Hammadde sarfiyatı ve Numune analiz ekranları da onu kullanıyor — EKLENMEDİ, yalnız bu ekrana özel) `planning.js#dayRange`'in zaten uyguladığı **400 günlük** sunucu sınırıyla AYNI aralığı seçer (399 gün geriye + bugün = 400 gün) — bu sınır zaten mevcuttu, yalnız bir "tam o kadar geriye git" düğmesi eksikti.
+  - **Üretim raporu:** `backend/production-report.js`'teki `MAX_REPORT_DAYS` **93'ten 400'e yükseltildi** — `production` tablosundaki üretim olaylarının KENDİSİ zaten yalnız 400 gün saklanıyor (`backend/production.js`), yani "tüm zamanlar" artık sistemin TUTABİLDİĞİ tüm geçmişi kapsıyor, daha fazlası zaten hiç kayıtlı değil (93 günlük eski sınır yalnız sorgu sayısını kısan keyfi bir tedbirdi, teknik bir zorunluluk değildi). Sunucu tarafında yeni bir `presets.allTime` hesaplanır (`buildReport`, "istemci tarih hesabı yapmasın" ilkesiyle AYNI, diğer hazır aralıklar gibi) ve `dashboard/production-view.js`'in `PRESETS` dizisine `{key:'allTime', label:'Tüm zamanlar'}` eklendi.
+  - **Testler:** `backend/production.test.js`'teki `MAX_REPORT_DAYS`'i aşan aralık testi artık gerçekten 400 günden uzun bir aralıkla (`2025-01-01`→`2026-12-31`) yapılıyor (eski `2026-01-01`→`2026-12-31`, 364 gün, yeni sınırda ARTIK hata vermiyordu — düzeltildi) + yeni bir assertion: `presets.allTime`'ın hesaplanan değeri `resolveRange`'den GERÇEKTEN geçiyor (sınırın tam üstünde değil). `npm test` 1022/1022 yeşil.
+- **Tarayıcıda gerçek dev sunucusuna karşı UÇTAN UCA doğrulandı:** her iki ekranda "Tüm zamanlar" tıklanınca aralık `2025-10-31 → 2026-12-04` (400 gün) oldu, sunucu hata vermedi; Üretim raporu'nun "Ürün (program) bazlı" tablosunda 558 satırdan arama kutusuyla **1** satıra (`140100852`) indi; Verimlilik'in "Özet"inde 845 satırdan AYNI şekilde 1'e indi; Verimlilik'in "Ürün" sekmesindeki yeni arama kutusu+datalist ile gerçek bir stok kodu (`SR017.013`) seçilip deep-dive görünümü doğru yüklendi; geçerli olmayan bir metin yazılınca (`onchange` ile) `st.stockCode` DEĞİŞMEDİ, önceki geçerli seçim ekranda kaldı.
+- **DENENMEDİ:** 400 günlük "tüm zamanlar" sorgusunun fabrika PC'sinde GERÇEK, çok yıllık bir veri setiyle ne kadar sürdüğü (yalnız bu makinenin dev veritabanıyla, ~1 saniyenin altında döndü); mobilde/dar ekranda `<datalist>` önerilerinin görünümü.
+
 **Çizelgeleme / optimizasyon (OR-Tools CP-SAT) — MVP YAPILDI (2026-10-26, kullanıcı isteği):** bekleyen iş emirlerini hangi tezgaha, hangi sırayla vermenin **otomatik önerisini** çıkarır. Bu bir **operasyonel araştırma / kombinatoryal optimizasyon**
 problemi (klasik paralel makine çizelgeleme), **yapay öğrenme modeli DEĞİL** — Google OR-Tools'un CP-SAT çözücüsü ile 8 tezgah ölçeğinde saniyeler içinde optimale yakın çözülür.
 - **Veri:** süre için **önce gerçekte ÖLÇÜLEN çevrim süresi** (`efficiency.js` `productRows().measuredCycleSec`, son 90 gün — Verimlilik raporuyla AYNI hesap, yeni veri çıkarma kodu yok), yoksa ürün kartındaki **planlanan** (`plannedSec`); iş emirleri (`planlandi`: hedef adet, termin, hammadde; `uretimde`: mevcut tezgah meşguliyeti, zaten var olan `getWorkOrder().progress.eta` tahmininden — yeni hesap yazılmadı); tezgah listesi (`listMachines()`).
@@ -1331,7 +1665,7 @@ problemi (klasik paralel makine çizelgeleme), **yapay öğrenme modeli DEĞİL*
   **Aynı rapor no birden çok hammaddeye yazılabilir** (UNIQUE: rapor no + hammadde). Sıradaki numara `GK{yy}.{sıra 3 hane}`: yıldaki en büyük sıra ile numara tabanının büyüğü + 1 (`PUT /api/planning/gkk/sequence` tabanı yükseltir; küçültülemez). **Kâğıtta önceden basılmış BOŞ numaralar kayıt sayılmaz** (içeri alma "N önceden basılmış boş numara atlandı" der).
   **İş emri hammaddesi ↔ kayıt eşleme** (`gkk.js`; öneri, kendiliğinden yazmaz): Mikro hammadde kodundaki şekil/ölçü/alaşım kayıttakine çevrilir (`YU`→`YUV`, `AA`, `SK`→`8 KÖŞE`; alaşım `614`→`PB3`, `617`→`PB2`, `602`→`602N`, `603`→`CW603N`, `3604`→`C3604BD`);
   ek sözcük (`HB`, `ISIL İŞLEMLİ`) varsa **"aynı ölçü, işlem farklı" (▲)** uyarısıyla önerilir ("tam eşleşme" ✓ değil); dövme ürünler stok koduyla (`◆ dövme ürün`). "Listeden seç…" iş emrini düzenle, başlat ve Tezgah başı "İş emrini düzenle" pencerelerinde (`openGkkPicker`); altta tüm kayıtlarda arama.
-  Yazma (yeni numara al/düzelt/sil/numara tabanı/CSV içeri al) **yalnız yönetici**; okuma herkes. Uçlar: `GET/POST /api/planning/gkk` · `PUT /gkk/sequence` · `PUT|DELETE /gkk/:id`. Liste "Listeyi yazdır" ile A4 dikey kâğıt formun düzeninde basılır.
+  Yazma (yeni numara al/düzelt/sil) `gkk` ekranına yazabilen HER role açık (2026-12-03'ten beri — bkz. aşağıdaki "DÜZELTME"); numara tabanı/CSV içeri al hâlâ **yalnız yönetici**; okuma herkes. Uçlar: `GET/POST /api/planning/gkk` · `PUT /gkk/sequence` (yönetici) · `PUT|DELETE /gkk/:id` (`gkk` yazabilen her rol). Liste "Listeyi yazdır" ile A4 dikey kâğıt formun düzeninde basılır.
   **Hammaddenin kalite raporu PDF'i, klasörden (2026-11-17, kullanıcı isteği):** "GKK kısmında satırın üstüne basınca hammaddenin kalite raporu olmalı, PDF dosyalarının ismine hangi hammadde olduğu yazıyor, oraya klasörden direkt çeken bir tuş koyalım, tek seferlik." GKK listesinde **satırın üstüne basınca** (fileCount > 0 ise) üretici kalite sertifikası PDF'i açılır (tek dosya direkt yeni sekmede, birden çoksa küçük bir seçim listesiyle — `drawing-tracking.js`'teki `openDrawing` deseniyle AYNI). `"Klasörden kalite raporu eşle…"` (yalnız yönetici, **tek seferlik**, `gkk-folder.js` + `dashboard/planning-gkk-folder.js`): klasördeki PDF'leri tarar ve dosyaları GKK kayıtlarına bağlar.
   - **DÜZELTME (2026-11-19, kullanıcı gerçek hammadde klasörüyle (251 dosya, "CNC-01…08" değil gerçek GKK rapor arşivi) denerken fark etti):** ilk tasarım dosyaları **hammadde CİNSİNE** (`material` metni) bağlıyordu — "aynı hammaddeyi paylaşan tüm GK numaraları aynı dosyayı görür" varsayımıyla. Kullanıcı gerçek klasörde bunun YANLIŞ olduğunu gösterdi: aynı hammadde klasöründe (ör. "AA11,11 - PB2") birbirinden FARKLI iki sertifika dosyası var (`AA11,11 - PB2 - GK25.141.pdf` ve `GK25.179 - AA11,11 - PB2.pdf`) — her teslimatın/rapor numarasının KENDİ sertifikası var, hammadde TÜRÜNÜN değil. Dosya adları da zaten bunu kanıtlıyor: hammadde cinsinin yanında her zaman o teslimatın GK rapor numarası da yazıyor. **Düzeltme: eşleme artık GK RAPOR NUMARASINA göre** (`findGkNoIn(text)`, `gkk.js` — serbest metinde "GKxx.xxx" kalıbını bulur, rakam dizisini YARIM yakalamaz: "GK25.100" içindeki "10"yu "GK25.10" diye okumaz). Aynı rapor numarasını PAYLAŞAN kayıtlar (bir rapor no birden çok hammaddeye yazılabilir) hâlâ AYNI dosyayı görür; aynı hammaddenin FARKLI rapor numaraları artık PAYLAŞMAZ.
   - **Dosya, kayıt id'sine DEĞİL, RAPOR NUMARASININ METNİNE bağlanır** (`gkk_files.report_key` — eski adı `material_key`idi, 2026-11-19'da değişti —, `compactKey` ile): `doc-folder.js`'teki ürün koduna bağlanan teknik resim/etiket deseniyle AYNI, yalnız anahtar hammadde metni yerine GK rapor numarası.
@@ -1344,6 +1678,195 @@ problemi (klasik paralel makine çizelgeleme), **yapay öğrenme modeli DEĞİL*
   - **Testler:** `backend/planning/gkk-folder.test.js` (6: klasör ayarı, GK no'suna göre eşleme + aynı rapor nosunu paylaşan farklı hammaddelerin aynı dosyayı görmesi, rapor numarası kayıtsız dosyanın eşleşmemesi, "GK25.10" ile "GK25.100"ün KARIŞMAMASI, bozuk PDF + 8 dosya sınırı, HTTP — rapor nosu paylaşımı dahil) + `gkk.test.js`'e `findGkNoIn` testi + `quality.test.js`'teki GKK dosya testi rapor-numarası semantiğine göre yeniden yazıldı (aynı rapor no paylaşımı, aynı hammaddenin farklı rapor nosu paylaşmaz) + `policy.test.js`. `npm test` 892/892 yeşil.
   - **Tarayıcıda gerçek dev sunucusuna (bu makinenin `data/planlama.db`'si) karşı uçtan uca denenen İLK sürüm** (hammadde cinsine bağlayan, artık YANLIŞ bulunan tasarım) **2026-11-17'de doğrulanmıştı; rapor-numarası düzeltmesi bu makinede henüz tarayıcıdan uçtan uca denenmedi** (yalnız backend testleriyle ve migration'ın gerçek/sentetik eski şema kopyalarıyla elle doğrulandı).
   - **DENENMEDİ:** gerçek fabrika hammadde sertifikası PDF'leriyle (kullanıcının kendi OneDrive klasörüyle — 251 dosyanın tamamı önceki oturumda "okunamadı: UNKNOWN" ile reddedilmişti, OneDrive'da "her zaman bu cihazda tut" yapılıp rapor-numarası eşlemesiyle yeniden denenmeli); dosya adı kalıbının gerçek sertifika dosyalarının TÜMÜNDE GK rapor numarası taşıdığı varsayımının (kullanıcının verdiği örnek 251 dosyanın tamamında doğrulandı) başka bir müşteri/hammadde grubunda da geçerli olup olmadığı.
+  - **DÜZELTME (2026-11-25, kullanıcı isteği): "Kaynak dosyadan yenile" / "Excel içeri al…" / "Klasörden kalite
+    raporu eşle…" artık yalnız yönetici DEĞİL, `gkk` ekranına YAZMA yetkisi olan HER rol için de çalışır** (ör.
+    kullanıcının yeni açtığı bir "Kalite" rolü) — eskiden bu üç düğme sert `isAdminRole()` ile gizleniyordu,
+    kullanıcı "bunlarla ilgilenen kişi admin olmak zorunda değil" dedi. `dashboard/planning-gkk.js`'teki
+    "Klasörden kalite raporu eşle…" düğmesi `admin` yerine zaten var olan `yazabilir` (`canWrite('gkk')`)
+    değişkenine bağlandı; `dashboard/planning-view.js`'deki PAYLAŞILAN üst çubuk (`renderPlanning`, GKK/ilk onay/
+    ürün kartları/siparişler/iş emirleri/program eşleme sekmelerinin HEPSİNDE aynı "Kaynak dosyadan yenile"/
+    "Excel içeri al…" düğmelerini gösterir) `gkkYazar = !admin && current.key === 'gkk' && canWrite('gkk')`
+    eklendi — yalnız GKK sekmesi açıkken, admin olmayan ama `gkk` yazma yetkisi olan biri için de `showImport`
+    true olur (diğer sekmelerde DEĞİŞMEDİ, hâlâ admin-only). **Bilinçli risk kabulü:** bu üç uç (`sources/refresh`,
+    `import`, `gkk-folder/match`) PAYLAŞILAN — admin'in aynı tek tıklaması da zaten ürün kartları/siparişleri
+    birlikte güncelliyor; `gkk` yazma yetkisi olan bir rolün bunları GKK sekmesinden tetiklemesi aynı riski taşır,
+    bu kullanıcının açık isteğiyle kabul edildi (diğer ekranlardaki "Excel içeri aktarma/klasör eşleme HER ZAMAN
+    admin" deseninin BİLİNÇLİ istisnası). Backend: `backend/auth/policy.js`'e `GET/PUT/POST /api/planning/sources*`,
+    `POST /api/planning/import`, `GET/PUT/POST /api/planning/gkk-folder*` için `'gkk'`/`'write'` kaydı eklendi
+    (önceden hiçbirine kayıtlı değildi, varsayılan reddetten admin'e düşüyordu). Testi: `policy.test.js`'teki iki
+    ilgili test güncellendi (artık admin yerine `S(m, p, 'gkk', 'write')` bekliyor). `npm test` 936/936 yeşil.
+    **Tarayıcıda gerçek, admin OLMAYAN bir "Kalite" rolüyle (yalnız `gkk`+`teknikresim` yazma) izole bir scratch
+    sunucuda uçtan uca denendi:** üç düğme de görünüyor ve tıklanınca 403 yerine beklenen pencereleri açıyor
+    ("Kaynak dosyadan yenile" boş klasör uyarısı, "Klasörden kalite raporu eşle…" penceresi + "Eşle" tıklaması
+    200 döndü); "Numara tabanı…" (admin-only, DOKUNULMADI) bu rol için doğru şekilde GÖRÜNMÜYOR.
+  - **GERÇEK HATA bulunup düzeltildi — "Düzenle"/"Sil" düğmeleri `gkk` yazma yetkisi verilen roller için hiç
+    GÖRÜNMÜYORDU (2026-12-03, kullanıcı fabrika PC'sinde kendi açtığı bir "KALİTE" rolüyle — yalnız `gkk: yazabilir`
+    — canlı bulup ekran görüntüsüyle bildirdi):** `dashboard/planning-gkk.js`'teki liste satırı Düzenle/Sil sütununu
+    hâlâ sert `isAdminRole()` ile (`admin` değişkeni) gösteriyordu — 2026-11-25'teki düzeltme yalnız "Klasörden
+    kalite raporu eşle…"/"Kaynak dosyadan yenile"/"Excel içeri al…" düğmelerini `yazabilir`e taşımıştı, bu ikisi
+    unutulmuştu. **Backend tarafı da aynı şekilde eksikti:** `PUT`/`DELETE /api/planning/gkk/:id` `policy.js`'te
+    hiç KAYITLI DEĞİLDİ, varsayılan reddetten admin'e düşüyordu — yani düğmeler görünse bile istek 403 alırdı.
+    Düzeltme: `dashboard/planning-gkk.js`'teki sütun koşulu `admin → yazabilir` oldu; `policy.js`'e
+    `[['PUT'],.../gkk/:id, 'gkk','write']` ve `[['DELETE'],.../gkk/:id, 'gkk','write']` eklendi (numara tabanı,
+    `PUT /gkk/sequence`, BİLEREK admin'de bırakıldı — idari işlem, kullanıcı bunu değiştirmedi).
+  - **Aynı oturumda, kullanıcı isteğiyle: "Düzenle" penceresinden de doğrudan PDF yükleme eklendi** ("birde kalite
+    raporlarını bu düzenle ekranından da ekleme olsun pdf yükleme") — önceden kalite raporu PDF'i yalnız
+    "Klasörden kalite raporu eşle…" (otomatik, dosya adından) ile bağlanabiliyordu, elle tek dosya yükleme ucu
+    YOKTU. `quality.js`'e `addGkkFileToRecord(id, opts, meta)` eklendi (kaydın GÜNCEL rapor numarasını kendisi
+    bulur, `addGkkFile`'ı çağırır, `filesOfGkk`/`samples.addDrawing`/`measuringDevices.addFile` ile AYNI "ekle,
+    güncel listeyi döndür" deseniyle TÜM dosyaları döner); yeni uç `POST /api/planning/gkk/:id/files?name=`
+    (gövde = ham PDF; `policy.js`'te `gkk`/`write`, `routes.js`). `dashboard/planning-gkk.js`'in `openGkkForm`'una
+    numune takip / ölçüm cihazları takip ile AYNI desen (loadFiles/uploadFiles/refreshFiles + sürükle-bırak)
+    eklendi: yalnız VAR OLAN kayıtta (yeni kayıtta henüz id yok) "Kalite raporu (PDF)" bölümü, "PDF yükle…" +
+    pencerenin herhangi bir yerine sürükle-bırak. Dosyayı **kaldırma** (`DELETE /api/planning/gkk-files/:id`)
+    BİLİNÇLİ OLARAK admin'de bırakıldı (kayıtsız → admin, geri dönüşsüz) — "Kaldır" düğmesi yalnız `isAdminRole()`
+    iken gösterilir, `gkk` yazabilen diğer roller dosyayı görür/indirir ama kaldıramaz.
+  - **Yan düzeltme (bu özelliği eklerken fark edildi):** yükleme/kaldırma işlemleri dışarıdaki liste satırının
+    "Kalite raporu" rozetini (fileCount) canlı GÜNCELLEMİYORDU (yalnız kayıt formu kaydedilince `onSaved()`
+    çağrılıyordu) — `uploadFiles`/dosya-kaldırma artık `onSaved()`'i de çağırıyor (ölçüm cihazları takip'teki
+    `onDone()` deseniyle AYNI), modal açıkken bile arkadaki satır anında güncellenir.
+  - **Testler:** `backend/planning/quality.test.js`'e `addGkkFileToRecord` birim testi (ikinci yükleme de aynı
+    kayda eklenir, olmayan kayıt 404) + mevcut HTTP testindeki "manuel yükleme ucu YOK" varsayımı gerçek
+    `POST .../gkk/:id/files` çağrısına güncellendi; `backend/auth/policy.test.js`'teki GKK testi ikiye bölündü
+    (PUT/DELETE artık `gkk`/`write`; tekil `GET /gkk/:id` hâlâ hiç yok, kayıtsız → admin kaldı — dashboard zaten
+    satırı yüklü listeden okuyor, ayrı bir GET-by-id ucu YAZILMADI). `npm test` 980/980 yeşil.
+  - **Gerçek, auth-açık bir backend sürecinde (izole scratch veritabanı, admin OLMAYAN gerçek "KALİTE" rolü/
+    "kalite1" hesabıyla, tarayıcıda) uçtan uca doğrulandı:** Düzenle/Sil satırda göründü; "Düzenle" açılınca
+    "Kalite raporu (PDF)" bölümü + "PDF yükle…" çıktı (sürükle-bırak PDF'i gerçek `DataTransfer`/`File` ile
+    simüle edilerek yüklendi — gerçek OS dosya seçici bu araçta sürülemez); gerçek `POST .../gkk/1/files` 201
+    döndü, dosya listede göründü, **arkadaki satır modal açıkken "2 dosya"ya güncellendi** (yan düzeltme
+    doğrulandı); `PUT`/`DELETE /api/planning/gkk/1` ikisi de 200 döndü (önceden 403 verirdi); `DELETE
+    /api/planning/gkk-files/1` beklendiği gibi 403 kaldı (dosya kaldırma hâlâ admin-only, doğru).
+  - **DENENMEDİ:** fabrika PC'sindeki gerçek "Kalite" rolüyle (kullanıcının kendi kurulu ortamı) yeniden deneme —
+    bu düzeltme bir sonraki installer'a girip kurulana/sunucu yeniden başlatılana kadar oradaki kopya eski
+    (hatalı) davranışı sürdürür; "PDF yükle…" ve "Kaldır" düğmelerinin gerçek tıklamayla (native dosya seçici,
+    `window.confirm()`) uçtan uca akışı (yalnız API + DOM doğrulandı).
+- **GKK kalite kontrol ONAYI (EYS.FR.006 "Giriş Kalite Kontrol Raporu", dijital, 2026-12-04, kullanıcı isteği):**
+  gelen hammaddenin tedarikçi raporu (yukarıdaki "kalite raporu PDF'i") imzasızdır; kalite ekibi ölçüp uygun
+  bulursa kâğıdı imzalayıp taratıyordu — bu akış artık EYS.FR.006'nın kendisini dijital doldurarak yapılıyor.
+  GKK listesine yeni bir **"Kalite kontrol onayı"** sütunu (durum çipi + onaylayan adı) ve her satırda
+  **"Raporu onayla…"/"Onayı düzenle…"** düğmesi eklendi (`gkk` ekranına yazabilen her role açık, okuma herkese —
+  GKK'nin kendi yetkisiyle BİREBİR aynı). Form `backend/planning/gkk-tolerance.js`'teki SAF yardımcılarla kurulur:
+  - **EYS.TL.001 "Giriş Kalite Kontrol Talimatı"** (kullanıcının verdiği referans PDF) kodda sabit bir tablo:
+    şekil (yuvarlak/altıköşe/sekizköşe) × çubuk/boru × ölçü aralığı (>6≤30 / >30≤120 mm) → dış ölçü toleransı
+    (+ boru ise iç çap toleransı, her iki aralıkta da sabit ±0,3). 5 kriter satırı HER kayıtta SABİT (gerçek
+    EYS.FR.006 örneklerinin hepsinde aynı): **Dış Çap/Dış AA Ölçüsü** (satır adı şekle göre değişir — yuvarlakta
+    "Dış Çap", altıköşe/sekizköşede "Dış AA Ölçüsü", gerçek 3 örnek raporla doğrulandı) ve **İç Çap** nominal+
+    tolerans ile OTOMATİK karşılaştırılır (`measure.js`'teki AYNI `evaluate()`, "Ölçü Kontrolü" ile BİREBİR aynı
+    mekanik — kullanıcının açık isteği); **Et Kalınlık Farkı/Görsel-Yüzey/Sertifika Kontrolü** nitel (kalite
+    kişisinin kendi OK/RET kararı — gerçek örnek raporların hepsinde bu üç satır da sayısal değil "OK" yazısıyla
+    doldurulmuştu, dijital form bunu birebir izliyor).
+  - **Hammadde cinsi metninden (`gkk.js#parseMaterial`, zaten var olan eşleme ayrıştırıcısı — yeni bir ayrıştırıcı
+    YAZILMADI) şekil + ölçü otomatik çözülür, istenen değer/tolerans EYS.TL.001'den ÖNERİLİR** (kullanıcı kararı:
+    "otomatik, EYS.TL.001 tablosundan"); **çubuk/boru İSE kullanıcının kendi seçimidir** (kullanıcı kararı: metinden
+    tahmin edilmez, "SK46 X 27" gibi ikinci bir ölçü olsa bile — yanlış tahmin yanlış toleransa yol açardı), seçim
+    değişince yalnız 1. ve 2. satırın nominal/tolerans alanları yeniden önerilir, bulunan/cihaz/açıklama KORUNUR.
+    **Öneri her zaman ELLE DEĞİŞTİRİLEBİLİR** (talimatın kendi notu: "tedarikçiye özel tolerans bildirilmişse o
+    tolerans uygulanır" — gerçek bir örnekte de görüldü: sekizköşe boru >30 için tablo "+0 -0,3" derken bir
+    tedarikçi raporunda "±0,5" kullanılmıştı).
+  - **Parti kontrol sonucu (Kabul/Ret/Şartlı Kabul) HER ZAMAN insan kararı**, satır sonuçlarından otomatik
+    türetilmez (talimatın "tüm ölçümler ve görsel kontroller kalite kontrol yetkilisi tarafından yapılır" kuralı).
+    GKK listesindeki "onaylı" durumu **Kabul VEYA Şartlı Kabul** demektir (kullanıcı kararı; `isApproved`); Kabul/
+    Şartlı Kabul seçiliyken **onaylayan adı zorunludur** (`#approvalFields`, sunucu reddeder), Ret'te zorunlu değil.
+  - **Bir GKK kaydının en çok bir onayı olur** (`gkk_approvals` tablosu, `gkk_id` UNIQUE, upsert — "Onayla" ve
+    "Onayı düzenle" aynı forma/uca gider); GKK kaydı silinince bağlı onay da silinir (`gkkDelete` içinde).
+  - **Basılabilir form** (kullanıcı kararı: "evet, basılabilir form da olsun"): EYS.FR.006'nın kâğıt düzeninde,
+    projenin diğer formlarıyla (GKK/numune/hurda listesi, ölçü föyü) AYNI desen — HTML + `printModal()`, PDF
+    üretilmiyor (yalnız iş emri formu, arka sayfalarla birleştirme gerektiği için PDF üretiyor; burada gerek yok).
+    Kalite raporu PDF'i (tedarikçi sertifikası) zaten varsa VE onaylanmışsa, o dosyayı açan pencerede de
+    **"<onaylayan> tarafından <kabul/ret/şartlı kabul> olarak onaylandı."** notu görünür (kullanıcının "o kalite
+    raporu PDF'i vardı ya, orada da görünsün" isteği).
+  - **Dosyalar:** `backend/planning/gkk-tolerance.js` (yeni, SAF: tablo, `suggestCriteria`, `evaluateFound`,
+    `normalizeCriteria`, `criteriaView`, `isApproved`), `quality-db.js` (`gkk_approvals` tablosu + CRUD),
+    `quality.js` (`suggestGkkApproval`/`getGkkApproval`/`saveGkkApproval`), `routes.js`, `dashboard/planning-gkk.js`
+    (liste sütunu+düğme, `openGkkApprovalDialog`, basılabilir form). Yeni uçlar: `GET /api/planning/gkk/:id/approval`
+    · `GET .../approval/suggest?boruCubuk=` · `PUT .../approval` (okuma herkese, kaydetme `gkk` yazabilen role).
+  - **Testler:** `backend/planning/gkk-tolerance.test.js` (8, EYS.TL.001 tablosu + gerçek 3 örnek raporla kalibre
+    edilmiş sayılar — YUV18-PB2 ±0,2, AA24-PB3 +0/-0,2, SK46x27-602N'nin İÇ ÇAP toleransı ±0,3 tablo ile TAM
+    örtüşüyor) + `quality.test.js`'e 3 yeni test (öneri/kaydet/üzerine yaz/onaylayan zorunluluğu/tedarikçiye özel
+    tolerans override'ı, HTTP uçtan uca) + `policy.test.js`. `npm test` 1008/1008 yeşil.
+  - **Tarayıcıda gerçek sunucuya (izole, AUTH_DISABLED) karşı UÇTAN UCA doğrulandı:** gerçek YUV18-PB2 kaydında
+    öneri (18, ±0,2) birebir gerçek rapordaki değerle çıktı; bulunan 17,88-17,90 girilince satır sonucu canlı
+    "✓ OK" oldu; Kabul + onaylayan "Ceren Özyurt" ile kaydedilince liste "✓ Kabul / Ceren Özyurt" gösterdi; basılan
+    form önizlemesi EYS.FR.006 düzeninde doğru çıktı; bir kalite raporu PDF'i yüklenip satıra basılınca "Ceren
+    Özyurt tarafından kabul olarak onaylandı." notu PDF bağlantısının üstünde göründü; GERÇEK SK46x27-602N kaydında
+    "Dış AA Ölçüsü" etiketi + öneri (46, +0/-0,3) doğru çıktı, "Boru" seçilince İç Çap otomatik 27 + ±0,3 oldu
+    (dış ölçü dokunulmadan kaldı).
+  - **DENENMEDİ:** gerçek yazıcıdan A4 baskı ve kâğıt EYS.FR.006 ile yan yana karşılaştırma; fabrika PC'sinde
+    gerçek kullanım; dördüncü gerçek örnek dosyanın (`GK26.438 - AA36 X 18 - PB3.xlsx`, modern format) yalnızca
+    YAPISI doğrulandı (aynı EYS.FR.006 düzeni) — kendisi sisteme hiç yüklenmedi.
+- **GKK kalite kontrol onayı: dört küçük düzeltme/ekleme (2026-12-04, aynı gün, kullanıcı isteği):**
+  1. **DÜZELTME — satır 1'in adı artık HER ŞEKİLDE "Dış Çap Ölçüsü"**, yukarıdaki "şekle göre değişir (yuvarlakta
+     "Dış Çap", altıköşe/sekizköşede "Dış AA Ölçüsü")" davranışı kaldırıldı — kullanıcı bunun kafa karıştırdığını
+     belirtti. `gkk-tolerance.js` `outerLabel()`/`criteriaName()` artık `shape` parametresini kullanmaz (geriye
+     dönük uyumluluk için hâlâ kabul eder, yoksayar).
+  2. **"İrsaliye no" alanı tamamen kaldırıldı** ("yazılmıyor, kalkacak") — `gkk_approvals` şemasından (yeni DB'de
+     sütun hiç açılmaz; eski DB'lerde kullanılmayan ölü sütun kalır, zorla bir ALTER/migrasyon YAPILMADI — tablo
+     yeni/düşük riskli), `#approvalFields`'tan, formdan ve basılan EYS.FR.006 görünümünden.
+  3. **Klasörden ÖĞRENİLMİŞ tolerans** ("bu ölçü aralıkları... hammadde cinsi fieldına yazılan ile eşli... onları
+     otomatik olarak aralıkları yazacak şekilde yapabilir miyiz... bir seferlik bir eşleme yapsak... düzenlenebilir
+     olsunlar"): "Klasörden kalite raporu eşle…" (`gkk-folder.js`, PDF eşlemesinin AYNI buton/klasörü — yeni bir
+     paralel ekran AÇILMADI) artık aynı klasördeki **.xlsx EYS.FR.006 dosyalarını da** tarar. Dosya eşlemesi
+     PDF'lerle AYNI yöntemle (dosya adındaki GK rapor numarası → `gkk_reports` kaydı, `findGkNoIn`) — "material"
+     (hammadde cinsi) sayfanın İÇİNDEN okunmaz, eşleşen kaydın KENDİ `material` alanından gelir (sayfa içindeki
+     bir hücre konumu tahmin etmeye gerek kalmaz). `gkk-tolerance.js#parseGkkReportSheet(rows)`: gerçek 4 örnek
+     dosyada (önceki oturumda) empirik olarak doğrulanmış sabit yerleşimi okur ("KONTROL KRİTERLERİ" metnini
+     taşıyan satır ÇAPA, NO=1 çapa+2, NO=2 çapa+3; sütunlar 0=NO,1=kriter,3=istenen değer,4=istenen tolerans
+     — `parseToleransText`: "±0,2" simetrik, "+0 -0,3" ayrı işaretli, boş/"--" → ikisi de null —,5=en düşük,
+     6=en yüksek,7=cihaz,8=sonuç,9=açıklama). Yeni tablo **`gkk_learned_tolerance`** (`material_key` PRIMARY KEY,
+     `quality-db.js`); `suggestCriteria(materialText, boruCubuk, learned)`'e üçüncü, isteğe bağlı parametre —
+     öğrenilen tolerans (varsa) EYS.TL.001 tablosundan hesaplanana ÖNCELİKLİDİR, **yalnız tolerans (alt/üst)
+     değişir, İSTENEN DEĞER (nominal) her zaman hammadde metninden gelir** (o belirsiz değil, öğrenmeye gerek yok).
+     **PDF eşlemesinden FARKLI: tek seferlik DEĞİL, HER taramada tazelenir** (upsert) — Excel dosyası düzeltilip
+     klasöre tekrar konursa bir dahaki taramada güncel değer öğrenilir. Eski **`.xls` (OLE2) dosyaları projenin
+     bağımsız `.xlsx` okuyucusuyla (xlsx-read.js) HİÇ OKUNAMAZ** — tarama onları hiç açmaya çalışmaz, yalnız
+     "eski biçim, atlandı" diye bilgi amaçlı sayar. `suggestGkkApproval` yanıtına `learnedFrom` (kaynak dosya adı,
+     yoksa `null`) eklendi; `openGkkApprovalDialog` (dashboard) bunu bir ipucu satırıyla gösterir ("… dosyasında
+     daha önce gerçekte kullanılmış toleranstan önerildi") — **öneri HER ZAMAN elle değiştirilebilir kalır**,
+     kullanıcının "düzenlenebilir olsunlar" isteği bozulmadı.
+  4. **PDF damgalama** ("bu rapor onaylanınca o yüklenen pdfnin üst kısmına kontrol edildi yazısını da gk
+     numarasını yazabilir miyiz ilk sayfanın en üst kısmına... sol üstte olacak en üst"): `saveGkkApproval`
+     kabul/şartlı kabul ile kaydedilince, o rapor numarasına bağlı **henüz damgalanmamış** kalite raporu PDF'lerinin
+     **sayfa 1'ine** "Kontrol edildi" + GK numarasını SOL ÜST köşeye damgalar (`backend/pdf-merge.js#stampFirstPage`,
+     yeni — `mergePdfs`'in SAYFA-KOPYALAMA desenini kullanır, orijinal içerik akışı HİÇ değiştirilmez/yeniden
+     sıkıştırılmaz: damga yalnız `/Contents` dizisinin SONUNA eklenen YENİ bir akıştır). Standart Helvetica-Bold +
+     WinAnsiEncoding (metin bilerek yalnız ASCII: "Kontrol edildi" + GK numarası, Türkçe'ye özgü harf yok;
+     `wo-form-pdf.js`'teki Differences tablosu GEREKMEDİ) — yine de olası Türkçe karakter sessizce '?' olur,
+     patlamaz. Sayfanın `/Resources/Font` alt sözlüğüne YENİ bir font girdisi (çakışmayan bir anahtarla, ör.
+     `/GkkStamp`) eklenir; orijinal font/kaynaklar (varsa indirect/Ref olsalar bile) AYNEN korunur — bir yer
+     tutucu (Symbol) tekniğiyle Writer'ın genel `copy()`/Ref-çevirme mekanizması bozulmadan kullanıldı (detaylı
+     gerekçe kod yorumunda). **Bir kez damgalanır**: `gkk_files.stamped` bayrağı (yeni sütun, eski DB'ye
+     `ALTER TABLE ADD COLUMN` ile eklenir) — tekrar "Onayı düzenle" ile kaydetmek dosyayı İKİNCİ KEZ damgalamaz
+     (dosya bayt bayt AYNI kalır). Damgalama BAŞARISIZ olsa bile (bozuk/özel bir PDF) onay kaydı etkilenmez
+     (try/catch; dosya bir sonraki onayda yeniden denenir). RET edilince damgalanmaz.
+  - **Dosyalar:** `gkk-tolerance.js` (`parseToleransText`, `parseGkkReportSheet`, `suggestCriteria`'nın 3. parametresi),
+    `quality-db.js` (`gkk_learned_tolerance` tablosu + CRUD, `gkk_files.stamped` + migrasyon, `gkkFilesUnstamped`/
+    `gkkFileReplaceContent`, `irsaliye_no` kaldırıldı), `quality.js` (`suggestGkkApproval`→`learnedFrom`,
+    `saveGkkApproval`→`#stampGkkFiles`, `#approvalFields`'tan `irsaliyeNo` kaldırıldı), `backend/pdf-merge.js`
+    (`stampFirstPage`), `gkk-folder.js` (`.xlsx`/`.xls` de taranır, `#learnTolerances`, `#findReportFor` ortak
+    yardımcıya çıkarıldı), `dashboard/planning-gkk.js` (İrsaliye no alanı kaldırıldı, "öğrenildi" ipucu),
+    `dashboard/planning-gkk-folder.js` (tolerans öğrenme sonuçları gösterimi).
+  - **Testler:** `gkk-tolerance.test.js`'e 5 yeni test (ad artık sabit, `parseToleransText` tüm biçimler,
+    `parseGkkReportSheet` gerçek yerleşimle, `suggestCriteria`'nın öğrenilen tolerans önceliği + nominal'a
+    dokunmaması) + `pdf-merge.test.js`'e 5 yeni test (`stampFirstPage`: orijinal içerik aynen kalır/diğer
+    sayfalar etkilenmez, ortak nesneler korunur, sol üst konumlama, yeniden damgalamanın güvenli olması,
+    Türkçe karakterin '?' olması + boş metnin reddi) + `quality.test.js`'e 2 yeni test (öğrenilen tolerans
+    `learnedFrom` ile, kabul/ret'te damgalama + bir kez damgalama) + `gkk-folder.test.js`'e 4 yeni test
+    (.xlsx öğrenme + aynı rapor nosunu paylaşan HER hammadde, .xls atlanır, her taramada tazelenme, eşleşmeyen/
+    okunamayan .xlsx). `npm test` 1022/1022 yeşil.
+  - **Tarayıcıda gerçek sunucuya (AUTH_DISABLED) karşı UÇTAN UCA doğrulandı:** "Dış Çap Ölçüsü" etiketi ve
+    İrsaliye no alanının yokluğu görsel olarak doğrulandı; gerçek bir `.xlsx` dosyası (±0,6 tolerans, tablo
+    değeri ±0,2'den FARKLI) klasöre konup "Eşle" ile öğrenildi, onay ekranı GERÇEKTEN ±0,6 önerdi + "…dosyasında
+    daha önce gerçekte kullanılmış toleranstan önerildi" ipucunu gösterdi; Kabul edilip kaydedilince GERÇEK
+    (önceki oturumdan kalan) kalite raporu PDF'i damgalandı — indirilen dosyanın ham baytlarında "Kontrol edildi"
+    ve "GK26.002" metinleri, `/Helvetica-Bold` fontu ve `Tm` konumunun (24, 807) MediaBox'ın (595×842) SOL ÜST
+    köşesine karşılık geldiği doğrulandı; AYNI onayı tekrar (değişiklik yapmadan) kaydetmek dosyayı bayt bayt
+    AYNI bıraktı (ikinci kez damgalanmadı). Test kaydı ve klasöre konan sentetik `.xlsx` dosyası temizlendi.
+  - **DENENMEDİ:** gerçek yazıcıdan A4 baskıda damganın görünürlüğü/konumu (yalnız ham PDF baytlarıyla ve
+    ekran/PDF görüntüleyicide doğrulanmadı — bu turda yalnız bayt-düzeyinde); gerçek, fabrikadaki EYS.FR.006
+    .xlsx dosyalarının klasöre konup toplu öğrenilmesi (yalnız sentetik dosyayla denendi); `.xls` (eski biçim)
+    gerçek bir dosyayla (yalnız rastgele baytlarla "atlandı" sayıldığı doğrulandı, gerçek eski bir Excel
+    dosyasıyla değil).
 - **İlk onay raporu (EYS.FR.013, sekme "İlk onay raporu"):** ilk parça üretilip ölçülünce numara alınır: `İ{yy}-{sıra, en az 3 hane}` (`İ26-1281`). Kayıt: kod, ürün kodu, GK kodu (iş emrindeki GKK rapor no), iş emri no, tarih, operatör, CNC no (`first-approval.js`).
   **Numara alma operatör + yönetici** (Tezgah başında "İlk onay numarası al", iş emrini düzenle penceresinde "Numara al…", sekmede "İş emrinden numara al…"): sunucu numarayı iş emrinin "ilk onay rapor no" alanına da yazar; o iş emri için daha önce numara verilmişse uyarır ve yalnız `again` ile yeni numara verir
   (ör. takım/ayar değişimi sonrası yeniden onay). Düzeltme/silme/elle kayıt/numara tabanı **yönetici**. Sıradaki numara = en büyük sıra ile taban; içeri alma tabanı `max(doluların en büyüğü, ilk boş basılı kod − 1)` yapar (kâğıtta önceden basılmış boş kodlar kayıt değildir).
@@ -1363,7 +1886,7 @@ problemi (klasik paralel makine çizelgeleme), **yapay öğrenme modeli DEĞİL*
   her ürün tanıtım kartı kendi föyünü açar. Ölçümler `measurements` tablosunda kalıcıdır (iş emrine bağlı). Uçlar: `GET /api/planning/measure-reports?q=` · `GET /work-orders/:no/measure-report` · `GET /crates/:id/sheet`.
 - **İş emirleri ekranı:** satıra basınca FORM açılır, "Form" düğmesinin yerine **"Düzenle"** vardır (form penceresinde de "Düzenle…" var); izleyicide ve operatörde yeni/başlat/bitir/düzenle yok (yalnız liste + form).
 - **Tezgah başında "İş emri formu" düğmesi** (üretimdeki iş emri kartında, bekleyen iş emirlerinde "Form", son biten iş emrinde): herkes (izleyici, operatör, yönetici) formu + resimleri açar ve basar.
-- **Dosyalar:** `backend/pdf-merge.js`, `backend/planning/wo-form-pdf.js` (iş emri formu PDF'i), `backend/planning/{errors,gkk,first-approval,quality-db,quality}.js` (`Quality`: GKK + ilk onay + resim; `Planning.quality`) ; `dashboard/planning-{gkk,approvals,drawings,reports,tabs}.js`; `planning-common.js` (rol yardımcıları `planningRole/isViewer/isAdminRole`, `printModal`, `openListPrint`). Yeni dashboard dosyaları `server.js` `STATIC_FILES`'ta.
+- **Dosyalar:** `backend/pdf-merge.js`, `backend/planning/wo-form-pdf.js` (iş emri formu PDF'i), `backend/planning/{errors,gkk,gkk-tolerance,first-approval,quality-db,quality}.js` (`Quality`: GKK + GKK kalite kontrol onayı (EYS.FR.006, dijital, tolerans hesabı `gkk-tolerance.js`'te) + ilk onay + resim; `Planning.quality`) ; `dashboard/planning-{gkk,approvals,drawings,reports,tabs}.js`; `planning-common.js` (rol yardımcıları `planningRole/isViewer/isAdminRole`, `printModal`, `openListPrint`). Yeni dashboard dosyaları `server.js` `STATIC_FILES`'ta.
   Veritabanı: `planlama.db` yeni tablolar `gkk_reports`, `first_approvals`, `counters`, `drawing_files`, `wo_drawings` ve `products.measure_plan(_at)` (eski veritabanları açılışta genişler). **Yedeklenmesi gerekenler artık bu tabloları da içerir (`planlama.db`).**
 - **Doğrulama:** `npm test` 377 test (yeni: `gkk.test.js` 8, `quality.test.js` 11, `pdf-merge.test.js` 13, `wo-form-pdf.test.js` 7; `policy`/`e2e`/`apps` testleri izleyici ve operatör sınırlarıyla güncellendi). Girişli demo'da (yönetici/izleyici/operatör hesapları; kullanıcının iki Excel formu + sentetik resim PDF'leri) tarayıcıda denendi: form + arka sayfa birleşik PDF, GKK seçimi
   (`HM614.AA24.00XYU13.00` → `AA24 X 13 - PB3` tam eşleşme) ve kaydı, ilk onay numarası alma (operatör), ürün ve iş emri ölçü planı (3/4/5 ölçü), ölçü raporu (tolerans dışı işareti), liste yazdırma önizlemesi, izleyici/operatör düğme ve uç sınırları.
@@ -1770,8 +2293,22 @@ Mikro'da (kullanıcı tarafından) yeni bir depo açıldı: **KARANTİNA DEPO (d
 HURDA DEPO (dep_no=3) zaten vardı (bkz. §6 "Bitmiş ürün depo akışı"). Hurda Girişi artık bunu kullanıyor:
 - **Karantina kaydı bir iş emrine bağlanabilir** (`quarantine_entries.wo_no`, yeni sütun): giriş formunda **İş emri**
   alanı — `planning-shop.js`'in "Başka iş emri başlat…" seçicisiyle AYNI desen (arama + seç), yalnız `status=uretimde-bitti`
-  (yeni filtre, `listWorkOrders`) ile süzülür. Seçilince boş olan `productLabel`/`stockCode`/`customerCode` otomatik dolar
-  (dolu alana dokunulmaz); iş emri geçmişine "karantinaya bağlandı" notu düşer.
+  (yeni filtre, `listWorkOrders`) ile süzülür. Seçilince boş olan `productLabel`/`stockCode`/`customerCode`/`customer`
+  otomatik dolar (dolu alana dokunulmaz); iş emri geçmişine "karantinaya bağlandı" notu düşer.
+  **DÜZELTME (2026-11-25, kullanıcı bulgusu: "iş emri seçince müşteri de gelsin"):** `customer` (Müşteri — iş
+  emrinin GERÇEK müşteri ADI, `work_orders.customer`; `customerCode` müşteri ÜRÜN KODUDUR, ayrı alan) o güne kadar
+  otomatik doldurma listesinde HİÇ YOKTU — `dashboard/planning-hurda.js`'teki iş emri seçici (`pick-wo` olayı) yalnız
+  `productLabel`/`stockCode`/`customerCode` için `autoFill.x = picked.x` satırı yazıyordu, `customer` için YAZILMAMIŞ
+  (gerçek bir eksiklik, kopyala-yapıştırırken atlanmış). `GET /api/planning/work-orders` (iş emri seçicinin kullandığı
+  liste ucu) zaten HER ZAMAN `.customer` alanını taşıyordu (`#woOut`, planning-db.js) — veri hazırdı, yalnız
+  kullanılmıyordu. Düzeltme tek satır: `if (!v('customer') && picked.customer) autoFill.customer = picked.customer;`
+  (üç kardeşiyle BİREBİR AYNI desen). Bir siparişten açılan iş emrinde `customer` dolu gelir (sipariş satırının
+  müşterisi); siparişsiz/numune iş emrinde boş kalır (o zaman "Müşteri" eskisi gibi elle girilir). Testi: ayrı bir
+  `Planning` örneğiyle `createWorkOrder({lineId})`'in döndürdüğü nesnenin `.customer` taşıdığı doğrulandı (saf JS
+  mantığı, HTTP/backend hiç değişmedi — yalnız dashboard'daki eksik satır eklendi). **Tarayıcıda gerçek bir iş
+  emriyle UÇTAN UCA denenmedi** (gerçek bir sipariş satırından iş emri açmak bu oturumda kurulum maliyeti yüksekti);
+  doğrulama kod incelemesi + API'nin `.customer` alanını gerçekten döndürdüğünün izole bir Node betiğiyle
+  teyidiyle yapıldı.
 - **Miktar (`batchQty`, EYS.LS.018'den beri var olan "parti miktarı" alanı — YENİ bir alan İCAT EDİLMEDİ) genelde giriş
   anında bilinmiyor** (kasa sonradan tartılıyor): boş bırakılıp sonradan "Düzenle"den girilebilir. Bir iş emrine bağlı
   kayıtta `batchQty` ilk kez ya da farklı bir değere gelince (1) iş emri geçmişine not düşer, (2) Mikro **KARANTİNA DEPO
@@ -1818,6 +2355,381 @@ HURDA DEPO (dep_no=3) zaten vardı (bkz. §6 "Bitmiş ürün depo akışı"). Hu
   olduğu gibi `MIKRO_WRITE_ENABLED`+`PRODUCT_DEPOT_ENABLED` açık bir ortamda ilk gerçek deneme yönetici ile birlikte
   yapılmalı); "Hurda deposu" sekmesinin gerçek verilerle görünümü; bir iş emrine birden fazla karantina kaydı bağlıyken
   gerçek fabrika kullanımı (yalnız testle sınandı).
+
+### Hammadde sayımı — fiziksel sayım Excel'i → onay → Mikro stok virman fişi (2026-11-30, kullanıcı isteği, fabrika PC'sinden)
+
+"Bugün sayım yapacaklar" — Hammadde ekranının "Depo stoğu" sekmesi o güne kadar yalnız **Kaynak klasöründen** gelen
+periyodik bir Mikro Excel görüntüsünü gösteriyordu (`material_stock`, salt bilgi), canlı yazma yoktu. Kullanıcının
+isteği: fiziksel sayımın Excel dosyasını bu ekrana aktarmak, **Siparişler/Yeni siparişler ekranındaki gibi** (yükle →
+taslak → onayla) gözden geçirip onaylamak, sonra Mikro'ya yazmak — "bu sayfadan o hammaddeden ne kadar var
+görebilecekler, Mikro'da anlık tutulursa."
+
+- **Yeni sekme: "Sayım"** (Hammadde ekranında, Depo stoğu ile Karantina arasında). `backend/planning/stock-count.js`
+  (`StockCount`, tablolar `stock_count_batches`/`stock_count_lines`) — **incoming-orders.js'in "göster-onayla"
+  deseninin BİREBİR AYNISI**: Excel yüklenince hiçbir şey Mikro'ya yazılmaz, yalnız TASLAK satırlar çıkar; admin
+  satır satır (ya da tam eşleşenleri toplu) onaylar/reddeder; onaylı bir satır ayrıca "Mikro'ya gönder…" ile
+  **tek tek** gönderilir (farklı hammaddeler farklı stok kodu/yön/kg taşıdığı için siparişteki gibi TEK evrakta
+  birleştirilemez — her satır kendi stok virman fişi, `mikroStock.previewVirman`/`send`, hammaddenin kendi KANITLI
+  yazma yolu, bkz. mikro-stock.js). "Onaylı N farkı tümünü gönder…" bulk eylemi de var (sırayla, biri başarısız
+  olursa diğerlerini durdurmaz).
+- **Karşılaştırma tabanı `material_stock`'un KENDİSİ** (Kaynak klasöründen gelen son Mikro görüntüsü) — yeni bir
+  "canlı Mikro stok okuma" SQL'i İCAT EDİLMEDİ (Mikro'nun "Fiili Stok" sorgusunun tek depo mu toplam mı olduğu hâlâ
+  belirsiz, bkz. §3). Fark = sayılan − bilinen; `diffKg>0` GİREN, `<0` ÇIKAN virman. **Bilinen taban GÜNCEL
+  OLMAYABİLİR** (yalnız en son "Kaynak dosyadan yenile" anı) — her satırda `knownAt` gösterilir, göndermeden önce
+  admin tazeliğini kontrol etmeli.
+- **Eşleme ÖNCE tam Mikro stok kodu, yoksa `materialKey`** (Türkçe/büyük-küçük harf katlamalı); birden fazla FARKLI
+  stok koduna düşerse (iki ayrı Mikro kartı aynı anahtara katlanıyor) **'belirsiz' sayılır, ASLA rastgele biri
+  seçilmez** (CLAUDE.md'nin "asla belirsizken tahmin etme" ilkesi, testle de sınandı). Eşleşmeyen/belirsiz satır
+  Mikro'da canlı arama (`mikroStock.searchMaterials`, "Depolar arası sevkiyat" penceresiyle AYNI uç) ile elle bir
+  stok koduna bağlanıp onaylanabilir — ama yalnız `material_stock`'ta KAYITLI bir kodla (tamamen yeni, hiç
+  görülmemiş bir hammadde için bilinen taban yoktur, 0 VARSAYILMAZ: önce "Kaynak dosyadan yenile" gerekir).
+- **Depo SEÇİLİR, VARSAYILMAZ:** fiziksel sayımın hangi depoda yapıldığını yalnız admin bilir; yükleme penceresinde
+  depo (`mikroStock.listDepots()`, canlı liste) ZORUNLU seçilir, hiçbir regex-guess yok.
+- **Başarılı gönderimden HEMEN SONRA `material_stock` sayılan değere güncellenir** (`PlanningDb.setMaterialStockOnHand`,
+  YENİ, tekil bir UPSERT — `replaceMaterialStock`'un TAM DEĞİŞTİRME/silme davranışından BİLEREK AYRI, yalnız o
+  satırı dokunur) — "Depo stoğu" sekmesi bir sonraki Kaynak dosyası yenilemesini beklemeden GÜNCEL kg'ı gösterir;
+  kullanıcının asıl isteği buydu.
+- **"Sayılan miktar" Excel'den okurken `packing-specs.js`'teki "KOLİ AĞIRLIĞI" hatasının AYNISINA düşülmesin diye**
+  (`readXlsx`'ten gerçek sayısal hücreler NOKTA-ONDALIK METİN gelir, "." ASLA binlik ayracı değildir) özel bir
+  `countedKgFromXlsx` yazıldı (yalnız "," → "." çevirir, "." hiç dokunulmaz; 0 KABUL EDİLİR — stoğu tükenmiş bir
+  hammadde gerçek bir sayım sonucudur).
+- **Gerçek sayım dosyasının başlıkları DOĞRULANDI (2026-11-30, kullanıcı gerçek bir Excel ekledi — "Stok Listesi"
+  sayfası, Mikro'nun genel amaçlı envanter raporu görünümünde):** gerçek başlık satırı **`Stok Kodu` / `ADET` /
+  `HESABI` / `BİRİM FİYAT` / `TOPLAM TUTAR`** — ad sütunu YOK. `ADET` o güne kadar aday listesinde hiç yoktu
+  (`findStockCountHeader` yalnız "Sayılan Miktar"/"Miktar"/"Fiili Stok" gibi tahmini adlar arıyordu), bu yüzden
+  gerçek dosya hiç tanınmıyordu — eklendi (`QTY_KEYS`'in EN SONUNA, en düşük öncelik: daha özgül bir başlık varsa
+  o önce denenir). **İkinci gerçek sorun: sayfanın en altında bir `Toplam` özet satırı var** (`["Toplam","",
+  "29196.85","","0"]`) — kod sütunu dolu olduğu için eski "tamamen boş satır atla" kontrolü bunu atlamıyor, veri
+  satırı gibi içeri alınıyordu (eşleşmeyen, countedKg=null bir "hayalet" satır). `TOTAL_ROW_KEY='TOPLAM'` ile
+  (`headerKey` katlamalı, büyük/küçük harf ve kenar boşluğundan bağımsız) bu satır artık ATLANIR.
+  **Birim netleşmedi** (dosyada "KG" yazmıyor, sütun adı yalnız "ADET"): sistemin yerleşik kg-tabanlı Mikro virman
+  mekanizması (`previewVirman({kg})`, hammaddede zaten kanıtlı) DEĞİŞTİRİLMEDİ — "ADET" sütunu `countedKg` olarak
+  okunmaya devam ediyor; gönderilecek miktar her satırda "Mikro'ya gönder…" önizlemesinde görülüyor, onaydan önce
+  yanlışsa elle düzeltilebilir (`updateLine`), hiçbir şey otomatik gitmiyor.
+
+**GERÇEK HATA bulunup düzeltildi — "ADET" aslında kg DEĞİL, çubuk/parça SAYISIYMIŞ; gerçek kg "HESABI" sütununda
+(2026-12-01, kullanıcı fabrika PC'sinde gerçek bir sayım dosyasıyla bulup bildirdi: "bak şimdi sayılan kg yerinde
+adet çubuk sayısı yazıyor, kg bir yan sütunda, kayma var"):** yukarıdaki "birim netleşmedi" belirsizliği YANLIŞ
+yönde çözülmüştü. Kullanıcının attığı gerçek dosyayla (`Yeni Microsoft Excel Çalışma Sayfası.xlsx`) doğrudan
+`readXlsx` ile doğrulandı: satır `["HM602.AA36.00xYU20.00","42","889.14",...]` — **`ADET`=42 bir ÇUBUK SAYISI**
+(kaç parça sayıldığı), **`HESABI`=889,14 GERÇEK kg'dır** (o çubukların hesaplanan toplam ağırlığı). Sistem o güne
+kadar "ADET"i (42) `countedKg` olarak gönderiyordu — gerçek kg'ın (889,14) **~21 katı küçük**, yanlış bir değer.
+Daha vahim bir örnek aynı gerçek dosyada bulundu: `HM617.YU36.00XYU18.00 TAVLI` için ADET=63 (önceki oturumda
+"sayılan kg: 63" diye ekrana yansımış ve kullanıcıyla konuşulmuştu) ama gerçek HESABI = **1.404,9 kg** — ~22 kat
+fark (bkz. yukarıdaki "DÜZELTME" notu, gerçek Mikro'ya atılan bir GİRİŞ virmanının bu yanlış sayıya dayanarak
+planlandığı an).
+- **Düzeltme:** `QTY_KEYS`'ten (`stock-count.js`) `'ADET'` TAMAMEN ÇIKARILDI (asla kg anlamına gelmediği için bir
+  dahaki gerçek dosyada da yanlış seçilmesin diye — fallback olarak bile bırakılmadı: HESABI/benzeri bir kg sütunu
+  yoksa dosya artık AÇIKÇA reddedilir, sessizce yanlış okunmaz) ve **`'HESABI'`** eklendi (`SAYILANMIKTARKG` ailesi
+  ve `MIKTARKG`'den sonra, generic `FIILIMIKTAR`/`MIKTAR`/`STOK`'tan önce — bu şirketin kendi, az rastlanır ama artık
+  KANITLI terimi). Hata mesajı da güncellendi ("ADET kabul edilmez, o çubuk/parça sayısıdır, kg değil").
+- **Testler güncellendi** (`stock-count.test.js`): `findStockCountHeader` testi artık `qtyCol:2` (HESABI) bekliyor,
+  `ADET` (index 1) ASLA seçilmemeli; uçtan uca test GERÇEK dosyadan alınan satırlarla yeniden yazıldı (HM614.AA12.00:
+  ADET=195/HESABI=637.65 → `countedKg:637.65`; gerçek dosyada görülen "ADET boş, HESABI='0'" deseni → `countedKg:0`,
+  GERÇEK sıfır, null DEĞİL; gerçek dosyadaki satır 73 — "(1M)" sonekli, ADET=9 ama HESABI GERÇEKTEN boş → `countedKg:
+  null`, ADET'e hiç düşülmez); yeni bir test, yalnız "ADET" başlığı olan (hiç HESABI/kg sütunu olmayan) bir dosyanın
+  artık REDDEDİLDİĞİNİ doğruluyor. `npm test` 975/975 yeşil. **Gerçek dosyanın kendisiyle (`Planning.stockCount.
+  importXlsx`, production kod yolu) yeniden doğrulandı:** `HM602.AA36.00xYU20.00` artık `889.14` (42 değil),
+  `HM617.YU36.00XYU18.00 TAVLI` artık `1404.9` (63 değil); 114 satırın 1'i `null` (gerçek boş HESABI), 39'u gerçek
+  `0`. **Tarayıcıda uçtan uca denenmedi** (saf arka uç sütun seçimi, gerçek dosyayla production import fonksiyonu
+  üzerinden doğrulandı — ekran değişmedi).
+- **Pratik sonuç:** bu tarihten ÖNCE yüklenmiş sayım dosyaları (ve onlardan türeyen "bekliyor" satırlar, varsa) hâlâ
+  ESKİ (yanlış, ADET tabanlı) `countedKg` değerlerini taşıyor olabilir — düzeltme yalnız YENİ yüklemeleri kapsar;
+  kullanıcı aynı dosyayı tekrar yüklerse (yeni bir batch açılır, eskisi silinmez) doğru kg'larla yeni bir sayım
+  oluşur; eski, yanlış sayılı batch'ler elle fark edilip reddedilmeli/yok sayılmalı.
+
+**Eski/yanlış sayım dosyasını silme (aynı gün, kullanıcı isteği: "eski sayımlar var ya onları silebilmek için bir
+şey koyalım, zaten Mikro'ya yazdırmadım ama yanlışlar"):** tam da yukarıdaki ADET/HESABI karışıklığıyla yüklenmiş
+iki eski batch'i temizlemek için — `StockCount.deleteBatch(id)` (`stock-count.js`): batch'i VE tüm satırlarını
+TAMAMEN siler. **Tek güvenlik kontrolü:** o batch'te Mikro'ya GERÇEKTEN gönderilmiş (`sent_status='gonderildi'`) bir
+satır varsa 409 `has-sent-lines` ile reddeder (`material_quarantine.js#delete`'teki "Mikro'da gerçekten duran bir
+kaydı silmek izin verilmez" ilkesiyle AYNI) — bu modülün kendi kaydı, Mikro'daki o stok hareketinin TEK takip
+yeridir. Hiç gönderim yoksa (sayım tamamen taslak olduğu sürece normal durum budur) sorunsuz silinir.
+- **Uç:** `DELETE /api/planning/material/stock-count/:id` (`hammadde`/yazabilir — `material_quarantine`'in silme
+  yetkisiyle AYNI ilke: admin'e kilitlenmedi, günlük kullanımın parçası).
+- **Ekran:** Sayım listesindeki her satıra bir **"Sil…"** düğmesi eklendi (`dashboard/planning-material.js`); tıklayınca
+  dosya adı + toplam satır sayısıyla `window.confirm()` ("Mikro'ya hiçbir şey yazılmadı; bu yalnız bu listeden/
+  taslaklardan siler" uyarısıyla), onaylanırsa `DELETE` çağrılır ve liste yenilenir. Satırın kendi "Sil…" düğmesi
+  `data-act` taşıdığı için var olan "satıra tıklayınca ayrıntı aç" dinleyicisi (`!ev.target.closest('[data-act]')`
+  koruması zaten vardı) bu düğmeyle ÇAKIŞMIYOR — yeni bir guard eklemeye gerek kalmadı.
+- **Testler:** `stock-count.test.js`'e 4 yeni test (başarılı silme + satırların da gittiği, olmayan batch 404,
+  gönderilmiş satırı olan batch'in 409 ile reddi + silinmeden kalması, HTTP uçtan uca — gönderilmiş batch engellenir,
+  ayrı/hiç gönderilmemiş bir batch silinebilir ve sonra 404 döner) + `policy.test.js`'e stock-count'un (hiç policy
+  testi olmayan bir modüldü, bu vesileyle GET/POST/PUT/DELETE'in hepsi) eklendi. `npm test` 978/978 yeşil.
+- **Tarayıcıda izole bir scratch sunucuda, GERÇEK kullanıcı dosyasıyla (114 satır) uçtan uca denendi:** "Sil…"
+  düğmesi satırda doğru göründü, tıklanınca (bu ortamda `window.confirm()` otomatik reddediliyor — diğer tüm
+  "Sil…" düğmeleriyle AYNI bilinen sınır) satır ayrıntı dialoğu YANLIŞLIKLA açılmadı (guard doğru çalışıyor) ve
+  batch silinmedi (beklenen); ardından GERÇEK `DELETE` isteği doğrudan atılıp batch'in listeden kalktığı doğrulandı.
+- **Testler:** `backend/planning/stock-count.test.js`'e 2 yeni test (`findStockCountHeader` gerçek "Stok Listesi"
+  başlığını — başlık öncesindeki bir başlık satırıyla birlikte — tanıyor; `importXlsx` gerçek dosyanın şekliyle
+  uçtan uca: bos `ADET` hücresi `null` (0 DEĞİL) sayılıyor, `Toplam` satırı (büyük/küçük harf ve boşluktan
+  bağımsız) içeri alınmıyor). `npm test` 966/966 yeşil. **Gerçek dosyanın kendisiyle (114 gerçek hammadde satırı,
+  kullanıcının `Downloads` klasöründen) doğrudan `importXlsx()` çağrılarak doğrulandı:** 114 satır (dosyadaki
+  gerçek 114 materyal satırının TAMAMI, `Toplam` satırı HARİÇ), son satır gerçek bir materyal (`Toplam` değil),
+  5 satırda boş `ADET` hücresi doğru şekilde `countedKg:null` (CLAUDE.md §7 "okunamayan alan null" kuralı).
+- **Tarayıcıda gerçek sunucuya (izole, AUTH_DISABLED, gerçek `material_stock` satırları seedlenmiş) karşı uçtan uca
+  denendi:** gerçek bir .xlsx (3 satır: 2 tam eşleşen + 1 bilinmeyen kod) HTTP'ye doğrudan yüklendi (tarayıcının
+  native dosya seçicisi projedeki diğer Excel yükleme özellikleriyle AYNI bilinen sınır, bkz. §10) → Sayım
+  listesinde satır göründü → açılınca 3 satır doğru (giren +12,5/çıkan −2,5/eşleşmedi) → "Tam eşleşenleri toplu
+  onayla" ile 2 satır onaylandı → "Mikro'ya gönder…" önizlemesi doğru gövdeyi (GİREN'de boş evrak serisi dahil)
+  gösterdi → "Gönder" (MikroAPI bu dev sunucusunda yapılandırılmadığı için) beklenen "Mikro yazma şu an kapalı"
+  409'unu verdi, satır "✕ gönderilemedi" oldu, **Depo stoğu sekmesi DEĞİŞMEDİ** (150/42,5 kg aynen kaldı — yalnız
+  BAŞARILI gönderimde güncellenme garantisi doğrulandı) → "Düzenle…" ile sayılan kg (Türkçe virgüllü ondalık)
+  düzeltilip kaydedildi, round-trip doğru.
+- **DENENMEDİ:** gerçek dosyadaki `ADET`'in gerçekten kg mı yoksa parça/bar sayısı mı olduğu (dosyada birim hiç
+  yazmıyor) kullanıcı/yönetici ile netleştirilmedi — şimdilik kg varsayımıyla devam ediliyor, yanlışsa yalnız
+  gösterim/gönderim öncesi düzeltme etkilenir, Mikro'ya hiçbir şey otomatik gitmediği için risksiz.
+- **DENENMEDİ:** gerçek Mikro'ya karşı GERÇEK yazma (bu projedeki HER yeni Mikro yazma özelliğiyle aynı temkinli
+  yaklaşım — altta yatan `previewVirman`/`send` mekanizması hammaddede zaten KANITLI, ama bu YENİ çağrı yeri ilk kez
+  yönetici ile birlikte denenmeli); gerçek sayım Excel'inin sütun başlıklarıyla eşleme (henüz görülmedi); tarayıcının
+  native dosya seçiciyle gerçek dosya seçimi; fabrika PC'sinde gerçek kullanım.
+
+**"(1M)"/"(2M)" gibi bir DEPOLAMA BİRİMİ notu olan kodlar hiç eşleşmiyordu — düzeltildi (2026-12-01, kullanıcı fabrika
+PC'sinde gerçek bir sayımla bulup bildirdi):** kullanıcının kendi sözü: "onlar aslında aynı hammadde sadece 3'e
+bölüyorlar depolamak için, kilo hesapları da ona göre yapılmış" — uzun bir çubuk/bobin fiilen 1 metrelik parçalara
+kesilip depolanıyor ama Mikro'da TEK, ortak bir stok kodu altında tutuluyor; sayım Excel'i bu alt-parçaları
+`"<gerçek kod>(1M)"`, `"<gerçek kod>(2M)"` gibi bir sonekle ayrı satırlarda listeliyor. Eski `#resolve` (`stock-count.js`)
+bu soneki hiç tanımıyordu — ne TAM kod ne `materialKey` (yalnız büyük/küçük harf + Türkçe harf katlar, parantez/rakamı
+ASLA atmaz) eşleşiyordu, bu yüzden HER "(NM)" ekli satır "eşleşmedi" çıkıp elle "Hammadde seç ve onayla…" gerektiriyordu
+(kullanıcı birkaç örneği zaten elle onaylamıştı, bana düzeltmem için gönderdi).
+- **Düzeltme:** `#resolve` artık İKİ AŞAMALI — önce ham kodla (eskisi gibi, TAM + `materialKey`) dener; **yalnız BU
+  "yok" dönerse** ve kodun SONUNDA `(\d+\s*M)` deseni varsa (boşluk/büyük-küçük harf duyarsız: "(1M)", "( 2 M )",
+  "(3m)" hepsi), bu sonek ATILIP AYNI eşleştirme TEKRAR denenir. Mikro'da gerçekten "(1M)" ekli bir kod olsaydı (yok,
+  ama teorik bir ihtimal) birinci deneme zaten onu bulurdu — sonek atma yalnız YEDEK yol, asla ilk tercih değil.
+- **Dosyalar:** `stock-count.js` — eşleştirme mantığı `#matchCode` (TAM + materialKey, eskiden `#resolve`'ın içindeydi)
+  olarak ayrıldı, `#resolve` artık onu iki kez (ham kod, sonra gerekirse sonek atılmış kod) çağırıyor;
+  `STORAGE_UNIT_SUFFIX`/`stripStorageUnitSuffix` yeni, dosyanın başında.
+- **Testler:** `stock-count.test.js`'e 2 yeni test — gerçek kullanıcı örnekleriyle (HM614.SK52.00XYU22.00(1M) →
+  HM614.SK52.00XYU22.00, HM614.SK52.00XYU28.00(1M)/(2M)/(3m) → HM614.SK52.00XYU28.00, boşluklu/küçük harfli
+  varyasyonlar dahil) + Mikro'da GERÇEKTEN "(1M)" ekli bir kod olsa ilk denemenin onu bulduğunu (sonek atmanın
+  devreye hiç girmediğini) doğrulayan bir regresyon testi. `npm test` 973/973 yeşil.
+- **Ayrıca, AYNI oturumda bulunan bir İKİNCİ, ilişkili bug:** hammadde arama endpoint'i (`mikro-stock.js#searchMaterials`
+  — Sayım'ın "Hammadde seç ve onayla…" picker'ı VE Hammadde ekranının "Depolar arası sevkiyat (Mikro)…"/"Sarfiyat
+  (virman) fişi kes (Mikro)…" dialogları buradan besleniyor) `MATERIAL_STOCK_SQL`'de bulunan AYNI hata sınıfını
+  taşıyordu: `SELECT sto_kod` RTRIM'siz, yani `STOKLAR`'daki sonunda boşluklu bir kod (gerçek Mikro'da görülüp
+  doğrulandı — bkz. aşağıdaki "Hammadde depo stoğu" bölümü) kullanıcı bu aramadan SEÇSE BİLE sonraki tam-eşleşme
+  işlemlerinde (approveLine/getMaterialStockByCode) sessizce "kayıt yok" verebiliyordu. Aynı iki katmanlı düzeltme
+  uygulandı (SQL'de `RTRIM(sto_kod) AS sto_kod` + istemci tarafında `.trim()`); testi `mikro-stock.test.js`'e eklendi.
+- **Bu arada, gerçek bir ikinci örnek daha bulundu (kullanıcının kendi sorduğu "neden hâlâ kayıt yok" sorusu
+  üzerine, salt okuma ile araştırılırken):** `STOKLAR.sto_kod`'un gerçek Mikro'da **25 karakterlik bir uzunluk sınırı**
+  olduğu doğrulandı (`SELECT MAX(LEN(sto_kod))` → 25, tüm `HM%` kodlarda); "HM617.YU36.00XYU18.00 TAVLI" (28 karakter,
+  sayımın kendi tam tanımı) Mikro'da kart açılırken **"HM617.YU36.00XYU18.00 TAV"** (25 karakter) olarak KESİLMİŞ —
+  bu bir eşleme hatası DEĞİL, Mikro'nun kendi, kalıcı bir veri kısıtı (kullanıcı doğru kodu zaten canlı aramadan
+  bulup seçmişti). Bu KESİLMİŞ kodun kendisinin `STOK_HAREKETLERI`'nde **sıfır** hareketi olduğu da ayrıca doğrulandı
+  (ne Merkez ne başka bir depoda) — yani bu özel satır için "kayıt yok" GERÇEKTEN doğru: Mikro'da bu materyal için
+  hiçbir yerde bir hareket geçmişi yok, "Mikro'dan yenile" bunu asla düzeltemez. Pratik çözüm (kullanıcıya iletildi):
+  Sayım'ın onay akışı yerine doğrudan Hammadde ekranındaki **"Sarfiyat (virman) fişi kes (Mikro)…"** aracı,
+  **Yön: Giren**, Merkez Depo, bu kod, sayılan kilo ile — bu, Mikro'daki İLK kaydı oluşturur ve bir sonraki sayım
+  için gerçek bir taban sağlar.
+- **Tarayıcıda uçtan uca DENENMEDİ** (yalnız testlerle, gerçek kullanıcı örnekleriyle doğrulandı) — "(1M)" düzeltmesi
+  saf arka uç eşleştirme mantığı, ekran değişmedi.
+- **"Sarfiyat (virman) fişi kes (Mikro)…" artık bağımsız bir üst çubuk düğmesi de** (`dashboard/planning-material.js`,
+  kullanıcı "nereden yapıcam" diye sordu — bu araç eskiden YALNIZ "Sarfiyat ve fiş" tablosundaki bir iş emri satırının
+  kendi düğmesinden, o satırın hammaddesi/kg'si ÖNCEDEN DOLU açılabiliyordu; iş emrine bağlı OLMAYAN, bağımsız bir
+  hammadde için — ör. Sayım'da bulunan, hiç hareketi olmayan bir malzeme — tek giriş yolu yoktu). "Depolar arası
+  sevkiyat (Mikro)…" düğmesinin yanına aynı `data-act="virman-dialog"`'u BOŞ başlangıçla (`openStockMoveDialog('virman',
+  {})`) çağıran yeni bir düğme eklendi; var olan olay dinleyicisi zaten bunu destekliyordu (satırdan gelmeyince
+  `data-material`/`data-kg` okunur ama `undefined` olur, dialog boş açılır) — YENİ JS mantığı gerekmedi, yalnız bir
+  düğme satırı. Tarayıcıda (izole scratch sunucu) doğrulandı: düğme bağımsız olarak tıklanınca boş formlu dialog
+  açılıyor (hammadde/kg/yön/depo hepsi elle doldurulur).
+- **Gerçek Mikro'ya, kullanıcı onayıyla, GERÇEK bir GİRİŞ virmanı gönderildi (2026-12-01):** kullanıcı "sen yapsana,
+  arayüzle uğraşma, direkt arkadan istek at" dedi — `mikroStock.previewVirman({depotNo:1, stockCode:'HM617.YU36.00XYU18.00 TAV',
+  kg:1, direction:'giren'})` + `send()` ile (tek seferlik betik, `.claude/mikro.env` + `writeEnabled:()=>true`
+  enjekte edilerek — gerçek sunucu config'i hiç değişmedi) GERÇEKTEN gönderildi. **GERÇEK, AÇIKLANAMAYAN bir anomali:**
+  tek bir `send()` çağrısı yapılmasına rağmen Mikro'nun `STOK_HAREKETLERI`'nde bu kod için **İKİ AYRI** giriş satırı
+  oluştu (evrak sıra 262 ve 263, FARKLI GUID'ler — `8A417446-AC98-4893-A092-3EA5F8BA8205` ve
+  `B65E15CB-0A2D-4F8E-A0E5-08BCE894166E`, ikincisi `send()`'in döndürdüğü GUID'le birebir eşleşiyor), her biri 1 kg
+  — yani Mikro'da bu malzeme için Merkez Depo'da şu an **net 2 kg** giriş kaydı var, istenen 1 değil. Kök neden
+  KANITLANMADI (en olası açıklama: ağ katmanında bir çift-gönderim/retry — `mikro-client.js`'in kendi isteği İKİ KEZ
+  attığına dair kanıt yok, ama Mikro tarafının AYNI isteği iki kez ALDIĞINA dair GUID farkı güçlü bir işaret). **Kasıtlı
+  olarak DÜZELTİLMEDİ** (kullanıcının kendi planı: "sonra sil onu, biz yine sayım onaydan yapalım" — Sayım'ın
+  `diffKg = sayılan − bilinen` hesabı, bilinen taban 1 kg olsun 2 kg olsun, bir sonraki gerçek sayım onayında doğru
+  TOPLAMA (63 kg) otomatik düzeltecek; ekstra 1 kg'lık fark sonraki onayın diff'ine sorunsuzca karışır). **Fabrika
+  PC'sinde/gerçek kullanımda bir dahaki sefer bu aracı (tekil `send()`) kullanırken bu çift-yazma riskini akılda
+  tutmak gerekebilir** — henüz tekrarlanabilir bir sebep bulunamadı, yalnız bu TEK denemede gözlendi.
+- **DÜZELTME (aynı gün, biraz sonra): yukarıdaki "63 kg" YANLIŞTI — gerçek sayılan miktar 1.404,9 kg.** Kök neden,
+  hemen aşağıdaki **"Sayım: SAYILAN (KG) yerine ADET (çubuk sayısı) okunuyordu"** bulgusuyla AYNI: o anki ekran
+  "HM617.YU36.00XYU18.00 TAVLI" için SAYILAN (KG) olarak **63**'ü gösteriyordu, ama bu değer gerçek Excel'in ADET
+  (çubuk sayısı) sütunundan geliyordu — gerçek kg (HESABI sütunu) **1.404,9** imiş (gerçek dosyada doğrulandı,
+  bkz. aşağıdaki bölüm). Yani bu GİRİŞ denemesinin amacı (sonraki sayım onayının doğru fark hesaplayabilmesi için
+  bir taban oluşturmak) hâlâ geçerli ve zarasız — yalnız kullanıcının "63 kg'lık bir sayımı 1-2 kg'lık bir tabanla
+  düzelteceğiz" beklentisi yanlıştı; gerçekte düzeltilecek fark ~1.403 kg (1.404,9 − 2) olacak, 61 kg değil. Sayım
+  dosyası düzeltmeden SONRA yeniden yüklenip bu satır tekrar onaylanmalı.
+- **"Mikro stoğunda çok var diye izin vermiyor" aslında Mikro'nun REDDİ DEĞİLDİ — `kgAmount()`'in KENDİ 10.000 kg
+  tavanıydı (2026-12-01):** kullanıcı Sayım'dan onaylanmış iki satırı (HM617.YU18.00: bilinen 14.980 → sayılan
+  693,68; HM617.YU28.00: bilinen 24.099 → sayılan 192) göndermeye çalışınca bu farkların (14.286,32 ve 23.907 kg)
+  ikisi de `mikro-stock.js`'teki `kgAmount()`'un `MAX_KG = 10.000` sınırını aşıyordu — istek Mikro'ya HİÇ
+  GİTMEDEN bizim kendi `PlanningError('Kilo 0 ile 10.000 arasında bir sayı olmalı.')` ile reddediliyordu; kullanıcı
+  bunu "Mikro'nun adetle ilgili bir reddi" sandı, GERÇEKTE Mikro bu iki istekten hiçbirini hiç görmedi. Kullanıcı
+  "el ile 693,68 ve 192 kg yapsana direkt buradan" deyince, bu TEK seferlik düzeltme için `kgAmount()`'ın 10k
+  tavanını (paylaşılan koda dokunmadan, yalnız bir betikte) atlayıp `previewVirman`'ın ürettiği AYNI gövdeyi
+  (`sth_evraktip=6/tip=1/cins=3`, Merkez Depo=1 içinde ÇIKAN, `nestInMikro:true`) doğrudan `MikroClient.call()` ile
+  gönderdim — önce gerçek Mikro'dan (salt okuma) her iki kodun depo bazında güncel bakiyesini okuyup Merkez'in
+  gerçekten 14.980/24.099 olduğunu doğruladım, sonra birer birer gönderip her birinden sonra tekrar salt okuma ile
+  doğruladım. İkisi de İLK denemede başarılı oldu (evrak CNCT-47: 14.286,32 kg çıkan; evrak CNCT-48: 23.907 kg
+  çıkan) — Merkez Depo artık tam 693,68 ve 192 kg. `MAX_KG` tavanı (`mikro-stock.js`) bilerek değiştirilmedi — bu
+  paylaşılan, günlük kullanılan bir güvenlik sınırı; yalnız bu iki, kullanıcı tarafından açıkça onaylanmış
+  istisnai durumda elle (betikle) aşıldı.
+- **Bu düzeltmeden SONRA bile Hammadde ekranı negatif gösterince** ("MİKRO'DAKİ STOK (KG)" -14.286,32 / -23.907,
+  tam olarak düzeltmeden ÖNCEki Merkez değerleriyle birebir) kullanıcı sordu; kök neden GEÇİCİ DEPO'nun kendi, bu
+  düzeltmeyle hiç ilgisi olmayan negatif bakiyesiydi — bkz. aşağıdaki "DEĞİŞTİ (2026-12-01): `materialStock()`
+  artık YALNIZ MERKEZ(1) depoyu sayar" maddesi (Hammadde ekranı artık Geçici depoyu hiç toplamıyor, bu ikisi için
+  de artık doğru, pozitif 693,68/192 gösterecek).
+
+### Hammadde depo stoğu — CANLI MikroAPI okuma, `material_stock` artık PER DEPO (2026-11-30, kullanıcı isteği aynı gün)
+
+Kullanıcı: "mikrodan okuması lazım hammaddeleri siparişlerde yaptığımız gibi ... yeni hammadde geldiği zaman yönetici
+direkt mikroya yazacak biz de okuyacağız" — yukarıdaki Sayım'ın "bilinen kg" tabanı o güne kadar YALNIZ Kaynak
+klasöründen (Excel) geliyordu; artık Siparişler/Ürün kartları'ndaki **"Mikro'dan yenile"** ile AYNI anda, canlı da geliyor.
+
+- **Gerçek Mikro'da (salt okuma) bulunan mekanizma:** `fn_Stok_Depo_Dagilim(@StokKodu)` — Mikro'nun KENDİ, depo bazında
+  stok fonksiyonu (kolon adları `msg_S_XXXX` yerel mesaj kodları, deşifre edildi: `Giriş − Çıkış = Mevcut Miktar`,
+  matematik gerçek verideki 2 materyal × 5 depo için BİREBİR doğrulandı). Bu da projenin eski belirsizliğini
+  ("Mikro'nun 'Fiili Stok' sorgusu tek depo mu toplam mı" — bkz. §3) KESİN OLARAK çözdü: **Mikro gerçekten depo
+  bazında tutuyor.** Fonksiyonu kod başına çağırmak (150+ hammadde) çok yavaş olacağından, aynı matematiği
+  `STOK_HAREKETLERI` üzerinden **BULK** (tüm `HM%` kodları TEK sorguda, ~200-300ms) yeniden kurup `fn_Stok_Depo_
+  Dagilim`'in çıktısıyla birebir eşleştiği doğrulandı (`mikro.js` `MATERIAL_STOCK_SQL`): depo bazında
+  `Giriş(tip=0,2'nin giriş_depo_no'su) − Çıkış(tip=1,2'nin çıkış_depo_no'su)`, `STOKLAR`'a JOIN hem gerçek stok adını
+  verir hem iptal/gizli kodu eler. Şu an fabrikada yalnız depo 1 (MERKEZ) ve 2 (GEÇİCİ) hareketi var (159 hammadde).
+- **`material_stock` artık PER DEPO** (`planning-db.js`: PK `(stock_code, depot_no)`, eski tek-satır şema — `on_hand_kg`
+  ="Fiili Stok", `pending_kg`="Geçici Stok" — depo 1/2'ye BÖLÜNEREK göç eder, `net_kg`/`tare_kg` — hiçbir yerde
+  kullanılmıyordu — atıldı). **İKİ kaynak PARALEL besler, her biri YALNIZ KENDİ KAPSADIĞI `depotNos` için TAM
+  DEĞİŞTİRME yapar** (`replaceMaterialStock(rows, {depotNos})`): Kaynak klasörü (Excel, `Fiili_Stok`/`Gecici_Stok`
+  sütunları) depo 1/2'yi, MikroAPI'nin canlı sorgusu O ANKİ SONUÇLARINDA GÖRÜLEN depoları kapsar — biri diğerinin
+  görmediği bir depoyu (örnek: ileride hammadde hareketi başlayabilecek Hurda/Rezerv/Karantina) SİLMEZ.
+- **Sayım (`stock-count.js`) artık GERÇEKTEN depo-duyarlı:** `#resolve`/`getMaterialStockByCode`/`listMaterialStockByKey`/
+  `setMaterialStockOnHand` hepsi `depotNo` alır — bir sayım HANGİ depoda yapıldıysa yalnız O depodaki bilinen kg ile
+  karşılaştırılır (eskiden tek satır olduğu için bu ayrım YOKTU — teorik bir hata, hiç gerçek sayımla denenmediği için
+  fark edilmemişti). `materialStock()` (İhtiyaç/"Depo stoğu" ekranının "serbest kg"ı) o gün **YALNIZ depo 1+2'yi
+  toplamaya** karar vermişti (eski tek-depo `on_hand_kg+pending_kg` toplamıyla BİREBİR aynı davranış) — **bu karar
+  2026-12-01'de GEÇİCİ DEPO (2) ekarte edilerek DEĞİŞTİRİLDİ, bkz. aşağıdaki madde.**
+- **DEĞİŞTİ (2026-12-01): `materialStock()` artık YALNIZ MERKEZ(1) depoyu sayar, GEÇİCİ(2) DIŞARIDA.** Kullanıcı
+  gerçek Sayım onayından sonra ("HM617.YU18.00"/"HM617.YU28.00" için Merkez'de 693,68/192 kg'a elle düzeltme
+  yapıldıktan sonra) Hammadde ekranının "MİKRO'DAKİ STOK (KG)" toplamının hâlâ koca bir NEGATİF sayı (-14.286,32 /
+  -23.907) gösterdiğini fark edip sordu. Kök neden salt okuma ile bulundu: GEÇİCİ DEPO'da bu iki kod için (ve
+  GENEL OLARAK 152 farklı hammadde kodu için) **"HM" evrak serili, periyodik (2024 sonundan beri aylık/çeyreklik,
+  bizim uygulamamızın HİÇ ilgisi olmadığı) bir toplu sarfiyat süreci** var — bu süreç neredeyse HER ZAMAN depo 1'e
+  (MERKEZ) işliyor ama **4 kez** (2025-07-26, 2025-10-14, 2026-01-20, 2026-09-30) depo seçimi YANLIŞLIKLA GEÇİCİ'ye
+  (2) yapılmış: hep ÇIKAN yönünde, hiç geri dönüşü olmadan — bu, GEÇİCİ'yi HM617.YU18.00'de tam **-14.980**,
+  HM617.YU28.00'de tam **-24.099** kg'a kadar sürüklemiş (iki rakam da MERKEZ'in o günkü — düzeltmeden önceki —
+  tam değeriyle BİREBİR örtüşüyordu, tesadüf değil). Kullanıcı kararı (AskUserQuestion değil, doğrudan açıklandı):
+  *"merkezde üretimde olmayan hammaddeler duracak, rezerv kısmında üretime çekilenler duracak, geçici depo üretim
+  ve paketleme akışında kullanılıyor"* — yani GEÇİCİ DEPO hammadde (HM*) için hiç anlamlı bir kavram DEĞİL, yalnız
+  **bitmiş ürün** (SR/Nİ) akışının kendi deposu (`product-depot.js`). Düzeltme kök nedeni (GEÇİCİ'deki o 4 yanlış
+  kayıt) ÇÖZMÜYOR — Mikro'nun kendi defterinde kalmaya devam ediyorlar — yalnız Hammadde ekranının GEÇİCİ'yi hiç
+  SAYMAMASINI sağlıyor (`planning.js#materialStock`: filtre `depotNo === MERKEZ_DEPO_NO || depotNo === GECICI_DEPO_NO`
+  → yalnız `MERKEZ_DEPO_NO`). GEÇİCİ DEPO'nun KENDİ (bitmiş ürün) akışları bundan hiç ETKİLENMEDİ (onlar hep SR/Nİ
+  kodlarını kullanır, bu filtreye hiç girmez). Testi: `material.test.js`'teki uçtan uca "serbest stok" testi artık
+  tek depoda (200 kg) kuruluyor (eskiden 150+50 iki depoda toplanıyordu). `npm test` 978/978 yeşil. **Tarayıcıda
+  gerçek sunucuya karşı DOĞRULANMADI** (yalnız testle + kod incelemesiyle; gerçek düzeltilmiş iki kodun ekranda artık
+  693,68/192 (negatif değil) gösterdiği bir sonraki "Mikro'dan yenile"de teyit edilmeli). **GEÇİCİ'deki o 4 yanlış
+  "HM" evrak kaydı (152 kod, Mikro'nun kendi defterinde) HENÜZ DÜZELTİLMEDİ** — kullanıcı/yönetici karar verirse
+  (geri alan bir düzeltme fişi mi, kaynaktaki evrakları mı düzeltmeli) ayrıca ele alınmalı, bu oturumda kapsam dışı
+  bırakıldı.
+- **Ekran:** Hammadde'nin üst çubuğuna Siparişler/Ürün kartları'ndaki AYNI **"Mikro'dan yenile"** düğmesi + durum satırı
+  eklendi (`showMikroStatus`/`runMikroRefresh`, `planning-mikro.js`'ten yeniden kullanıldı — yeni kod yazılmadı); "Depo
+  stoğu" ve "Sayım" sekmelerindeki ilgili metinler güncellendi.
+- **Testler:** `sources.test.js` (Excel 'stok' formatının artık iki depo satırı ürettiği, boş/geçersiz Gecici_Stok'ta
+  depo-2 satırı hiç açılmadığı), `mikro.test.js` (CANLI sorgu + kapsadığı/kapsamadığı depo ayrımı — kapsam dışı bir
+  depo asla silinmiyor), `stock-count.test.js` (aynı kodun iki depoda FARKLI bilinen değeri + sayımın doğru depoyla
+  eşleşmesi + eski tek-satır şemadan göç). `npm test` 969/969 yeşil.
+- **Tarayıcıda, GERÇEK Mikro'ya karşı (izole scratch sunucu, salt okuma — hiçbir şey yazılmadı, gerçek `data/
+  planlama.db`'ye dokunulmadı) uçtan uca doğrulandı:** "Mikro'dan yenile" → 3.402 satır okundu (2.619 yeni sipariş +
+  543 yeni ürün kartı + 159 gerçek hammadde × depo), Depo stoğu sekmesinde "159 hammadde, 1.993 kg" gerçek veriyle
+  göründü.
+- **DENENMEDİ:** gerçek bir Sayım'ı bu YENİ canlı tabana karşı göndermek (yalnız Depo stoğu görünümü denendi); fabrika
+  PC'sindeki gerçek (dolu) `material_stock`'un göç sonrası görünümü (yalnız bu makinede, boş/sentetik veriyle sınandı).
+
+**GERÇEK HATA bulunup düzeltildi — `MATERIAL_STOCK_SQL` dönen `stok_kod` sonunda BOŞLUKLU geliyordu, satırların
+%42'si "kayıt yok" gösteriyordu (2026-12-01, kullanıcı fabrika PC'sinden gerçek bir sayım satırını — `HM614.YU23.00XYU16.00`
+— test ederken buldu):** kullanıcı Sayım ekranında bu kodu "Hammadde seç ve onayla…" ile elle bağlamaya çalışınca
+`"Depo stoğunda bu kodla ... kayıt yok"` (404) aldı; Mikro'da aramayla (ekran görüntüsüyle) kodun GERÇEKTEN var olduğunu
+gösterdi. İlk tahmin ("bu depoda hiç hareketi yoktur" — `STOK_HAREKETLERI`'nin hareket-bazlı doğası gereği teorik olarak
+mümkün bir durum) salt okuma ile (`.claude/mikro.env`, gerçek Mikro'ya karşı, sıfır risk) test edilip **YANLIŞ** çıktı:
+bu kodun Merkez Depo'da (1) GERÇEKTEN 9 hareketi var, net bakiye **+1.676 kg**; `MATERIAL_STOCK_SQL`'i bu TEK koda filtreleyip
+doğrudan çalıştırınca da depo 1 için `mevcut:1676` satırı DÖNDÜ. Yani veri Mikro'da hazırdı, uygulamaya hiç GİRMEMİŞTİ demek
+yanlıştı — asıl soru "neden `material_stock`a yazılmadı" oldu.
+- **Kök neden:** `STOKLAR.sto_kod` gerçek Mikro'da sabit genişlikte (sondan boşluklu) bir alan — proje bunu zaten biliyordu
+  (`MATERIAL_STOCK_SQL`'in JOIN'i `ON RTRIM(st.sto_kod) = x.stok_kod` ile ve iç `STOK_HAREKETLERI` alt sorguları
+  `RTRIM(sth_stok_kod)` ile bu sorunu ÖNGÖRMÜŞTÜ) — **AMA dış SELECT'in kendisi** (`SELECT st.sto_kod AS stok_kod, ...`,
+  yani GERÇEKTEN `material_stock`a yazılan/dönen değer) RTRIM'siz bırakılmıştı. Sonuç: `STOK_HAREKETLERI`'nde hareketi
+  olan HER materyal, sonunda görünmez bir boşlukla `material_stock`a yazılıyordu (ör. `"HM614.YU23.00XYU16.00 "`, 22
+  karakter) — `material_key` (`materialKey()` zaten `.trim()` ediyor, bu yüzden bulanık/anahtar bazlı arama ETKİLENMEDİ)
+  değil, yalnız `stock_code` (TAM eşleşme — Sayım'ın elle seç/onayla akışı, `getMaterialStockByCode` — kirliydi.
+  **Gerçek bu makinedeki bir scratch kopyada ölçüldü: 215 satırın TAM 90'ı (%42) sonunda boşluklu çıktı.** Her tam-eşleşme
+  araması (temiz kod) bu kirli anahtarla asla eşleşmiyor, "kayıt yok" diye görünüyordu — veri eksik değildi, YANLIŞ anahtarla
+  saklanmıştı.
+- **Düzeltme, İKİ KATMANLI** (`backend/planning/mikro.js`): (1) `MATERIAL_STOCK_SQL`'in dış SELECT'i de `RTRIM(st.sto_kod)`
+  oldu (GROUP BY'daki ifade de aynı şekilde güncellendi — SQL Server GROUP BY listesiyle SELECT ifadesi birebir eşleşmeli);
+  (2) savunmacı ikinci katman, `refresh()`'in `stokRowsForDb` eşlemesinde `stockCode: String(r.stok_kod).trim()` — SQL metni
+  ileride yeniden bozulsa/değişse bile client tarafı temiz tutar (ikinci katman olmadan bir unit test bile bu sınıf hatayı
+  YAKALAYAMAZDI, çünkü testler gerçek SQL metnini hiç çalıştırmıyor, yalnız `sqlQuery`'nin mock dönüşünü işliyor).
+- **Kendiliğinden iyileşme:** `replaceMaterialStock`'un TAM DEĞİŞTİRME mantığı sayesinde düzeltmeden sonraki İLK
+  "Mikro'dan yenile" tıklaması ek bir göç betiği GEREKTİRMEDEN kendiliğinden temizliyor — yeni (temiz) anahtar "eklenen",
+  eski (kirli) anahtar bir daha hiç "görülmediği" için "kaldırılan" sayılıyor. Gerçek bu makinedeki scratch kopyada
+  doğrulandı: düzeltmeden SONRAKİ refresh **"Hammadde depo stoğu: 90 yeni, 0 güncellendi, 90 artık yok"** dedi — tam
+  90/90, önceki ölçümdeki kirli satır sayısıyla birebir; ardından `HM614.YU23.00XYU16.00` için depo 1'de temiz, 21
+  karakterlik (boşluksuz) `stock_code` ve `on_hand_kg:1676` doğrulandı, veritabanında sonunda boşluklu TEK satır kalmadı.
+- **AYRI, bununla birlikte bulunan bir UI hatası da düzeltildi:** `dashboard/planning-mikro.js`'teki "Mikro'dan al"
+  özet penceresinin "değişiklik var mı" hesabı (`changed`) yalnız `t.lines`/`t.products`'a bakıyordu, **`t.stock`
+  (hammadde depo stoğu) hiç sayılmıyordu** — hammadde tarafında gerçekten satır eklenmiş/güncellenmiş olsa bile banner
+  "uygulamadaki kayıtlarda değişiklik çıkmadı" diyebiliyordu (kullanıcının az önce gördüğü asıl bildirim buydu). Düzeltildi:
+  `changed` artık `t.stock.added+updated+removed`'ı da kapsıyor, detay listesine **"Hammadde depo stoğu: N yeni, M
+  güncellendi(, K artık yok)"** satırı eklendi — yukarıdaki kendiliğinden-iyileşme testinde bu satırın gerçekten doğru
+  sayılarla (90/0/90) göründüğü tarayıcıda görsel olarak da doğrulandı.
+- **Testler:** `mikro.test.js`'e yeni test (`MATERIAL_STOCK_SQL`'den sonunda boşluklu `stok_kod` gelse bile — mock gerçek
+  SQL'i hiç çalıştırmadığı için senaryo doğrudan simüle edildi — `stock_code`'un temiz saklandığı, temiz kodla TAM eşleşmenin
+  çalıştığı, kirli kodla aramanın artık hiç sonuç vermediği). `npm test` 971/971 yeşil.
+- **Tarayıcıda, GERÇEK Mikro'ya karşı (izole scratch sunucu — bu makinenin `data/planlama.db`'sinin bir KOPYASI, gerçek
+  dosyaya dokunulmadı) uçtan uca doğrulandı:** düzeltmeden ÖNCEki kopyada 215 satırın 90'ı kirliydi (doğrulandı) → düzeltme
+  sonrası aynı kopyada yeniden "Mikro'dan yenile" → "90 yeni, 0 güncellendi, 90 artık yok" → `HM614.YU23.00XYU16.00` artık
+  temiz anahtarla, doğru kg'la duruyor, kirli satır kalmadı.
+- **DENENMEDİ:** bu düzeltmenin gerçek fabrika PC'sinin (192.168.1.50) kendi `data/planlama.db`'sinde çalıştırılması —
+  kullanıcı orada "Mikro'dan al" tıklayıp "3.403 satır okundu, değişiklik çıkmadı" gördüğünde (bu konuşmanın başlangıç
+  noktası) muhtemelen AYNI kirlilik oradaki tabloda da mevcuttu (aynı kök sebep); bu düzeltme oraya ULAŞMADAN (kod
+  güncellemesi/yeniden başlatma) kendiliğinden düzelmez. Kullanıcı bu kod güncellemesinden sonra "Mikro'dan yenile"yi
+  gerçek sunucuda TEKRAR çalıştırıp hem "Hammadde depo stoğu: ... artık yok" satırını hem HM614 satırının Sayım'da artık
+  bulunabildiğini doğrulamalı.
+
+### Sarfiyat/fiş listesinden "gizleme" — iş emri KAYDI SİLİNMEZ (2026-11-30, kullanıcı isteği, aynı oturum)
+
+Kullanıcı: "sayım bugün yapıldı ya eskiden bitirilmiş iş emirlerini bu ekrandan silebilmek istiyorum" — Hammadde ekranının
+"Sarfiyat ve fiş" listesindeki ESKİ, artık ilgisiz (fişi hiç girilmemiş) iş emirlerini temizlemek istiyordu. **Netleştirme
+soruları sonrası** (geri dönüşsüz/FK'lerle dolu gerçek bir silme ile karıştırılmasın diye): (1) yalnız BU RAPORDAN
+kaldırılsın — iş emri kaydı, kasa/kart, ölçümler, GKK/ilk onay bağlantısı vb. HER ŞEY sistemde kalır; (2) yalnız Mikro
+fişi HENÜZ GİRİLMEMİŞ ("bekliyor") iş emirleri gizlenebilsin.
+
+- **Mekanizma: yeni `work_orders.fis_excluded_at`/`fis_excluded_by` sütunu** (markFis/clearFis'in `fis_at`/`fis_by` ile
+  AYNI deseni) — **SİLME DEĞİL, gösterim filtresi.** `materialConsumption()` artık `hidden` parametresi alır: `false`
+  (varsayılan) gizlenmiş satırları listeden/toplamlardan/"Fişi bekleyenlerin hepsini seç"ten TAMAMEN çıkarır; `true`
+  TERSİNE yalnız gizlenmiş satırları döner (`fis` filtresi bu modda yoksayılır — gizlenebilen satırlar zaten hep
+  'bekliyor'). `totals.hidden` HER ZAMAN o aralıktaki gizli satır SAYISINI verir (ekran küçük bir "Gizlenenler (N)"
+  bağlantısı gösterebilsin diye) — `hidden` parametresinden bağımsız hesaplanır.
+- **Yeni metodlar `hideConsumption`/`unhideConsumption`** (`planning.js`, `markFis`/`clearFis` ile BİREBİR aynı iskelet):
+  gizleme yalnız `status==='bitti' && fisAt==null` iş emrinde çalışır (zaten gizliyse no-op, hata vermez); geri getirme
+  (`unhideConsumption`) herhangi bir kısıt taşımaz. İkisi de iş emri geçmişine (`work_order_events`) yazar
+  (`sarfiyat-listesinden-gizlendi`/`sarfiyat-listesine-geri-eklendi`, `dashboard/planning-workorders.js`'teki
+  `EVENT_LABEL`'a Türkçe etiketleri eklendi).
+- **Uçlar:** `POST /api/planning/material/consumption/hide {orders[]}` · `POST .../consumption/unhide {orders[]}` —
+  `fis`/`fis/undo` ile AYNI yetki (`hammadde`/yazma). `GET .../consumption` artık `?hidden=1` alır.
+- **Ekran** (`dashboard/planning-material.js`): "İş emri bazında" başlığının yanında (yalnız gizli satır varsa)
+  **"Gizlenenler (N)…"** bağlantısı — bir modal açar (seçili tarih aralığındaki gizli satırlar, tek tek ya da toplu
+  "Geri göster"). Satır düzeyinde (fişi bekleyen her satırda) **"Gizle…"**, toplu seçimde (zaten var olan "Seçilenleri
+  Mikro'ya girildi işaretle" checkbox mekanizmasını PAYLAŞIR, yeni bir seçim UI'ı İCAT EDİLMEDİ) **"Seçilenleri gizle
+  (N)…"** — ikisi de `window.confirm()` ile onay ister ve ne olduğunu/olmadığını AÇIKÇA yazar ("iş emri KAYDI silinmez,
+  yalnız bu rapordan çıkar, Gizlenenler ile geri getirilebilir").
+- **Testler:** `material.test.js` (gizleme kuralları — bad-status/fis-exists/no-op —, normal listeden tam çıkarma +
+  `totals.hidden` + `hidden:true` görünümü, iş emri kaydının gerçekten durduğu doğrulaması, geri getirme + `not-hidden`
+  hatası; HTTP uçtan uca) + `policy.test.js`. `npm test` 970/970 yeşil.
+- **Tarayıcıda gerçek sunucuya (izole scratch, AUTH_DISABLED) karşı uçtan uca doğrulandı:** gerçek bir iş emri
+  `finish-manual` ile bitirilip (API ile, kolaylık için) **API üzerinden gizlendi** (`window.confirm()` bu tarayıcı
+  aracında otomatik "iptal" döndüğü için buton tıklamasıyla DENENEMEDİ — projedeki diğer confirm-gated silme/iade
+  butonlarıyla AYNI bilinen ortam sınırı) → sayfa yenilenince Sarfiyat KPI'ları "0 kg/0 iş emri" oldu, "Hammadde
+  bazında" tablosu boşaldı, "Gizlenenler (1)…" bağlantısı doğru belirdi → modal açıldı, gizli satır doğru göründü →
+  **"Geri göster" GERÇEK TIKLAMAYLA denendi** (bu buton confirm gerektirmiyor) → modal "Bu aralıkta gizlenmiş iş emri
+  yok" oldu ve arkadaki Sarfiyat KPI'ları ANINDA (sayfa yenilenmeden) "1,5 kg/1 iş emri" olarak geri geldi.
+- **DENENMEDİ:** "Gizle…"/"Seçilenleri gizle…" butonlarının gerçek tıklamayla (confirm dahil) uçtan uca akışı (yalnız
+  API + reaktif liste güncellemesi doğrulandı); gerçek fabrika verisiyle/fabrika PC'sinde kullanım.
 
 ### Ölçüm Cihazları Takip (EYS.LS.006 "Ölçüm Cihazları Takip Listesi") — 2026-11-05, kullanıcı isteği
 
@@ -1893,6 +2805,137 @@ gibi **yeşil/sarı/kırmızı** boyalı, kalibrasyon durumuna göre.
   akışı; kullanıcının "şu an kalibrasyonda mı" ifadesindeki ayrı bir "kalibrasyonda" durumu AYRICA MODELLENMEDİ —
   `usable: 'kullanilamaz'` (kullanılamaz/arızalı) alanı en yakın karşılığı, kalibrasyona gönderilmiş/geri bekleniyor
   diye ayrı bir durum yok (gerçek Excel'de de böyle bir sütun yoktu, yalnız Cihaz Durumu Kullanılabilir/Kullanılamaz).
+- **Liste ekranına "Bölüm" sütunu + kalibrasyon tarihi girilince gelecek tarihin otomatik 1 yıl ileri atması (2026-11-27,
+  kullanıcı isteği):** "Bölüm-alt bölüm" (zimmet/konum) eskiden yalnız "Düzenle" penceresinde görünüyordu, kullanıcı
+  bunu doğrudan liste ekranında görmek istedi — backend'de zaten `department` alanı vardı (`row()`/`list()`), yalnız
+  `dashboard/planning-devices.js` tabloya hiç eklemiyordu: "Kategori/Takip no/Cihaz tanımı/Seri no" ile "Kalibrasyon"
+  arasına **"Bölüm"** sütunu eklendi (hem ekran tablosuna hem "Listeyi yazdır" önizlemesine — ikisi aynı veriyi
+  gösterdiği için tutarlılık amacıyla). Ayrıca "Kalibrasyon tarihi" alanı girilince/değişince "Gelecek kalibrasyon
+  tarihi" **otomatik** aynı gün/ay, bir yıl sonraya ayarlanır (`plusOneYear`, saf string işlemi — `Date` nesnesi
+  KULLANILMADI, "27.11.2026 → 27.11.2027" gibi yıl basamağını artırmak yeterli ve `Date`'in artık yıl/devrilme
+  tuhaflıklarından kaçınıyor); alan hâlâ normal, elle değiştirilebilir bir `<input type="date">`, yalnız varsayılan
+  değeri bu şekilde önerilir (üzerine yazar, yalnız boşsa doldurmaz — kullanıcının "direkt olarak … olsun" sözüyle
+  tutarlı). **Tamamen frontend (`dashboard/planning-devices.js`), backend'de hiçbir değişiklik gerekmedi** (bu yüzden
+  `npm test` 945/945 — sayı değişmedi). Tarayıcıda gerçek sunucuya (izole, AUTH_DISABLED) karşı uçtan uca doğrulandı:
+  test cihazına Kalibrasyon tarihi `2026-11-27` (`form_input` ile) girilince Gelecek kalibrasyon tarihi aynı anda
+  `27.11.2027` oldu; kaydedilince hem liste tablosunda hem yazdırma önizlemesinde "BÖLÜM" sütununda doğru Türkçe
+  metin (`KALİTE ODASI - ÜRETİM`, `title` ile tam metin) göründü. **v1.0.16 fabrika PC'sinde (192.168.1.50) gerçek
+  157 cihazla denendi (2026-11-27)** — kullanıcı ekran görüntüsüyle GERÇEK bir sorun buldu: "Bölüm" sütunu (ör.
+  "KALİTE ODASI - ÜRETİM") birkaç harfe kırpılıyordu ("KALİT…"), okunamıyordu. **Kök neden:** aynı tabloda ZATEN
+  başka bir `.trunc` sütunu (Cihaz tanımı) vardı; `.trunc`'ın `max-width:1px` hilesi (birden fazla `.trunc` sütunu
+  olunca paylaşılacak az alanı aralarında öngörülemez şekilde bölüştürüyor) iki sütun arasında dağılınca Bölüm'e
+  neredeyse hiç pay düşmüyordu — İş emirleri listesindeki "ürün kodu kırpılıyordu" (2026-11-13) hatasıyla AYNI kök
+  neden sınıfı (birden fazla kırpılan sütunun aynı tabloda rekabeti), farklı belirti. **Düzeltme:** `.prod-name`
+  (sabit `max-width` px) deseniyle aynı, ama tek başına bir `<td>` için genelleştirilmiş yeni bir CSS sınıfı —
+  `.tbl td.trunc-wide{max-width:220px;...}` (`styles.css`) — `.trunc`'ın 1px hilesi YERİNE; Bölüm hücresi artık bu
+  sınıfı kullanıyor. **Tamamen CSS + tek sınıf değişikliği, backend/JS mantığı değişmedi**, `npm test` 945/945
+  (sayı değişmedi). Tarayıcıda (izole, AUTH_DISABLED, gerçek içerikle — "KALİTE ODASI - ÜRETİM", "ÜRETİM" gibi 5
+  sentetik cihaz) uçtan uca doğrulandı: hücre artık 154px genişlikte, hiç kırpılmadan (`scrollWidth===clientWidth`)
+  tam metni gösteriyor; `title` (hover'da tam metin) hâlâ duruyor. **v1.0.17'ye girdi** (aşağıya bakın).
+- **"Not" ve "Hata bilgisi" doluysa liste ekranında tik (2026-11-27, kullanıcı isteği — "aynı fiyat çalışması
+  kısmındaki gibi"):** bu iki alan yalnız "Düzenle" penceresinde görünüyordu, listede hangi cihazın notu/hata kaydı
+  olduğunu görmek için açmak gerekiyordu. `planning-price.js`'in "Not" sütunuyla BİREBİR AYNI desen (`.ctr` + doluysa
+  ortalanmış `✓` ve hücrenin `title`'ında tam metin, boşsa soluk `—`) — yeni bir CSS/yardımcı İCAT EDİLMEDİ, var olan
+  `.tbl td.ctr` sınıfı (fiyat çalışması için 2026-11-19'da eklenmişti) yeniden kullanıldı. Cihaz durumu ile Dosya
+  sütunu arasına **"Not"** ve **"Hata"** sütunları eklendi; backend zaten `note`/`issueNote` alanlarını dönüyordu
+  (`row()`), hiçbir backend değişikliği gerekmedi. `npm test` 945/945 (sayı değişmedi). Tarayıcıda (izole,
+  AUTH_DISABLED, 4 sentetik cihaz — notu olan/hatası olan/ikisi de olan/hiçbiri olmayan) uçtan uca doğrulandı: dört
+  kombinasyon da doğru ✓/— gösterdi, `title` doğru tam metni taşıdı. **Yalnız ekran tablosuna eklendi, "Listeyi
+  yazdır" önizlemesine BİLEREK eklenmedi** (kullanıcı yalnız ekranı istedi, kağıt form zaten tam metni basmıyor).
+  **v1.0.18'e girdi** (aşağıya bakın).
+
+**Kalibrasyon sertifikası PDF'leri, sürükle-bırak ile (2026-11-25, kullanıcı isteği: "bu ekranda bir pdf yükleme
+kısmı... sürükle bırak şeklinde de çalışsın"):** "Düzenle" penceresine — yalnız VAR OLAN cihazda, yeni/henüz
+kaydedilmemiş cihazda değil — "Kalibrasyon sertifikası / dosyalar (PDF)" bölümü eklendi: dosya listesi (ad, sayfa,
+boyut, "Aç"), "PDF yükle…" (çoklu dosya seçici) VE **pencerenin herhangi bir yerine sürüklenip bırakılan PDF'ler de
+aynı şekilde yüklenir** (`sample-tracking.js`'in `addDrawing`/`uploadDrawings` deseniyle BİREBİR, artı sürükle-bırak).
+- **Paylaşılan içerik-adresli dosya deposu (`drawing_files`, quality-db.js) ALTINCI tüketicisi: `device_files`.**
+  Bu vesileyle, her yeni tüketici eklendiğinde (`sample_drawings` 2026-11-13, `gkk_files` 2026-11-17) İKİ AYRI yerin
+  (`sample-tracking.js`, `price-studies.js`) kendi "blob hâlâ kullanılıyor mu" SQL'ini GÜNCELLEMEYİ UNUTTUĞU (kod
+  incelemesinde daha önce bulunup düzeltilmiş, tekrarlayan bir hata sınıfı) kökten kapatıldı: `quality-db.js`'e
+  paylaşılan `DRAWING_FILE_CONSUMER_TABLES` listesi + `dropDrawingFileIfUnused(db, sha)` fonksiyonu eklendi,
+  `quality-db.js`'in kendi `#dropFileIfUnused`'ı, `sample-tracking.js#deleteDrawing` ve `price-studies.js#delete`
+  artık BUNU çağırıyor (üç ayrı kopya SQL yerine tek kaynak). **Bu refactor sırasında `price-studies.js#delete()`
+  ile `sample-tracking.js#deleteDrawing()`'in ikisinin de `gkk_files`'ı HİÇ SAYMADIĞI (2026-11-17'de gkk_files
+  eklenirken unutulmuş, gerçek bir pre-existing bug) fark edilip aynı anda düzeltildi** — artık altı tüketicinin
+  hepsi her yerde sayılıyor.
+- **Backend:** `measuring-devices.js`'e `device_files` tablosu (sample_drawings/wo_drawings ile BİREBİR aynı yapı)
+  + `listFiles`/`addFile`/`deleteFile`/`fileData` (addDrawing/deleteDrawing ile aynı doğrulama: geçerli/şifresiz
+  PDF, en çok `MAX_DRAWINGS` (8), aynı içerik iki kez eklenemez) + `list()`/`get()`'e `fileCount` (liste ekranındaki
+  "Dosya" sütunu için, GKK/Teknik Resim Takip'teki aynı rozet). Uçlar: `GET/POST /api/planning/devices/:id/files`
+  (liste/yükle, `?name=`) · `GET /api/planning/device-files/:id` (indir/aç) · `DELETE /api/planning/devices/:id/
+  files/:fileId` (kaldır) — `olcucihazlari` ekranının READ/WRITE yetkisiyle (numune takipteki addDrawing/
+  deleteDrawing ile AYNI desen: ekle/kaldır admin'e kilitlenmedi, "Düzenle"yi kim yapabiliyorsa o yükler/kaldırır).
+  Cihaz SİLİNİRKEN bağlı `device_files`/blob TEMİZLENMEZ (sample-tracking.js#delete()'teki AYNI, bilinçli olarak
+  kapsam dışı bırakılan boşluk — önce dosyaları tek tek kaldırmak kullanıcıya kalır).
+- **Dashboard:** `planning-devices.js` — dosya bölümü yalnız `d` (var olan kayıt) varken render edilir; sürükle-bırak
+  `m.dlg` (tüm `<dialog>` penceresi) üzerinde `dragenter`/`dragleave`/`drop` dinler, `.dr-box`'a `pl-drop-over`
+  (Fiyat çalışması'nın "ana ekrana sürükle-bırak" ile AYNI sınıf) ekleyip kaldırır; PDF olmayan dosya sürüklenirse
+  uyarır. Yükleme/kaldırma `onDone()` çağırır ki ARKA PLANDAKİ liste ekranının "Dosya" rozeti kapatmadan hemen
+  güncellensin (bu çağrı önce EKSİKTİ, tarayıcıda denerken fark edilip eklendi).
+- **Doğrulama:** `measuring-devices.test.js`'e 2 yeni test (ekle/listele/indir/kaldır + aynı PDF iki kez
+  eklenememe + blob gerçekten silinmesi; BAŞKA bir tüketiciyle — numune — paylaşılan blobun kaldırmada
+  KAYBOLMAMASI) + HTTP testine yükleme/indirme/kaldırma eklendi. `npm test` 939/939 yeşil. **Tarayıcıda gerçek
+  sunucuya (AUTH_DISABLED) karşı uçtan uca denendi:** dosya bölümü doğru render edildi; gerçek bir sentetik PDF
+  **sürükle-bırak olayı JS ile tetiklenerek** (gerçek OS sürükle-bırak bu ortamda scriptlenemiyor, ama `DragEvent`
+  + `DataTransfer` ile dispatch edilen sentetik olay AYNI gerçek event handler'ları tetikliyor) yüklendi — dosya
+  listede göründü, "Aç" gerçek `application/pdf` içerik döndürdü, arka plandaki liste satırının "Dosya" rozeti
+  SAYFA YENİLEMEDEN "2 dosya" oldu (yukarıdaki `onDone()` düzeltmesinden sonra); `DELETE` ile kaldırma HTTP
+  üzerinden doğrulandı (tarayıcıdan "Kaldır" tıklaması `window.confirm()`'de takıldı — diğer "Sil…" düğmeleriyle
+  AYNI bilinen ortam sınırı, native onay penceresi bu araçta sınanamıyor).
+- **DENENMEDİ:** tarayıcının native dosya seçiciyle gerçek dosya seçimi VE gerçek OS sürükle-bırağı (yalnız
+  sentetik `DragEvent`/`DataTransfer` ile test edildi); gerçek bir kalibrasyon sertifikası PDF'iyle fabrika
+  kullanımı; "Kaldır" butonunun `window.confirm()` sonrası gerçek tıklanışı.
+
+**"Kalibrasyona gönderildi" durumu + Filtre penceresi + "benzer cihaz/yedek" (2026-12-03, kullanıcı isteği):**
+- **Dördüncü kalibrasyon durumu, sarı, elle işaretlenir:** kullanıcı kararı — "bazı cihazlar kalibrasyona
+  gönderildiğinde yanlış görünüyor, o zaman sarı bir 'kalibrasyona gönderilmiş' durumu olsun." `measuring-devices.js`'e
+  `sent_for_calibration` ('evet'/'hayir', eski veritabanları açılışta `#migrate()` ile genişler) eklendi; `#withStatus`'ta
+  öncelik sırası **`pasif` > `gonderildi` > tarih hesabı** (`pasif` hâlâ en üstte — emekliye ayrılmış bir cihaz "kalibrasyona
+  gitti" de görünmemeli). Tarih hesabından TAMAMEN BAĞIMSIZ — sistem kendiliğinden temizlemez, usta cihaz geri gelince
+  elle kapatır (kalibrasyon tarihi girilse bile otomatik kapanmaz, bilinçli: "ne zaman gerçekten geri geldiği" insan kararı).
+  `CAL_STATUS`'a `'gonderildi'` eklendi; dashboard'da `CAL_CHIP`/`CAL_LABEL`'e `↻` ikonlu sarı (`warn`) girdi, satır rengi
+  `sari` ile aynı (`pl-waiting`). Düzenleme penceresine "Kalibrasyona gönderildi mi?" (Evet/Hayır) seçimi eklendi.
+- **Filtre penceresi:** arama kutusunun yanındaki ayrı Durum/Kalibrasyon `<select>`'leri kaldırılıp TEK bir "Filtre"
+  düğmesine (aktif filtre sayısını gösterir: `Filtre (2)` gibi) toplandı — açılınca Durum, **Cihaz tanımı** (yeni),
+  **Bölüm** (yeni), Kalibrasyon (gönderildi dahil) alanlarını TEK pencerede (`fld-grid`, `openModal`) gösterir, "Uygula"/
+  "Temizle". Cihaz tanımı/Bölüm SERBEST METİN değil, var olan DISTINCT değerlerden seçilir (kullanıcının kendi örneği:
+  "görüntü makinası mı dijital kumpas mı") — `measuringDevices.names()`/`departments()` (yeni, `SELECT DISTINCT`) ve
+  yeni uçlar `GET /api/planning/devices/names` · `GET /api/planning/devices/departments`; `list()`'e `name`/`department`
+  TAM eşleşme süzgeci eklendi (`&name=&department=`).
+- **"Benzer cihazlar (olası yedek)":** kullanıcının kendi örneği (iki ekran görüntüsü) — aynı KUMPAS/DİJİTAL KUMPAS/
+  MITUTOYO/0-150/0,01/HALKA-TAMPON cihazının biri "KALİTE YEDEK" bölümünde, diğeri "ÜRETİM"de; yalnız Takip no/Seri no/
+  Bölüm/Teslim alan farklı. `similarDevices(id)` (yeni) kategori+cihaz tanımı+marka+ölçüm aralığı+çözünürlük+mastar
+  özelliğini (takip no/seri no/bölüm/tarihler BİLEREK dışarıda) paylaşan kendisi HARİÇ cihazları döner (`#specKey`,
+  `foldTr` ile Türkçe/büyük-küçük harf duyarsız; hesap istek anında yapılır, ayrı bir sütun/sayaç tutulmaz — tablo küçük).
+  Uç: `GET /api/planning/devices/:id/similar`. Düzenleme penceresine "Benzer cihazlar (olası yedek)" bölümü eklendi
+  (dosya bölümüyle AYNI `dr-box`/`dr-list` deseni, salt okunur: takip no + bölüm + kalibrasyon çipi); yeni bir cihaz
+  oluşturulurken `d` henüz `null` olduğu için ilk `loadSimilar()` erken dönüyordu — kayıt oluşturulduktan HEMEN SONRA
+  (`wasNew` dalı) tekrar çağrılıp GERÇEK liste getirilir (boş varsayılmaz: yeni eklenen bir cihazın da gerçek bir
+  yedeği olabilir).
+- **Yetki:** üç yeni uç da `olcucihazlari`/`read` (liste ile aynı — filtrenin kendisi ve "yedek" bilgisi salt okunur,
+  kalibrasyon durumunu değiştiren tek şey var olan `PUT .../devices/:id`'nin yazma yetkisi).
+- **Testler:** `measuring-devices.test.js`'e 6 yeni test (öncelik sırası — pasif > gönderildi > tarih, elle kapatınca
+  normale dönüş, geçersiz değer hatası —, name/department süzgeci, `names()`/`departments()` distinct+alfabetik+boş
+  hariç, `similarDevices()` eşleşme + farklı ölçü aralığının eşleşmemesi + simetri, eski veritabanı göçü — ALTER
+  TABLE ile sütun eklenir, eski kayıt okunabilir kalır) + HTTP testine 5 yeni assertion. `backend/auth/policy.test.js`'e
+  3 yeni satır. `npm test` tüm ilgili dosyalar yeşil (`measuring-devices.test.js` 18/18, `policy.test.js` 26/26).
+- **Tarayıcıda bu makinenin dev veritabanına (gerçek 156 cihaz, AUTH_DISABLED) karşı UÇTAN UCA doğrulandı:** "Filtre"
+  düğmesi açılınca Cihaz tanımı açılır kutusu gerçek değerlerle doldu (kullanıcının kendi örneği "GÖRÜNTÜ MAKİNASI -
+  VM2010" ve "DİJİTAL KUMPAS" dahil); "Cihaz tanımı: DİJİTAL KUMPAS" ile filtrelenince düğme "Filtre (1)" oldu ve
+  liste 156'dan 8'e daraldı — bu 8 kayıt arasında **kullanıcının iki ekran görüntüsündeki GERÇEK iki cihaz**
+  (`0189K-0326-01065` KALİTE YEDEK ve `0189K-0326-01066` ÜRETİM - CNC Operatörü) çıktı. Birini açınca "Benzer
+  cihazlar (olası yedek)" bölümü **GERÇEKTEN diğerini (ve aynı spesifikasyondaki 6 cihazı daha) listeledi** — kalite
+  biriminin elle fark ettiği "bu ikisi aynı cihazın kopyası" ilişkisini sistem kendiliğinden buldu. "Kalibrasyona
+  gönderildi mi?" alanı "Evet" yapılıp kaydedilince hem düzenleme penceresinin başlık çipi hem arka plandaki liste
+  satırı **anında** "↻ kalibrasyona gönderildi" (turuncu/sarı, `pl-waiting` satır rengi) oldu — yeşil/kırmızıdan
+  görsel olarak ayırt edilebilir; "Hayır"a geri alınca eski "✓ kalibrasyonlu" durumuna döndü. Test amaçlı yapılan bu
+  tek değişiklik gerçek veride KALICI BIRAKILMADI — kayıt eski hâline (`sentForCalibration: 'hayir'`) geri
+  kaydedildi, "Filtre" temizlenip ekran varsayılan (156 cihaz, filtresiz) duruma döndürüldü.
+- **DENENMEDİ:** gerçek yazıcıdan A4 baskı (filtre/benzer cihaz ekranda kalan özellikler, kâğıt forma hiç yansımaz —
+  bilinçli); fabrika PC'sindeki gerçek 157+ cihazla "benzer cihaz" eşleşmesinin bu makinedeki 156 kayıttan DAHA
+  BÜYÜK bir veri setinde ne kadar isabetli çıktığı (mastar özelliği/ölçüm aralığı yazımındaki küçük farklılıklar —
+  ör. "0-150" vs "0-150mm" — eşleşmeyi KAÇIRABİLİR, normalize EDİLMEDİ, bilinçli basit tutuldu).
 
 ### Teknik Resim Takip (EYS.LS.007 "Seri Üretim Teknik Resim Takip Listesi") — 2026-11-06, kullanıcı isteği
 
@@ -1982,6 +3025,153 @@ dosya satırını SİLİP yenisini EKLEDİĞİ için geçmiş iz bırakmadan kay
   vermesi (göçle gelen İzleyici/Operatör rollerine otomatik eklenmedi — diğer yeni ekranlarla aynı, `Ayarlar >
   Roller`den elle verilir); çok büyük (>1000) ürün listesinde arama performansı (514 ürünle sorunsuzdu).
 
+**Müşteriye göre GRUPLU liste — açılır kutu YERİNE kütüphanedeki gibi tıkla-aç accordion, grup anahtarı Excel
+METNİ DEĞİL kodun kendisi (2026-12-07, kullanıcı isteği: "teknik resim takibe şirket klasörlü bir yapı... teknik
+resim kısmına tıklayınca direkt teknik resimler değil de kütüphane kısmındaki gibi şirket isimleri çıksın, sonra
+şirket ismine tıklayınca o şirketin ürünlerinin teknik resimleri çıksın"):** 2026-11-10'daki "Müşteriye göre
+filtreleme" açılır kutusu TAMAMEN KALDIRILDI, yerine program kütüphanesinin (`library-view.js`) klasöre-göre-
+gruplama deseninin BİREBİR AYNISI geldi — `<details class="grp">`/`.grp-body`, grup başlığı `<müşteri> · N ürün ·
+M/N resim var`, açık/kapalı durum `openGroups` Set'inde hatırlanır (liste yenilense de kapanmaz — kütüphanedeki
+`host.addEventListener('toggle', ...)` deseniyle AYNI), arama sırasında TÜM gruplar zorla açılır, 3 grup ya da
+azsa ilk açılışta hepsi açık gelir.
+- **İlk tasarım (grup anahtarı = EYS.LS.007'nin "Müşteri" METNİ) DENENDİ, kullanıcı sorunca gerçek veriyle TERS
+  çıktı:** salt okumayla gerçek `drawing_tracking` verisine bakılınca `musteri` metninin "WORIMEX" (düz I, 5
+  ürün) ile "WORİMEX" (Türkçe noktalı İ, 21 ürün) gibi İKİ farklı yazımla duran AYNI firmayı iki ayrı gruba
+  böldüğü, ve kullanıcının Numune Takip'te (EYS.FR.012) zaten kullandığı KESİN 19 müşteri grubu listesiyle
+  (`backend/planning/sample-customer-groups.js`, kod önekinin SON 3 HANESİNE göre — ör. "SR018.013" → Berg Metal)
+  hiç karşılaştırılmadığı görüldü (bkz. [sample-customer-groups.js](backend/planning/sample-customer-groups.js)).
+  Kullanıcı (`AskUserQuestion`) kesin kod-önekine göre gruplamayı seçti.
+- **Grup anahtarı artık ürünün Alen kodunun SONUNDAKİ 3 hanesi** (`groupOfStockCode()`, `dashboard/planning-
+  drawing-tracking.js`; `backend/planning/incoming-orders.js`'teki `customerGroupOfStockCode`'un AYNI mantığı —
+  dashboard backend dosyalarını import edemediği için burada tekrarlanır, ikinci bir LİSTE İCAT EDİLMEDİ: kanonik
+  19 grup `GET /api/planning/samples/customer-groups`'tan çekilir). Biçime uymayan (`.NNN` sonu yok) ya da bilinen
+  19 gruptan birine düşmeyen kod **"Eşleşmeyen / diğer"** grubuna gider, listenin EN SONUNDA; diğer gruplar artık
+  ALFABETİK DEĞİL, kanonik kod numarasına göre (001→019) sıralı.
+- **Kod önekine göre gruplayınca bile GERÇEK bir tutarsızlık bulundu, BİLİNÇLİ OLARAK GİZLENMEDİ:** `.002`
+  (Ayvaz) kod önekindeki 208 üründen 5'inin Excel'deki "Müşteri" metni "AYVAZ" DEĞİL — 3'ü "AYVAZ N", 1'i "BERG
+  METAL", 1'i "KONVEYÖR" (salt okumayla doğrulandı). Yani bu 5 ürün grup başlığında "Ayvaz" altında görünür ama
+  Excel'in kendisi onları başka bir müşteriye yazmış — kodun mı yanlış atandığı, Excel'in mi yanlış girildiği
+  belirsiz, admin karar vermeli. Bu yüzden grup içindeki tablo **"Müşteri (Excel)"** adında bir sütun TAŞIR
+  (eski tasarımda grup başlığı zaten müşteri olduğu için bu sütun kaldırılmıştı, şimdi anahtar farklı bir şey
+  olduğu için GERİ EKLENDİ): her satırda Excel'in kendi yazdığı müşteri metni ayrıca görünür, grup başlığıyla
+  çakışırsa fark gizlenmez. "Düzenle" penceresindeki "Müşteri" alanı (bu metni düzeltir) ve satıra basınca resim
+  açma davranışı DEĞİŞMEDİ.
+- **Sayfalama kaldırıldı, tüm ürünler TEK seferde çekilir** (kütüphane ekranıyla AYNI yaklaşım — gruplamak için
+  önce TÜM veriye ihtiyaç var): `limit=2000` ile (sunucu ucunun izin verdiği azami, bugünkü ~530 üründen çok
+  üstünde) `offset=0` sabit; eski "Daha fazla göster" düğmesi ve `PAGE=100` sabiti kaldırıldı.
+- **Backend hiç değişmedi** — `GET /api/planning/drawing-tracking?q=&limit=&offset=` zaten `musteri` alanını
+  döndürüyordu, gruplama TAMAMEN istemci tarafında. `customers()` ucu (`GET .../customers`) artık bu ekrandan
+  ÇAĞRILMIYOR ama backend'den SİLİNMEDİ (zararsız, başka bir tüketicisi çıkarsa diye); yeni çağrılan
+  `GET /api/planning/samples/customer-groups` zaten Numune Takip'in kullandığı var olan uç, YENİ bir uç
+  İCAT EDİLMEDİ.
+- **Serbest arama kutusu** hâlâ yalnız ÜRÜNÜN KENDİ alanlarını arar (stok kodu/ad/müşteri KODU — `search_key`),
+  müşteri ADINI (grup başlığı) aramaz — bu, eski açılır kutunun da ("Stok kodu, ürün adı ya da müşteri kodu
+  ara…" kutusu müşteri adını hiç aramıyordu, müşteri seçimi AYRI bir açılır kutuydu) davranışıyla TUTARLI, bir
+  gerileme değil: müşteri artık arayarak değil, gruba TIKLAYARAK bulunuyor.
+- **Tarayıcıda gerçek dev sunucusuna (AUTH_DISABLED, gerçek 533 ürün) karşı uçtan uca doğrulandı:** gruplar
+  kanonik kod sırasına göre doğru göründü (Siamp 001 → ... → Klinger 019 → Eşleşmeyen/diğer, toplamda 18 grup —
+  008 "Ayvaz N" ve 018 "Pipefit" kodlarında hiç ürün yok, hiç render edilmedi); "Ayvaz" (002) grubunun içindeki
+  "Müşteri (Excel)" sütununda GERÇEKTEN "AYVAZ":154 · "—":49 · "AYVAZ N":3 · "BERG METAL":1 · "KONVEYÖR":1
+  dağılımı çıktı (yukarıdaki bulgu); "Worimex" (004) grubunda "WORİMEX":21 ile "WORIMEX":5 artık AYNI grupta
+  (eski hatanın düzeldiği doğrulandı); kodu `.020` olan (bilinen 19 grubun dışında) tek ürün doğru şekilde
+  "Eşleşmeyen / diğer"e düştü; arama kutusuna bir kod yazınca (ör. "SR001.013") yalnız o grup kalıp zorla açıldı;
+  konsolda hata yok.
+- **DENENMEDİ:** fabrika PC'sinde gerçek kullanım; ürün sayısı 2000'i aşarsa (bugünkünün ~4 katı) `limit` sınırına
+  takılma — o zaman ya sunucu ucunun azami `limit`i yükseltilmeli ya da gruplama sunucu tarafına taşınmalı; Excel
+  "Müşteri" metni ile kod önekinin çakıştığı 5 üründen hangisinin yanlış olduğu (kod mu, Excel mi) henüz admin
+  tarafından incelenmedi/düzeltilmedi.
+
+**AYNI gruplama Ürün kartları ekranına da taşındı (2026-12-07, kullanıcı isteği: "bunu ürün kartları için de
+yap"):** `groupOfStockCode`/`groupByCustomer` (gruplama matematiği + kanonik sıralama) tek tanım olarak
+`planning-common.js`'e çıkarıldı — ÜÇÜNCÜ bir kopya İCAT EDİLMEDİ, Teknik resim takip ekranı da artık buradan
+import ediyor (kendi yerel kopyası silindi). `dashboard/planning-products.js#renderProducts`: eski offset-tabanlı
+sayfalama ("Daha fazla göster", `PAGE=100`) KALDIRILDI (kütüphane/teknik resim ekranıyla AYNI yaklaşım —
+gruplamak için önce TÜM veri gerekiyor), yerine `LIMIT=2000` ile tek seferde tam liste + aynı `<details
+class="grp">` accordion (açık/kapalı hatırlama, arama sırasında zorla açık, kanonik kod sırası, "Eşleşmeyen /
+diğer" en sonda). **Sunucu ucunun azami `limit`i 500'den 2000'e çıkarıldı** (`backend/planning/routes.js`,
+`GET /api/planning/products`) — bugünkü 533 üründen azdı, tam listeyi tek istekte çekemiyordu (ilk denemede
+fark edildi: liste "533 ürün (ilk 100 gösteriliyor)" diyordu, çünkü backend hâlâ eski rotayı bellekte tutuyordu —
+dashboard'daki JS değişikliği tarayıcı yenilemesiyle hemen etkiliyken, `routes.js` (backend) değişikliği için dev
+sunucu SÜRECİNİN yeniden başlatılması gerekti, `scripts/dev.js` dosya izlemiyor). Bu ekranda Teknik resim
+takip'teki "Müşteri (Excel)" sütununa KARŞILIK gelen bir şey YOK (ürün kartının kendi "Müşteri kodu" alanı —
+`customerCode` — Excel'in müşteri ADI değil, müşterinin KENDİ parça kodu; çapraz kontrol edilecek ayrı bir
+serbest-metin kaynağı burada hiç yok) — bu yüzden ek bir sütun eklenmedi.
+- **Tarayıcıda gerçek dev sunucusuna (533 ürün) karşı uçtan uca doğrulandı:** backend süreci yeniden başlatılınca
+  grup boyutları (Siamp 11 → ... → Klinger 5 → Eşleşmeyen/diğer 1, toplam 533) Teknik resim takip ekranındaki
+  AYNI sayılarla BİREBİR örtüştü (aynı paylaşılan fonksiyon, aynı ürün evreni — çapraz doğrulama); bir satıra
+  tıklayınca (Berg Metal grubundan Nİ005.013) ürün düzenleme penceresi doğru açıldı; `npm test` 1022/1022 yeşil.
+- **DENENMEDİ:** fabrika PC'sinde gerçek kullanım; "Yeni ürün" ile eklenen bir ürünün hangi gruba düşeceği
+  (kodu girilirken henüz kaydedilmediği için yeni kart kaydedildikten sonra liste yenilenince doğru gruba
+  düşer — bu akış tek tek tıklanarak denenmedi, yalnız var olan bir ürünü düzenleme denendi).
+
+**"Düzenle" penceresinden ELLE teknik resim (PDF) yükleme (2026-11-25, kullanıcı isteği: "klasörde görünen görseller
+var ya onları da yükleyebilmeli ... yükleyince ürün kartına da eşlesin"):** klasörden eşleme tek seferlik ve toplu;
+tek bir ürüne hemen bir PDF eklemek için elle bir yol yoktu. `openTrackingDialog`'a (`dashboard/planning-
+drawing-tracking.js`) "Teknik resimler (PDF)" bölümü eklendi — var olan dosyaları listeler ("Aç" bağlantısı, kaynağı
+"klasörden"/"elle yüklendi" diye ayırır) ve "PDF yükle…" ile çoklu dosya seçtirir (numune takip'in `drawingsHtml`/
+`uploadDrawings` deseniyle AYNI, sırayla yükler, hata çıkınca durur).
+- **Yüklenen dosya, klasörden eşlemeyle AYNI yan etkiyi taşır** (`Planning#addProductDrawing`, yeni): ürün kartına
+  bağlanır, rev no takip edilir (`drawingTracking.recordDrawingChange`: ilk dijital eşleme artırmaz, gerçek
+  revizyon +1 artırır — `doc-folder.js#match()`'in `had` mantığıyla BİREBİR aynı), bitmemiş/resimsiz iş emirlerine
+  de bağlanır (`quality.applyProductDrawingsToOpenOrders`). Uç: `POST /api/planning/products/:kod/drawings?name=`
+  (gövde = ham PDF, `teknikresim`/yazma).
+- **Gerçek bir hata bu özelliği eklerken bulunup düzeltildi:** dosya listesini çekmek için hem bu yeni yükleme
+  diyaloğu hem de SATIRA BASINCA PDF açan var olan `openDrawing()` `GET /api/planning/products/:kod` uğratıyordu —
+  bu uç `'urunler'` ekranına kayıtlı (`'teknikresim'` değil), yani yalnız `teknikresim` yazma yetkisi verilmiş bir
+  role (admin değil) bu iki özellik de SESSİZCE 403 ile çalışmıyordu (tarayıcıda gerçek bir "Kalite" rolüyle
+  denerken "Dosyalar yükleniyor…" takılı kalarak bulundu). Düzeltme: DAR, yalnız `teknikresim` yetkisiyle çalışan
+  yeni bir uç — `GET /api/planning/drawing-tracking/:kod/files` (`Planning#productDrawingFiles`, yalnız 'cizim'
+  dosyalarını döner) — hem `openDrawing()` hem yeni yükleme diyaloğunun dosya listesi bunu kullanır, `'urunler'`
+  okumaya artık hiç bağımlı değil (diğer ekranlardaki "dar, ekrana özel uç" ilkesiyle aynı, ör. `programs/
+  product-search`, `samples/materials`).
+- **Testi:** `drawing-tracking.test.js`'e 5 yeni test (`addProductDrawing`: ilk yükleme rev no artırmaz/kaynağı
+  "elle", ikinci farklı içerikli yükleme gerçek revizyon sayılır, ürün kartı yoksa 404, aynı PDF iki kez
+  yüklenemez, bitmemiş iş emrine otomatik bağlanır; `productDrawingFiles`: yalnız cizim döner, etiket hariç, ürün
+  kartı yoksa 404; HTTP: yükleme + dosya listesi ucu) + `backend/auth/policy.test.js`'e yeni bir ekran testi (bu
+  ekranın HİÇ policy testi olmadığı bu sırada fark edilip eklendi). `npm test` 936/936 yeşil.
+- **Tarayıcıda, gerçek bir "Kalite" rolüyle (yalnız `gkk`+`teknikresim` yazma, admin DEĞİL) izole bir scratch
+  sunucuda uçtan uca denendi:** dar uç eklenmeden önce "Dosyalar yükleniyor…" takılı kaldığı (403), düzeltmeden
+  sonra "Henüz PDF yok." + "PDF yükle…" düğmesinin doğru göründüğü doğrulandı. **Gerçek dosya seçiciyle fiili
+  yükleme DENENMEDİ** (bu oturumun tarayıcı aracında native dosya seçici sürülemedi — projedeki diğer yükleme
+  özellikleriyle aynı bilinen sınır); yükleme mekaniğinin kendisi gerçek bir PDF ile backend HTTP testinde
+  uçtan uca doğrulandı.
+
+**İKİNCİ bir "dar uç" eksiği, AYNI kök nedenin devamı — asıl PDF İÇERİĞİ hâlâ `'paketleme'`'ye kilitliydi
+(2026-11-30, kullanıcı fabrika PC'sinde gerçek "Operatör" rolüyle — `teknikresim: yazabilir`, `paketleme: kapalı`
+— bulup ekran görüntüsüyle bildirdi):** yukarıdaki 2026-11-25 düzeltmesi yalnız dosya LİSTESİNİ (`drawing-tracking/
+:kod/files`) `'urunler'`den kurtarmıştı; `openDrawing()`'in satıra basınca PDF'i GERÇEKTEN açtığı uç
+(`GET /api/planning/product-files/:id`, `window.open(...)`) hâlâ `backend/auth/policy.js`'de **yalnız
+`'paketleme'`** ekranına kayıtlıydı (`routes.js`'teki eski doc-comment — "operator + yonetici" — bunun 2026-10-30
+esnek rol sistemine geçmeden ÖNCEki sabit role dayandığını, geçişte `'paketleme'`ye rastgele eşlendiğini gösteriyor).
+Sonuç: yalnız `teknikresim` yetkisi olan (paketleme ekranı kapalı) bir rol dosya listesini görüyor ama satıra basınca
+gerçek içerik isteği (`/api/planning/product-files/1`) **403 "Bu ekrana erişim yetkiniz yok."** ile reddediliyordu —
+DevTools Network sekmesinde kullanıcı tarafından yakalandı.
+- **Kök neden farklı, bu yüzden aynı dar-uç çözümü uygulanamaz:** bu sefer sorun "yanlış tek ekrana bağımlılık"
+  değil, **GERÇEKTEN üç ayrı ekranın PAYLAŞTIĞI bir kaynak** (`doc-folder.js`'in `product_files` tablosu — ürün
+  kartının kendi "Dosyalar" bölümü `'urunler'`, Teknik Resim Takip'in satır açma `'teknikresim'`, Paketleme
+  formunun etiket gösterimi `'paketleme'`) TEK bir sabit ekrana kilitlenmişti. Üçünü de kapsayan DAHA GENİŞ bir
+  mimari eksiklik: `SCREEN_ROUTES`'un `[methods, regex, screenId, level]` biçimi o güne kadar yalnız TEK bir
+  `screenId` destekliyordu — paylaşılan bir kaynağı üç kez (üç farklı screenId'yle) eklemek de işe yaramazdı
+  (`classify()` yalnız İLK eşleşen satırı döner, OR semantiği hiç yoktu).
+- **Düzeltme, kök nedende (altitude ilkesi — bkz. CLAUDE.md §7):** `SCREEN_ROUTES`'un `screenId` alanı artık TEK
+  bir id YA DA bir **dizi** olabilir; `createGate` (`backend/auth/http.js`) dizi verilince kullanıcının
+  grants'ında bu ekranlardan **HERHANGİ BİRİNDE** yeterli yetki var mı diye bakar (OR semantiği: hiçbirinde yetki
+  yoksa "erişim yok", en az birinde var ama hiçbiri gereken seviyeyi karşılamıyorsa "yalnız görüntüleme" hatası).
+  `product-files/:id` artık `['urunler', 'teknikresim', 'paketleme']` (okuma) — gelecekte bu dosyayı dördüncü bir
+  ekran daha kullanırsa yalnız bu listeye eklenir, yeni bir uç/kod yazmaya gerek kalmaz.
+- **Testler:** `backend/auth/policy.js`'in yapısal doğrulama testi (`policy.test.js`) dizi-screenId'yi destekleyecek
+  şekilde güncellendi + yeni bir test (`product-files/:id`'in artık üç ekranlı bir dizi döndürdüğünü doğrular) +
+  `packing.test.js`'teki eski tekli-ekran varsayımı düzeltildi. `npm test` 964/964 yeşil.
+- **Gerçek, tam auth akışıyla (gerçek backend süreci, gerçek giriş, AUTH_DISABLED YOK) izole bir sunucuda uçtan uca
+  doğrulandı:** gerçek bir ürün kartı + gerçek bir PDF eklendi (admin); yalnız `{teknikresim: 'write'}` yetkili bir
+  rol/kullanıcı (`teknikci1`) oluşturulup o kullanıcı olarak giriş yapıldı; `GET /api/planning/product-files/:id`
+  düzeltmeden önce beklendiği gibi 403 verirdi, düzeltmeden sonra **200** döndü — hem doğrudan HTTP isteğiyle hem
+  TARAYICIDAN Teknik Resim Takip ekranında satıra tıklanarak (ağ sekmesinde `200 OK` doğrulandı). **Kontrol
+  testi:** tamamen ilgisiz bir yetkiyle (`{hammadde: 'write'}`) giren ikinci bir kullanıcı (`hammadde1`) için AYNI
+  istek hâlâ doğru şekilde 403 veriyor — düzeltme yalnız gerçek üç tüketiciye açıyor, herkese değil.
+- **DENENMEDİ:** fabrika PC'sindeki gerçek "Operatör" rolüyle (kullanıcının kendi kurulu ortamı) yeniden deneme —
+  bu düzeltme bir sonraki installer'a (v1.0.19) girip kurulana kadar oradaki kopya eski davranışı sürdürür.
+
 ### Paketleme listesi (EYS.LS.005 "Paketleme Listesi") — 2026-11-09, kullanıcı isteği
 
 Paketleme ekranına **üçüncü görünüm** ("Liste", `paketleme` ekranının "Paketleme formu"/"Kasalar" ile AYNI
@@ -2044,6 +3234,61 @@ ağırlığı (kg). Bugüne kadar bunun yalnız BİR parçası (koli içi adet) 
   tarayıcıdan native dosya seçiciyle içeri aktarma; fabrika PC'sinde gerçek kullanım (ustaların paketleme
   formunda yeni ürün akışını nasıl bulduğu); "Satırı düzelt" (updateRow) akışında bu alanların öğrenilmesi
   BİLİNÇLİ OLARAK yapılmıyor (yalnız `addRow`/ilk ekleme — plan kararı).
+
+**GERÇEK HATA bulunup düzeltildi — "KOLİ AĞIRLIĞI (KG)" içeri aktarılırken SATIRIN TAMAMINI (koli içi adet dahil)
+düşürüyordu (2026-11-26, kullanıcı fabrika PC'sinde — 192.168.1.50 — gerçek dosyayı içeri aktarırken fark etti):**
+kullanıcı gerçek `EYS.LS.005 PAKETLEME LİSTE.xlsx` dosyasını yükleyince düzinelerce "Satır N: Koli ağırlığı (kg)
+0 ile 500 arasında bir sayı olmalı." uyarısı çıktı ve "Liste" görünümünde çoğu ürünün KOLİ İÇİ ADET sütunu "—"
+kaldı (20'den fazla gerçek ürünün koli içi adedi hiç öğrenilmemişti). **Kök neden:** `importXlsx`'teki
+`koliAgirligiKg` alanı paylaşılan `fields.js#number()`'ı kullanıyordu — bu fonksiyon "." karakterini HER ZAMAN
+binlik ayracı sayıp atıyor (insanın Türkçe yazdığı metin için doğru kural), ama bu hücre `readXlsx`'ten geliyor
+ve `readXlsx` gerçek sayısal Excel hücrelerini zaten nokta-ondalık METNE çeviriyor (binlik gruplama HİÇ eklemez).
+Gerçek dosyada doğrulandı: hücre `"17.55"` (17,55 kg) → `.` atılınca `"1755"` → 500 sınırını aşıp REDDEDİLİYORDU.
+`maintenance.js`'teki motor gücü alanında DAHA ÖNCE bulunup düzeltilmiş (`§6 "Bakım"`) **AYNI hata sınıfı** —
+burada gözden kaçmıştı çünkü 2026-11-09'daki ilk doğrulama yalnız TEK bir satırı (SR003.002) elle kontrol etmişti
+ve o satırın ağırlığı (digit-stripping sonrası bile) tesadüfen 500'ün altında kalmıştı, bu yüzden geçmişti —
+gerçek dosyanın çoğu satırı (17-22 kg aralığında, 3-4 haneli) ise sistematik olarak reddediliyordu.
+**İkinci, daha ciddi yan etki:** `importXlsx`'teki `try{ const fields = {...} }` bloğu TÜM alanları TEK bir
+nesne literalinde kuruyordu — `koliAgirligiKg` alanı patlayınca `koliIciAdet`/`koliBoyutu`/`katSayisi` gibi
+GEÇERLİ diğer alanlar da satırla birlikte TAMAMEN KAYBOLUYORDU (hiçbiri kaydedilmiyordu). Bu yüzden "sr002.003
+yazınca koli içi adet gelmiyor" şikayeti aslında BU hatanın bir belirtisiydi — koli içi adet hiç öğrenilmemişti.
+**Düzeltme:** `#koliAgirligiFromXlsx(raw)` adlı yeni, `importXlsx`'e özel bir yardımcı eklendi — `maintenance.js`
+motor gücü deseniyle AYNI: `.`'ye DOKUNMADAN (yalnız `,`→`.` çevirip) `Number(raw)` ile ayrıştırır, 0-500 aralığı
+dışındaysa AYNI hata mesajını fırlatır. `update()` (dashboard "Düzenle" formu, insan girişi) DEĞİŞMEDİ — orada
+`.` hâlâ binlik ayracı olarak doğru yorumlanmaya devam ediyor.
+- **Testler:** `packing-specs.test.js`'e 2 yeni assertion + 1 yeni test eklendi (ilk testteki `agirlik=12.5`/`22`
+  değerlerinin artık doğru SAYISAL değer olarak — 125/22000 değil, 12.5/22 — kaydedildiğini doğrular; yeni test
+  gerçek dosyadaki 17.55/11.93 gibi değerlerin artık reddedilmeden doğru kaydedildiğini doğrular). `npm test`
+  943/943 yeşil.
+- **Ayrı, bug OLMAYAN bir nokta da netleşti:** Paketleme formundaki "Ürün" alanı bir arama kutusudur — yazınca
+  altında çıkan açılır listeden ürüne TIKLAMAK gerekir, yalnız yazıp bırakmak hiçbir ürünü "seçmez" ve bu yüzden
+  koli içi adet önerisi hiç gelmez (GKK/numune picker'larıyla AYNI, kasıtlı tasarım).
+- **DENENMEDİ:** bu düzeltmeden SONRA gerçek `EYS.LS.005` dosyasının fabrika PC'sinde (192.168.1.50, Setup.exe ile
+  kurulu AYRI bir kopya — bu düzeltme oraya yalnız yeni bir installer ile ulaşır) yeniden içeri aktarılması; o
+  zamana kadar o makinedeki `packing_specs` verisi EKSİK kalmaya devam eder (koli içi adet önerisi çoğu üründe
+  hâlâ boş görünür).
+
+**GERÇEK HATA bulunup düzeltildi — "Excel'den içeri aktar…" tıklanınca İKİ pencere birden açılıyordu, 5 EKRANDA
+BİRDEN (2026-11-26, kullanıcı fabrika PC'sinde — 192.168.1.50 — Paketleme > Liste'de canlı bulup ekran görüntüsüyle
+bildirdi):** kullanıcı Paketleme'nin "Liste" (EYS.LS.005) görünümünde kendi "Excel'den içeri aktar…" düğmesine
+basınca ÖNCE tamamen alakasız, GENEL bir "Excel / CSV içeri al" penceresi (İş emirleri listesi/Sipariş dosyası/GKK
+rapor no/İlk onay listesi biçimlerini anlatan — `planning-view.js`'nin ürün kartları/siparişler/GKK/ilk onay
+ekranları için olan PAYLAŞILAN içeri alma penceresi) açılıyor, kapatılınca ARKASINDA doğru "Excel'den içeri aktar
+(EYS.LS.005)" penceresi görünüyordu — yani tıklama İKİ ayrı pencereyi AYNI ANDA açıyordu. **Kök neden:**
+`planning-view.js`'nin HER sekmede her zaman aktif olan üst-düzey `host.onclick` dinleyicisi `[data-act="import"]`
+eşleşen HER tıklamayı (kendi "Excel içeri al…" düğmesi olmasa bile, bu özniteliği taşıyan HERHANGİ bir alt eleman)
+yakalayıp KENDİ genel `openImportDialog`'unu açıyordu — ama **beş ayrı ekranın kendi, o ekrana özel** "Excel'den
+içeri aktar…" düğmesi de (Paketleme Liste, Ölçüm Cihazları Takip, Teknik Resim Takip, Bakım, Takım ve Pens Takip)
+TESADÜFEN AYNI `data-act="import"` değerini kullanıyordu: tıklama hem o ekranın KENDİ yerel dinleyicisinde (doğru
+pencereyi açan) hem de `planning-view.js`'nin üst-düzey dinleyicisinde (yanlış, alakasız pencereyi açan) birden
+eşleşiyor, ikisi birden açılıyordu. **Düzeltme:** beş ekranın KENDİ düğmesi+yerel dinleyicisi benzersiz bir
+`data-act` değerine taşındı (`import-packing-list`, `import-devices`, `import-drawing-tracking`,
+`import-maintenance`, `import-tools`) — `planning-view.js`'nin genel `data-act="import"`'ına artık hiçbiri
+çakışmıyor. `npm test` 944/944 yeşil (saf DOM olay-devretme hatası, backend testi kapsamıyordu). **Tarayıcıda
+gerçek sunucuya karşı uçtan uca doğrulandı:** hem Paketleme > Liste hem Ölçüm Cihazları Takip'te düğmeye basılınca
+artık YALNIZ kendi doğru penceresi açılıyor, arkasında ikinci bir pencere yok. Teknik Resim Takip/Bakım/Takım ve
+Pens Takip ayrıca tek tek tıklanarak denenmedi (kod değişikliği birebir aynı desen, ama görsel doğrulama yalnız
+ilk iki ekranda yapıldı).
 
 ### Hammadde karantinası — yanlış teslimat (2026-11-10, kullanıcı isteği)
 
@@ -2242,6 +3487,42 @@ rastgele olması önemli" (makinelerin aynı anda, senkron bir saatte tiklenmesi
 - **DENENMEDİ:** gerçek fabrika PC'sinde/gerçek kullanımda (yalnız enjekte edilmiş `now`/`random` ile birim testli); rastgele
   zamanlamanın haftalarca sürede gerçekten "organik" (fark edilmeyecek kadar dağınık) görünüp görünmediği; kapatmanın tam bir döngü
   ortasında (hedef zaten planlanmışken) gerçekten durduğu yalnız testle sınandı, tarayıcıdan uçtan uca denenmedi.
+
+**Bakım: EYS.FR.016'nın kendi basılabilir "Bakım Kayıt Formu" (2026-12-03, kullanıcı isteği — "Paketlemedeki gibi görsel bir
+form istiyorum, aynı zamanda yazdırılabilir de olmalı; Geçmiş'e basınca o form açılmalı, yazdır butonu da olmalı"):**
+kullanıcı gerçek EYS.FR.016 Excel'ini (52 kutulu HAFTALIK + 12 kutulu AYLIK BAKIM TAKİP ÇİZELGESİ) paylaşıp "Geçmiş" düğmesinin
+düz log tablosu yerine, Paketleme Formu'ndaki (`planning-packing-form.js#openPrint`) AYNI desende basılabilir bir form açmasını istedi.
+- **`openHistoryDialog(asset, item, type)` tamamen yeniden yazıldı:** `planning-packing-form.js`'teki `openPrint` ile BİREBİR aynı
+  iskelet (`m.dlg.classList.add('pl-form-dlg')`, `printModal()`, `.pl-form-actions` yazdırmada otomatik gizlenir — ayrı bir "Kapat"
+  gerekmez, `openModal`'ın kendi başlık düğmesi yeter). Kalemin periyoduna göre **vardiya/gün/hafta → 52 haftalık**, **ay/yıl → 12
+  aylık** kutu (`gridRows`, kağıttaki "1-26 / 27-52" iki satırlı düzenin birebir aynısı); ticked kutu RENK DEĞİL **siyah dolu
+  zemin** (`pl-mnt-grid td.is-on{background:#111;color:#fff}`) — B/W yazıcıda da ayırt edilsin diye. ◀ ▶ ile yıl değiştirilebilir
+  (yazdırmada gizlenir); altta o yılın gerçek "kontrol" tikleri (tarih/saat/kim/firma/not/değişim) basılı tabloda.
+- **Backend, iki yeni parça:** `maintenance.js#yearGrid(assetId, itemId, year)` — ham log satırı DEĞİL, yalnız 52/12 uzunlukta
+  boolean dizi döner (yüksek frekanslı bir kalemde — ör. "vardiyada 2 kez" — bir yılda binlerce satır olabilir, `listLogs()`'un
+  `limit`'ine TAKILMADAN tek sorguyla hesaplanır); hafta kutuları takvim haftası DEĞİL, 1 Ocak'tan başlayan basit 7 günlük 52
+  dilim (kağıtta da yalnız numaralı kutular var). Yeni uç `GET /api/planning/maintenance/assets/:id/items/:itemId/grid?year=`
+  (`bakim`/read). `listLogs()`'a isteğe bağlı `from`/`to` (gg.aa.yyyy/ms) eklendi — formun "Kayıtlar" tablosu artık SEÇİLİ YILA
+  scoped (`kind=kontrol&from=&to=`), eski "son 100, tüm zamanlar" davranışı `from`/`to` verilmezse aynen kalır; route limit cap'i
+  500→1000'e çıkarıldı.
+- **Yeni CSS ailesi `.pl-mnt*`** (`.pl-pk*`/paketleme ile AYNI black-ink print pattern): `.pl-mnt-head/-title/-no/-meta/-item/
+  -sub/-grid/-log/-foot`. Önceki oturumda eklenen ekran-içi `.mnt-ygrid*` CSS'i (ilk, YANLIŞ anlaşılan tasarım — kullanıcı
+  "anlamadın" dedi) kaldırıldı, kod tabanında iz bırakılmadı.
+- **Testler:** `maintenance.test.js`'e 4 yeni test (hafta/ay grid hesabı, başka yıla ait tiklerin sayılmaması + yıl değişince
+  ızgaranın değişmesi, olmayan makine/kalem 404) + HTTP testine grid uç testleri (`unit:'ay'`, yıl filtresi, 404'ler).
+  `backend/auth/policy.test.js`'e yeni `grid` ucu satırı. `npm test` 989/989 yeşil.
+- **Tarayıcıda gerçek dev sunucusuna (AUTH_DISABLED, gerçek 11 makineli Bakım verisi) karşı uçtan uca doğrulandı:** "BS.004 ·
+  Tezgah içindeki Talaşın temizlenmesi" (vardiya/2kez) için form açıldı — başlık/MAKİNE ADI/MAKİNA NO/SİCİL KART NO doğru, 52
+  haftalık kutu doğru tarih aralıklarıyla (`title` ipucu), gerçek log'lardan hafta 47/48 SİYAH DOLU göründü, "Kayıtlar" tablosu
+  gerçek 4 kayıt (admin + Otomatik karışık) gösterdi; ◀ ile 2025'e geçince kutular boşaldı ve "Bu yıl hiç tik yok." doğru çıktı,
+  ▶ ile 2026'ya geri dönüldü. "BS.011 · Yağ değişimi" (6 ayda bir) için AYNI form "Aylık Bakım Takip Çizelgesi" (12 kutu) ile
+  doğru açıldı. **Geliştirirken gerçek bir operasyonel hata bulunup düzeltildi:** ilk denemede `/grid` ucu 404 veriyordu —
+  kök neden kod değil, `scripts/dev.js`'in dosya izlemediği (Node süreci eski `routes.js`'i bellekte tutuyordu); preview
+  sunucusu yeniden başlatılınca düzeldi. Hiçbir veri değiştirilmedi (yalnız gezinme/okuma).
+- **DENENMEDİ:** gerçek yazıcıdan A4 dikey baskı ve kağıt EYS.FR.016 ile yan yana karşılaştırma (yalnız ekran/`printModal()`
+  tetiklemesi, native yazdırma penceresi bu araçta sınanamıyor); "Rutin Bakım Kaydı"/"Arızi Bakım Kaydı" (asset'e bağlı, kaleme
+  bağlı DEĞİL serbest kayıtlar) BİLİNÇLİ OLARAK bu forma dahil edilmedi — kağıtta aynı sayfada olsalar da farklı bir kavrama
+  karşılık geliyorlar, "Kayıtlar" tablosu yalnız bu kalemin kendi `kind='kontrol'` tiklerini gösteriyor.
 
 ### Mail'den otomatik sipariş girişi — SONRAKİ MODÜL, 2026-11-16/17 kullanıcı istişaresi, PDF OKUMA TEMELİ ATILDI
 
@@ -2866,6 +4147,30 @@ hiç gerçek HTML ile denenmemiş) YANLIŞ olduğunu ortaya çıkardı:**
   Kullanıcının "mail üzerinden okuma yapmaya gerek yok, yönetici kopyalayıp yapıştırır" netleşmesiyle, Graph
   API/otomatik mail tarama artık bu özellik için GEREKSİZ görünüyor (§10'daki ilgili madde buna göre güncellendi).
 
+**GERÇEK HTML'de 2 hata bulunup düzeltildi — revizyonlar HİÇ algılanmıyordu (2026-11-25, kullanıcı kendi Outlook'undan
+gerçek bir revizyon e-postasını — SPR-751 / 211112069, Berg Metal — Ctrl+C/Ctrl+V ile "E-posta tablosunu yapıştır"a
+verdi; yukarıdaki "Hâlâ DENENMEDİ" notu artık geçersiz, GERÇEK ham HTML görüldü):** 8 satırın (İPTAL×2, adet
+değişikliği×4, termin değişikliği×1) HİÇBİRİNDE revizyon algılanmadı ("REVİZYON: —"). Kök neden, ham HTML'i geçici
+bir teşhis sayfasıyla (kullanıcının panosunu local bir Node sunucusuna yapıştırmasıyla) görüp bulundu:
+1. **Başlık satırının SONUNDA etiketsiz, BOŞ bir `<td>` vardı** (revizyon sütununun kendi başlığı hiç yazılmamış) —
+   `headerWidth` `rows[0].length`'ten (ham hücre sayısı) hesaplanıyordu, bu da gerçekte 5 tanınan sütun varken 6
+   sayılmasına yol açıyordu; her veri satırı da 6 hücre taşıdığı için `row.length > headerWidth` (6>6) HİÇBİR
+   satırda doğru olmuyordu. **Düzeltme:** `headerWidth = Math.max(...Object.values(headerIdx)) + 1` (TANINAN sütun
+   sayısı, ham hücre sayısı DEĞİL) — etiketsiz kuyruk sütunu artık headerWidth'in dışında kalıyor.
+2. **Sarı vurgu hücrenin kendi `<td style="...">`'sinde DEĞİL, içindeki `<p><span style="...background: yellow;">`
+   elemanındaydı** — `parseHtmlTableRows` yalnız `<td>`'nin KENDİ attr'larına bakıyordu, iç içe span'i hiç
+   taramıyordu. **Düzeltme:** vurgu artık hem `<td>` attr'larında hem hücrenin ham iç HTML'inde (`YELLOW_RE`/
+   `YELLOW_ATTR_RE`) aranıyor.
+   İkisi BİRLİKTE (her iki tespit yolu da aynı anda devre dışıydı) hiçbir revizyonun yakalanmamasına yol açtı.
+- **Testler:** `incoming-orders.test.js`'e GERÇEK HTML yapısını (etiketsiz kuyruk `<td>` + nested span vurgusu)
+  birebir yeniden üreten yeni bir test eklendi. `npm test` 942/942 yeşil.
+- **DENENMEDİ (yarına/sıradaki oturuma kalan iş, bkz. §10):** bu düzeltmeyle GERÇEK sunucuda (bu makinedeki test
+  sunucusu, `backend/server.js`'i doğrudan çalıştırıyor) yeniden deneme — sunucu RESTART edilmeden düzeltme
+  devreye girmez (kod dosyası güncellendi ama çalışan süreç eskisini bellekte tutuyor). **Fabrika PC'sindeki
+  KURULU kopyaya bu düzeltme hiç ulaşmaz** — oraya ulaşması için yeni bir installer (v1.0.12) üretilip o PC'de
+  kurulması/güncellenmesi ŞART (yalnız bu makinedeki test sunucusunu restart etmek YETERLİ DEĞİL, yalnız BURADA
+  test etmek için yeterli).
+
 **Müşteri tahmini artık ürün kodunun SONUNDAKİ 3 haneden de çıkarılır (2026-11-19, kullanıcı isteği):** gerçek
 dosyadan alınan bir ekran görüntüsünde e-posta tablosu taslağının `customerGuess`'i her zaman "müşteri tahmin
 edilemedi" diyordu — `importEmailTable` bu alanı hiç hesaplamıyor, hep `null` yazıyordu (yalnız PDF yolundaki
@@ -2924,7 +4229,8 @@ id'sinden türetilir (Ürün Tanıtım Kartı `K000001`/Hurda Girişi `H000001` 
   kendi `CREATE TABLE IF NOT EXISTS`'i ile — diğer alt modüllerle aynı desen, hangi modülden önce ilklenirse
   ilklensin bağımsız çalışır), `planning.js` (`this.supplyRequests`), `routes.js`, `dashboard/planning-supply-requests.js`.
 - **Ekran:** `shared/screens.js`/`dashboard/screens.js`'e `siparisfisi` (`writable:true`, `isemirleri`'nin hemen
-  ardında) eklendi; `NAV_LAYOUT`'ta "Depo" grubuna (Paketleme/Hurda girişi'nin yanına) girdi. `backend/auth/policy.js`
+  ardında) eklendi; `NAV_LAYOUT`'ta ilk başta "Depo" grubundaydı, **2026-12-04'te kullanıcı isteğiyle "Üretim"
+  grubuna taşındı** (İş emirleri/Numune/Hammadde/Fiyat çalışmasının yanına). `backend/auth/policy.js`
   `SCREEN_ROUTES`'a GET/POST/PUT/order/receive/back (okuma/yazma role'e); `DELETE` kayıtsız → admin.
 - **Uçlar:** `GET/POST /api/planning/supply-requests` (liste `?q=&status=` / yeni fiş, `{requestedBy, requestedOn?,
   note?, lines:[{qty, item, brand?}]}`, en az bir kalem zorunlu) · `GET/PUT /api/planning/supply-requests/:id`
@@ -2951,6 +4257,23 @@ id'sinden türetilir (Ürün Tanıtım Kartı `K000001`/Hurda Girişi `H000001` 
 - **DENENMEDİ:** gerçek yazıcıdan A4 baskı ve kağıt fişle yan yana karşılaştırma; fabrika PC'sinde gerçek kullanım;
   admin'in bu ekranı hangi role (yeni ya da var olan) açacağına karar vermesi (göçle gelen roller otomatik almadı);
   `window.confirm()` ile "Sil…" akışının tarayıcıdan uçtan uca tıklanması.
+
+**Nav rozeti — bekleyen sipariş fişi sayısı (2026-12-01, kullanıcı isteği: "Fiyat çalışması'ndaki gibi bildirim
+ekleyelim"):** `dashboard/planning-view.js`'teki tekil `fiyatBadgeBusy`/`paintFiyatBadge`/`refreshFiyatBadge` üçlüsü
+genel bir **`NAV_BADGES`** konfigürasyon listesine çıkarıldı (ikinci bir ekran aynı deseni isteyince kopya
+YAZILMADI) — her girdi `{tab, screen, endpoint, waitLabel, dotTitle}`; `canWrite(screen)` doğru olan kullanıcı için
+`endpoint`'in `total`'ını nav'daki sayı rozetine ve (grup kapalıysa) grup başlığındaki noktaya basar. İki girdi: `fiyat`
+(`price-studies?status=bekliyor`, değişmedi) ve yeni **`siparisfisi`** (`supply-requests?status=bekliyor`,
+"N sipariş fişi bekliyor"). **Grup noktası tab başına ayrı tutulur** (`grp-dot-<tab>`, eskiden tek `grp-dot`'tu) —
+`fiyat` ile `siparisfisi` o gün (2026-12-01) FARKLI gruplardaydı (`g-uretim` / `g-depo`) için şu an pratik bir
+çakışma yoktu, ama ikisi aynı gruba düşerse eski tekil isim birinin noktasını diğerininkiyle karıştırabilirdi; önden
+düzeltildi — **2026-12-04'te `siparisfisi` "Üretim" grubuna (`g-uretim`) taşınınca ikisi GERÇEKTEN aynı grupta
+kaldı**, bu tab-başına-ayrı-nokta tasarımı sayesinde iki ayrı nokta doğru şekilde yan yana durabiliyor.
+`setInterval`/ilk çağrı artık `refreshNavBadges(nav)` (eski `refreshFiyatBadge` adı kalmadı).
+`npm test` 974/974 (saf dashboard JS, backend testine girmiyor). **Tarayıcıda izole bir scratch sunucuda uçtan uca
+doğrulandı (2026-12-01, taşımadan önce):** API ile bir sipariş fişi oluşturulunca "Sipariş fişi" sekmesinde kırmızı
+"1" rozeti VE kapalı "DEPO" grup başlığında kırmızı nokta belirdi; fişi "sipariş verildi" yapınca (API) sayfa
+yenilenince ikisi de kayboldu.
 
 ### Takım ve Pens Takip (EYS.LS.026 "Pens ve Takım Takip Listesi" + "Takım Uçları ve Tutucuları") — 2026-11-17, kullanıcı isteği
 
@@ -3229,10 +4552,12 @@ numara alınır alınmaz etiketi gösterir ve otomatik yazdırır.
   yeniden kullanılır, yeni bir stil İCAT EDİLMEDİ (kullanıcının "ürün tanıtım kartıyla aynı boyutu" sözü bunu
   doğrudan istiyordu). Alt bilgi "EYS.FR.013 · Sistemden basıldı …" (diğer tüm basılan formlarla aynı desen).
 - **Otomatik popup + yazdırma:** `createFirstApproval()`'ın başarı ekranı artık yalnız metin değil, etiketin
-  KENDİSİNİ gösterir ve `setTimeout(printModal, 80)` ile Ürün Tanıtım Kartı'nın "Kartı oluştur ve yazdır" akışıyla
-  BİREBİR aynı desende otomatik yazdırma tetikler; "Yeniden yazdır" düğmesi manuel tekrar basım için kalır
-  (yazıcı/çıktı kaçırılırsa). Pencere `pl-form-dlg` sınıfını (ekranın geri kalanını gizleyip yalnız etiketi basan
-  `body.pl-printing` CSS'i için) fonksiyonun BAŞINDA alır, yükleme/seçim ekranlarında da zararsız durur.
+  KENDİSİNİ gösterir ve `printModal()` ile Ürün Tanıtım Kartı'nın "Kartı oluştur ve yazdır" akışıyla BİREBİR aynı
+  desende otomatik yazdırma tetikler (**2026-11-25'te `setTimeout(printModal, 80)` → doğrudan `printModal()`
+  çağrısına düzeltildi — mobil yazdırma bulgusu, bkz. §6 "Mobilde otomatik yazdırma"**); "Yeniden yazdır" düğmesi
+  manuel tekrar basım için kalır (yazıcı/çıktı kaçırılırsa). Pencere `pl-form-dlg` sınıfını (ekranın geri kalanını
+  gizleyip yalnız etiketi basan `body.pl-printing` CSS'i için) fonksiyonun BAŞINDA alır, yükleme/seçim
+  ekranlarında da zararsız durur.
 - **Doğrulama:** `backend/planning/quality.test.js`'e yeni assertionlar (iş emri bağlıyken `customerCode` ürün
   kartından TAZE çözülür; elle kayıtta da aynı; ürün kartı yoksa `null`, patlamaz; liste artık `cncNo`/`customerCode`
   taşır — bulunan hatanın regresyon testi). `npm test` 834/834 yeşil. **İzole bir test ortamında (gerçek sunucu
@@ -3246,6 +4571,160 @@ numara alınır alınmaz etiketi gösterir ve otomatik yazdırır.
   kartının kendisi de aynı şekilde yalnız ekran/PDF görüntüleyicide doğrulanmıştı); fabrikada gerçek yapışkan
   etiket kâğıdıyla fiziksel kullanım; "İş emrini düzenle"/"İlk onay raporu" ekranlarındaki diğer iki giriş noktası
   (aynı paylaşılan fonksiyonu çağırdıkları için davranışları aynı olmalı, ama tek tek tıklanarak denenmedi).
+
+**Listedeki her kayıttan etiketi yeniden yazdırma (2026-12-07, kullanıcı isteği):** o güne kadar etiketi yeniden
+basmanın TEK yolu, numara alma işleminin BİTİŞ EKRANINDAKİ ("numara alındı") "Yeniden yazdır" düğmesiydi — pencere
+kapandıktan ya da oturum değiştikten sonra bir kaydın etiketini tekrar basmanın yolu yoktu. "İlk onay raporu"
+listesindeki HER SATIRA (admin dışı rollerde de, yalnız okuma — veri zaten listede/`#approvalView()`'de hazır,
+yeni bir yazma yok) **"Etiketi yazdır"** düğmesi eklendi; `openApprovalLabel(a)` (`dashboard/planning-
+approvals.js`, yeni) `createFirstApproval`'ın başarı ekranındaki AYNI `approvalLabelHtml(a)` + `printModal()`
+çiftini yeniden kullanır — ikinci bir etiket şablonu İCAT EDİLMEDİ. Admin-only Düzenle/Sil sütunu artık her
+zaman görünen bu düğmenin yanına eklenir (eskiden sütunun kendisi yalnız admin'e görünüyordu).
+- **Doğrulama:** backend hiç değişmedi (liste zaten `customerCode`/`cncNo` taşıyordu), `npm test` 1022/1022
+  yeşil. **Tarayıcıda gerçek dev sunucusuna (AUTH_DISABLED) karşı uçtan uca denendi:** "Elle kayıt…" ile bir
+  test kaydı (İ26-001) açıldı → listede "Etiketi yazdır" düğmesi göründü → tıklanınca `approvalLabelHtml`
+  penceresi doğru verilerle (TARİH, kod, ürün kodu, müşteri kodu, iş emri no, GKK kodu, operatör, CNC no) açıldı
+  → "Yazdır" tıklanınca `window.print()` gerçekten tetiklendi (bu tarayıcı aracında native yazdırma penceresi
+  sürülemediği için tarayıcı aracı burada bekledi — Ürün Tanıtım Kartı'nda da görülen AYNI bilinen ortam sınırı,
+  JS'in başarıyla çağrıldığının kanıtı). Test kaydı `DELETE` ile temizlendi.
+- **DENENMEDİ:** gerçek yazıcıdan A5 baskı; fabrika PC'sinde gerçek kullanım.
+
+### Mobilde otomatik yazdırma — `setTimeout(..., 80)` kaldırıldı (2026-11-25, kullanıcı bulgusu)
+
+Kullanıcı: "telefondan girince ürün tanıtım kartı bastırmaya çalışınca kartı oluştur ve yazdıra basınca yeni o
+bastırma sekmesini açmıyor" — masaüstünde çalışan "Kartı oluştur ve yazdır" (Ürün Tanıtım Kartı, `planning-card.js`)
+ve aynı desen "İlk onay numarası al" (`planning-approvals.js`, yukarıdaki bölüm) akışları mobil tarayıcıda
+`window.print()`'i hiç tetiklemiyordu.
+
+- **Kök neden:** ikisi de kartı/etiketi sunucudan ALDIKTAN (`await post(...)`) SONRA `draw()` ile ekranı yeniden
+  çizip `setTimeout(printNow, 80)` / `setTimeout(printModal, 80)` ile yazdırmayı bir makrogörev (macrotask)
+  GECİKTİRİYORDU. Masaüstü tarayıcılar `window.print()`'i neredeyse her zaman çalıştırır (gevşek kural), ama birçok
+  mobil tarayıcı (özellikle iOS Safari, bazı Android WebView'ler) bunu bir popup gibi ele alıp yalnız "kullanıcı
+  hareketinin (tıklamanın) hâlâ tazeyken" (transient activation) tetiklenen çağrıları kabul eder; `await`'ten sonra
+  araya giren `setTimeout` bu pencereyi kapatıyor ve tarayıcı `window.print()`'i SESSİZCE yok sayıyordu (hata
+  fırlatmaz, görünürde hiçbir şey olmaz — tam da kullanıcının gördüğü "hiçbir şey açılmıyor" semptomu).
+- **Düzeltme:** her iki yerde de `setTimeout(fn, 80)` kaldırılıp `fn()` DOĞRUDAN, aynı `async` fonksiyonun devamında
+  (hâlâ orijinal tıklamanın "sticky activation"ına bağlı sayılan ilk microtask zincirinde, EK bir makrogörev arası
+  girmeden) çağrıldı: `planning-card.js` (`printNow()`) ve `planning-approvals.js` (`printModal()`). 80 ms'lik
+  gecikmenin amacı (kartın/etiketin YENİ içerikle çizildiğinden emin olmak) zaten gereksizdi — `draw()`'un
+  `innerHTML` ataması senkron olduğu için `window.print()` çağrıldığı anda DOM zaten güncel; ek bir bekleme
+  gerekmiyordu.
+- **Kapsam:** depoda `setTimeout(fn, 80)` + `print` kalıbının BAŞKA bir kopyası olup olmadığı grep ile tarandı,
+  yalnız bu iki yer bulundu (ikisi de düzeltildi) — Ölçü föyü/Paketleme formu/diğer "Yazdır" düğmeleri hep
+  SENKRON bir tıklama içinde çağrıldığı için bu sorunu hiç taşımıyordu (yalnız "önce sunucudan al, SONRA otomatik
+  yazdır" akışları etkileniyordu).
+- **Doğrulama:** `npm test` 936/936 yeşil (bu değişiklik saf dashboard JS, backend testine girmiyor). **Gerçek bir
+  mobil tarayıcıda DENENMEDİ** (bu oturumda yalnız masaüstü tarayıcı aracı var) — düzeltme, mobil tarayıcıların
+  popup/print engelleme sezgisi hakkındaki belgelenmiş davranışa (gecikmesiz, tıklamanın devamında çağrı) dayanır;
+  masaüstünde davranış DEĞİŞMEDİ (hâlâ otomatik yazdırma tetikleniyor, yalnız bir makrogörev daha erken).
+  **Sıradaki:** kullanıcı gerçek telefonunda "Kartı oluştur ve yazdır" ile tekrar denemeli; hâlâ açılmıyorsa sorun
+  `setTimeout` DIŞINDA bir şeydir (ör. tarayıcının kendisi `window.print()`'i hiç desteklemiyor/kapatılmış olabilir)
+  ve ayrıca araştırılmalı.
+
+**ASIL KÖK NEDEN BULUNDU — `<dialog>` top-layer (2026-11-25, GERÇEK iPhone/Safari testiyle, aynı gün devam):**
+yukarıdaki `setTimeout` düzeltmesi YETERSİZDİ — kullanıcı gerçek iPhone'da (normal Safari sekmesi, "ana ekrana
+ekle" DEĞİL) hem otomatik yazdırmayı hem (ikinci bir TAZE, tamamen senkron dokunuşla) "Yeniden yazdır" düğmesini
+denedi, **ikisi de yazdırma penceresini açmadı**. Ayırt edici test: AYNI telefon/Safari'de BAŞKA bir sitede
+tarayıcının kendi menüsündeki "Yazdır" sorunsuz çalışıyordu — yani cihazda/Safari'de genel bir yazdırma engeli
+YOKTU, sorun bu uygulamanın KENDİ `window.print()` çağrısındaydı.
+- **Kök neden:** `printNow()`/`printModal()` çağrıldığı anda, kartın/etiketin içeriğini gösteren `<dialog>`
+  (`openModal()`, `dlg.showModal()`) hâlâ **modal** haldeydi — yani tarayıcının "top layer"ında render ediliyordu.
+  Bu, WebKit'in bilinen bir kısıtı: top-layer'daki (açık `<dialog>`'un `showModal()` hali, ya da Fullscreen API
+  elemanları) içerik yazdırma hattına dahil edilmiyor ve `window.print()` **sessizce hiçbir şey yapmıyor** — ne
+  hata fırlatıyor ne `afterprint` olayını hiç tetiklemiyor. Masaüstü Chrome/Edge bunu tolere ettiği için (top-layer
+  içeriği yazdırmaya dahil ediyor) bu bozukluk daha önce fark edilmemişti; "Yeniden yazdır" gibi TAZE/senkron bir
+  tıklamada bile sorun ayniydi çünkü mesele kullanıcı hareketinin zamanlaması değil, dialog'un modal durumuydu.
+  (`printModal()`/`printNow()`'ın kendisi zaten `<dialog>` içeriğini `body.pl-printing` CSS'iyle basıyor —
+  `styles.css`'teki `body.pl-printing dialog.pl-form-dlg{...}` kuralları — dialog'un modal/top-layer olup
+  olmaması bu CSS seçicilerini etkilemiyor, yalnız `window.print()`'in top-layer içeriği görüp görmediğini.)
+- **Düzeltme (tek, merkezi yer — `planning-common.js` `printModal()`):** yazdırmadan HEMEN önce o anda açık olan
+  her `<dialog>` `.close(); .show();` ile **non-modal**'a indirilir (top-layer'dan çıkar; DOM/içerik/olay
+  dinleyicileri DEĞİŞMEZ, yalnız modal durumu ve `::backdrop`'ı kaybolur), `window.print()` çağrılır, `afterprint`te
+  `.close(); .showModal();` ile tekrar modal'a döndürülür. **`planning-card.js`'in kendi yinelenen `printNow()`
+  kopyası kaldırıldı** (`const printNow = printModal;`) — artık TEK bir fonksiyon var, düzeltme otomatik olarak
+  GKK/ilk onay/numune/hurda/ölçü föyü/paketleme formu/ürün tanıtım kartı/liste yazdırma dahil `printModal()`'i
+  kullanan HER yeri kapsıyor (iş emri formu + PDF penceresi HARİÇ: o ayrı bir mekanizma, `frame.contentWindow.print()`,
+  dokunulmadı — bkz. aşağıdaki "DENENMEDİ").
+- **Mekanizma, gerçek tarayıcıda (bu makinenin dev sunucusu, Chromium tabanlı in-app tarayıcı; gerçek `data/
+  planlama.db`, HİÇBİR veri yazılmadı) doğrudan denendi:** açık bir iş emri kartı önizleme penceresinde
+  `dialog.matches(':modal')` önce `true`; `d.close(); d.show();` sonrası `false` (ama `d.open` hâlâ `true`,
+  içerik/"Kartı oluştur ve yazdır" düğmesi hâlâ DOM'da) — yani demote adımı DOM seviyesinde veri/işlev kaybı
+  olmadan çalışıyordu; `d.close(); d.showModal();` ile tekrar `matches(':modal') === true`'ya dönüyordu. **Bu
+  izole DOM testi yanıltıcı çıktı** — mekanizmanın kendisi DOM'u bozmasa da gerçek yazdırma davranışını iki
+  platformda da bozdu (bkz. hemen altındaki "GERİ ALINDI").
+
+**GERİ ALINDI (2026-11-25, AYNI gün, kullanıcı iki ayrı gerçek test raporu verdi):** bu "dialog'u non-modal'a
+indir" düzeltmesi **iki yeni bozukluk** çıkardı, ikisi de kullanıcının kendi gerçek testinde bulundu:
+1. **Masaüstünde (Edge, Canon yazıcı önizlemesi):** aynı ürün tanıtım kartı artık **1 sayfa yerine 2 sayfaya**
+   bölünüyordu (sayfa 1'de YIKAMA/KURUTMA/TAVLAMA/ÜRÜN RET'ten sonra büyük bir boş alan, sayfa 2'de yalnız HATA
+   SEBEBİ/YENİDEN İŞLEM ADEDİ/HURDA ADEDİ satırları) — düzeltmeden ÖNCE bu AYNI kart türü "Toplam: 1 kağıt"
+   basıyordu. Kesin kanıtlanmadı ama en olası açıklama: non-modal `<dialog>`'un ölçülen yüksekliği/genişliği
+   modal (top-layer) halinden farklı bir "containing block" kullanıyor (top-layer dialoglar görünüme/viewport'a
+   göre, non-modal'lar normal belge akışındaki en yakın konumlandırılmış atadan etkilenebiliyor) — `@page
+   kart{size:A5 portrait}` + `max-height:none` kuralları buna rağmen içeriği tek sayfaya sığdıramadı.
+2. **iPhone/Safari'de:** "Yeniden yazdır"a basınca kart penceresi **kapanıyor ama yazdırma sayfası hiç
+   açılmıyordu** — yani `d.close()` sonrası `d.show()` ya hiç çalışmadı ya da WebKit bu ikisini aynı senkron
+   adımda farklı yorumladı; önceki (düzeltmeden önceki) davranıştan (pencere açık kalıyor, yalnız print hiç
+   tetiklenmiyordu) daha kötü bir sonuç — kullanıcı artık kartı bile göremiyordu.
+
+Her iki bulgu da `printModal()`/`planning-approvals.js`'teki demote/restore mantığının **TAMAMEN GERİ ALINMASINA**
+yol açtı: `printModal()` artık yalnızca `body.pl-printing` sınıfını ekleyip `window.print()`'i çağıran, bu
+oturumdan ÖNCEKİ (basit) hâline döndü — dialog'un modal durumuna hiç dokunmuyor. `planning-card.js`'in kendi
+yinelenen `printNow()` kopyasının kaldırılıp `printModal()`'e alias (`const printNow = printModal;`) yapılması
+ZARARSIZ olduğu için KORUNDU (davranışı değiştirmiyor, yalnız tekrarı kaldırıyor).
+**Sonuç: iPhone/Safari'de "Kartı oluştur ve yazdır" hâlâ yazdırma penceresini açmıyor — kök neden hâlâ
+ÇÖZÜLMEDİ.** `<dialog>` top-layer/modal durumu teorisi kesin kanıtlanmadı (ve gerçek testte zarar verdiği için
+bu YAKLAŞIMLA bir daha denenmemeli); kullanıcının gerçek iPhone/Safari ortamında uzaktan hata ayıklama
+yapılamadığı için (bu oturumda yalnız masaüstü/Chromium tarayıcı aracı var) kök neden tek başına kod okumayla/
+teoriyle bulunamıyor. **Sıradaki adım:** gerçek Safari'de canlı hata ayıklama (ör. Mac'ten Web Inspector ile
+iPhone Safari'ye bağlanıp konsolu/ağı görmek) ya da çok daha küçük, tek değişkenli denemeler (yalnız `afterprint`
+olayının hiç ateşlenip ateşlenmediğini ölçmek, `document.hidden`/`visibilitychange` ile çakışma olup olmadığına
+bakmak gibi) — DOM'u riskli şekilde değiştiren (dialog modal/non-modal) bir yaklaşım yerine.
+
+**ÇALIŞAN BİR YOL BULUNDU — Safari'nin kendi Paylaş→Yazdır'ı, ama kart 2 sayfaya bölünüyordu (AYNI gün, kullanıcı
+devam etti):** `window.print()` JS çağrısı iPhone'da hâlâ hiçbir şey açmıyor, AMA kullanıcı bunun yerine
+**Safari'nin kendi Paylaş menüsündeki "Yazdır"ı** (JS'i hiç çalıştırmayan, tarayıcı çerçevesinin kendi native
+yazdırma yolu) kullanınca önizleme GERÇEKTEN açıldı — yalnız kart **1 sayfaya değil 2 sayfaya bölünüyordu**
+(aynı bozukluk masaüstünde de — Edge/Canon G1010 önizlemesinde — görüldü, o zamanki demote/restore denemesinin
+kalıntısı değil, kartın KENDİ içerik yüksekliğinin A5'e sığmamasıydı).
+- **Hesap:** `.pl-card`/`.pl-c-table`'ın ESKİ boyutlarıyla (standart satır `height:64px`+`font-size:24px`, işlem
+  satırları `height:46px`+`font-size:12.5px`, 10 standart + 4 işlem/ret satırı) toplam içerik yüksekliği ~900px
+  idi; A5 (148×210mm) + `@page kart{margin:8mm}` ile kullanılabilir yükseklik yalnız ~733px (8mm kenar boşluklu
+  194mm ≈ 733px @96dpi) — içerik zaten masaüstünde de SINIRDA, iOS'un kendi yazı tipi/satır yüksekliği
+  hesaplaması biraz farklı render edince 2. sayfaya taşıyordu.
+- **Düzeltme (`dashboard/styles.css`, `.pl-card`/`.pl-c-table`/`.pl-c-step`/`.pl-c-reject` kuralları):** standart
+  satır `height:64px→34px`, değer `font-size:24px→15px`; işlem (YIKAMA/KURUTMA/TAVLAMA/ÜRÜN RET — hepsi
+  `.pl-c-step` sınıfını paylaşıyor) satırı `height:46px→24px`, `font-size:12.5px→10px`; kart kenar boşluğu
+  `14px 16px→8px 10px`, `max-width:520px→480px`; başlık/altbilgi da orantılı küçültüldü. Yeni toplam içerik
+  yüksekliği ~500px — ~230px'lik geniş bir pay bırakıyor (iOS'un biraz farklı render etmesine dayanıklı).
+  Bu CSS, hem EKRANDAKİ önizlemeyi hem BASILAN hâli etkiliyor (`@media print`'e özel değil, zaten öyleydi) —
+  tarayıcıda gerçek sunucuya karşı görsel olarak doğrulandı (14 satırın TAMAMI tek ekranda, taşmadan görünüyor).
+  **İlk onay etiketi de AYNI `.pl-card`/`.pl-c-table` CSS'ini paylaştığı için (§6 "İlk onay etiketi") bu
+  düzeltmeden otomatik olarak yararlanıyor** — ayrı bir değişiklik GEREKMEDİ.
+- **Ek, bağımsız bir sağlamlaştırma (aynı zamanda eklendi):** `body.pl-printing` sınıfı yalnız BİZİM
+  `printModal()` JS'i çalışınca eklenir; kullanıcı Safari'nin Paylaş→Yazdır'ını kullanınca bu JS HİÇ ÇALIŞMAZ,
+  sınıf hiç eklenmeyebilir (yalnız kullanıcı önce bizim "Yazdır" düğmemize BASIP başarısız olduysa sınıf
+  `afterprint` hiç ateşlenmediği için ekranda "takılı" kalır — ki muhtemelen bu testte öyle olmuştu). Bunu
+  ŞANSA bırakmamak için `styles.css`'teki `@media print` kuralları artık `body.pl-printing` ile PARALEL olarak
+  `:has()` ile de tetikleniyor (`body:has(> dialog.pl-form-dlg[open])`, `dialog.pl-form-dlg[open]{...}`) — açık
+  bir `.pl-form-dlg` TEK BAŞINA yeterli, JS sınıfı hiç gerekmiyor. Eski (JS tetiklemeli) kurallar AYNEN duruyor
+  (paralel, ek bir seçici olarak eklendi, hiçbiri kaldırılmadı) — bu yüzden masaüstündeki davranış da DEĞİŞMEDİ.
+**DOĞRULANDI — GERÇEK iPhone'da ÇALIŞIYOR (AYNI gün, kullanıcı test etti):** kullanıcı gerçek telefonunda tekrar
+denedi: **kendi "Yazdır" düğmemiz (`window.print()` JS çağrısı) artık ÇALIŞIYOR** — kullanıcının kendi yorumu,
+sorunun aslında `window.print()`'in hiç açılmaması DEĞİL, kartın 2 sayfaya bölünmesi yüzünden "çalışmıyor gibi
+göründüğü" idi (bu kesin kanıtlanmadı ama gözlemle tutarlı: tek sayfaya sığınca JS yolu da düzgün çalıştı).
+Yalnız yazı biraz KÜÇÜK kaldığı için kullanıcı büyütülmesini istedi.
+- **İkinci tur (AYNI gün):** standart satır `height:34px→42px`, değer `font-size:15px→18px`; işlem satırı
+  (`.pl-c-step`) `height:24px→30px`, `font-size:10px→11.5px`; ÜRÜN RET vurgusu `10.5px→12px`; kart kenar boşluğu
+  `8px 10px→9px 11px`; başlık/altbilgi orantılı büyütüldü. Yeni toplam içerik yüksekliği ~606px — ~733px'lik
+  bütçeden hâlâ ~127px pay bırakıyor (ilk turdaki ~500px'ten belirgin büyük, eski bozuk ~900px'in çok altında).
+  Tarayıcıda gerçek sunucuya karşı görsel olarak doğrulandı (14 satır hâlâ taşmadan tek görünümde).
+- **Sonuç: Ürün Tanıtım Kartı VE İlk Onay Etiketi artık iPhone/Safari'de (hem bizim "Yazdır" düğmemizle hem
+  Paylaş→Yazdır ile) tek sayfaya sığıyor ve kullanıcı tarafından çalışır olarak doğrulandı.**
+- **DENENMEDİ:** bu ikinci boyut turunun da gerçek telefonda AYRICA doğrulanması (yalnız ilk tur — 500px — gerçek
+  telefonda test edildi; 606px'lik bu tur şimdilik yalnız masaüstü tarayıcıda görsel olarak kontrol edildi);
+  `:has()` seçicisinin gerçek Safari'de pseudo-class desteği (dolaylı olarak çalıştığı anlaşılıyor, ama ayrıca
+  doğrulanmadı); Android/diğer mobil tarayıcılarda davranış.
 
 ---
 
@@ -3285,7 +4764,7 @@ numara alınır alınmaz etiketi gösterir ve otomatik yazdırır.
 | `dashboard/format.js` | Alan tanımları ve etiketler — **arayüzün tek kaynağı**. |
 | `dashboard/config-view.js` | Ayarlar ekranı. |
 | `dashboard/production-view.js` | Tezgah detayındaki vardiya adetleri paneli ve "Üretim raporu" ekranı (makine / ürün / günlük görünümü). |
-| `backend/planning/` · `dashboard/planning-*.js` · `PLANLAMA-TASARIM.md` | Planlama uygulaması (A, B, C, T aşamaları): `downtime.js` (duruşlar), `config/downtime-codes.json` + `shared/downtime-codes.js` (neden kodları), `planning-db.js` (SQLite), `importers.js`/`csv-read.js` (Excel CSV), `program-map.js` (eşleme önerisi), `calc.js` (iş emri hesapları), `progress.js` (gerçekleşen üretim: telemetri olaylarından adet/vardiya/süre, saf hesap), `planning.js` (doğrulama, eşleme, iş emri yaşam döngüsü), `routes.js`; ekranlar Tezgah başı (`planning-shop.js`, operatör), Verimlilik (`planning-efficiency.js`, `efficiency.js` hesapları), Hammadde (`planning-material.js`, `material.js` hesapları; Mikro depo transfer/virman `mikro-stock.js`; yanlış teslimatta hammadde karantinası `material-quarantine.js`, §6 "Hammadde karantinası"), Bitmiş ürün depo akışı (`planning-depot.js`, `product-depot.js`; §6 "Bitmiş ürün depo akışı"), Ölçü kontrolü (`planning-measure.js`, `measure.js` saf hesapları), Paketleme (`planning-packing.js`), ürün tanıtım kartı ve iş emrindeki kasa paneli (`planning-card.js`, işlem kutuları `card-steps.js`), İş emirleri (`planning-workorders.js`, canlı üretim paneli ve başlat/bitir pencereleri `planning-production.js`, yazdırılabilir form + arka sayfa `planning-wo-form.js`) · Sipariş fişi (`planning-supply-requests.js`, `supply-requests.js`; atölye malzeme/takım talebi, bekliyor/verildi/geldi, §6 "Sipariş fişi") · GKK rapor no (`planning-gkk.js`, `gkk.js`; kalite raporu PDF klasörü `gkk-folder.js` + `planning-gkk-folder.js`) · İlk onay raporu (`planning-approvals.js`, `first-approval.js`) · teknik resim PDF'leri (`planning-drawings.js`, `backend/pdf-merge.js`) · iş emri formu PDF'i (`wo-form-pdf.js`) · Ölçü raporları (`planning-reports.js`) · Çizelgeleme (`planning-schedule.js`, hesaplar `schedule.js` + `optimizer/schedule_solver.py`, bkz. aşağıdaki `optimizer/` satırı) · Numune takip (`planning-numune.js`, `sample-tracking.js`; sabit müşteri grubu listesi `sample-customer-groups.js`, tezgaha bağlama + yeni ürün kodu oluşturma + Mikro yazma §6 "Tezgaha bağlama + YENİ ürün kodu oluşturma", hammadde seçimi (Mikro canlı arama, dar uç) + teknik resim ekleme §6 "Numune formunda hammadde seçimi…") · Hurda girişi (`planning-hurda.js`, `quarantine.js`; karantina giriş-çıkış EYS.FR.043 + tashih EYS.FR.049, iş emri bağlantısı + Mikro Karantina deposu `quarantine-depot.js`, §6 "Hurda Girişi") · Ölçüm cihazları takip (`planning-devices.js`, `measuring-devices.js`; mastar/kumpas/mihengir envanteri + kalibrasyon, EYS.LS.006, §6 "Ölçüm Cihazları Takip") · Bakım (`planning-maintenance.js`, `maintenance.js`; makine tipi → bakım kalemi (periyot admin ayarlar) → makine başına tik/rutin-arızi geçmişi, EYS.FR.016 + Bakım Sicil Kartları, §6 "Bakım") · Teknik resim takip (`planning-drawing-tracking.js`, `drawing-tracking.js`; her ürünün resim durumu/rev no/tarihleri, EYS.LS.007, §6 "Teknik Resim Takip") · Takım ve Pens Takip (`planning-tool-inventory.js`, `tool-inventory.js`; takım/pens/uç/tutucu envanteri, kategori serbest metin, EYS.LS.026, §6 "Takım ve Pens Takip") · Fiyat çalışması (`planning-price.js`, `price-studies.js`; toplu PDF yükleme + sürükle-bırak + "bekliyor" rozeti, §6 "Fiyat çalışması: toplu PDF yükleme") · Yeni siparişler (`planning-incoming-orders.js`, `incoming-orders.js` + `pdf-table.js` + `backend/planning/pdf-text.js` + `ocr.js` (Tesseract OCR, taranmış sayfalar için); mail'den gelen PDF/e-posta tablosu → taslak satır, göster-onayla, Mikro'ya yazma `mikro-order.js` (SiparisKaydetV2; ARAŞTIRILDI, GERÇEK DENENMEDİ) ile ARAŞTIRILDI, §6 "Mail'den otomatik sipariş girişi") · rol/sekme tablosu (`planning-tabs.js`) · Ürünler · Siparişler · Program eşleme. Tasarım ve sonraki aşamalar (telemetri bağlantısı, hammadde, verimlilik, tablet): `PLANLAMA-TASARIM.md`. Testler: `backend/planning/*.test.js`. |
+| `backend/planning/` · `dashboard/planning-*.js` · `PLANLAMA-TASARIM.md` | Planlama uygulaması (A, B, C, T aşamaları): `downtime.js` (duruşlar), `config/downtime-codes.json` + `shared/downtime-codes.js` (neden kodları), `planning-db.js` (SQLite), `importers.js`/`csv-read.js` (Excel CSV), `program-map.js` (eşleme önerisi), `calc.js` (iş emri hesapları), `progress.js` (gerçekleşen üretim: telemetri olaylarından adet/vardiya/süre, saf hesap), `planning.js` (doğrulama, eşleme, iş emri yaşam döngüsü), `routes.js`; ekranlar Tezgah başı (`planning-shop.js`, operatör), Verimlilik (`planning-efficiency.js`, `efficiency.js` hesapları), Hammadde (`planning-material.js`, `material.js` hesapları; Mikro depo transfer/virman `mikro-stock.js`; yanlış teslimatta hammadde karantinası `material-quarantine.js`, §6 "Hammadde karantinası"; fiziksel sayım → onay → Mikro stok virman fişi `stock-count.js`, §6 "Hammadde sayımı"), Bitmiş ürün depo akışı (`planning-depot.js`, `product-depot.js`; §6 "Bitmiş ürün depo akışı"), Ölçü kontrolü (`planning-measure.js`, `measure.js` saf hesapları), Paketleme (`planning-packing.js`), ürün tanıtım kartı ve iş emrindeki kasa paneli (`planning-card.js`, işlem kutuları `card-steps.js`), İş emirleri (`planning-workorders.js`, canlı üretim paneli ve başlat/bitir/duraklat/devam ettir pencereleri `planning-production.js`, duraklama aralığı sayımdan düşer `progress.js#excludePauses`, §6 "Duraklat / devam ettir", yazdırılabilir form + arka sayfa `planning-wo-form.js`) · Sipariş fişi (`planning-supply-requests.js`, `supply-requests.js`; atölye malzeme/takım talebi, bekliyor/verildi/geldi, §6 "Sipariş fişi") · GKK rapor no (`planning-gkk.js`, `gkk.js`; kalite raporu PDF klasörü `gkk-folder.js` + `planning-gkk-folder.js`) · İlk onay raporu (`planning-approvals.js`, `first-approval.js`) · teknik resim PDF'leri (`planning-drawings.js`, `backend/pdf-merge.js`) · iş emri formu PDF'i (`wo-form-pdf.js`) · Ölçü raporları (`planning-reports.js`) · Çizelgeleme (`planning-schedule.js`, hesaplar `schedule.js` + `optimizer/schedule_solver.py`, bkz. aşağıdaki `optimizer/` satırı) · Numune takip (`planning-numune.js`, `sample-tracking.js`; sabit müşteri grubu listesi `sample-customer-groups.js`, tezgaha bağlama + yeni ürün kodu oluşturma + Mikro yazma §6 "Tezgaha bağlama + YENİ ürün kodu oluşturma", hammadde seçimi (Mikro canlı arama, dar uç) + teknik resim ekleme §6 "Numune formunda hammadde seçimi…") · Hurda girişi (`planning-hurda.js`, `quarantine.js`; karantina giriş-çıkış EYS.FR.043 + tashih EYS.FR.049, iş emri bağlantısı + Mikro Karantina deposu `quarantine-depot.js`, §6 "Hurda Girişi") · Ölçüm cihazları takip (`planning-devices.js`, `measuring-devices.js`; mastar/kumpas/mihengir envanteri + kalibrasyon, EYS.LS.006, §6 "Ölçüm Cihazları Takip") · Bakım (`planning-maintenance.js`, `maintenance.js`; makine tipi → bakım kalemi (periyot admin ayarlar) → makine başına tik/rutin-arızi geçmişi, EYS.FR.016 + Bakım Sicil Kartları, §6 "Bakım") · Teknik resim takip (`planning-drawing-tracking.js`, `drawing-tracking.js`; her ürünün resim durumu/rev no/tarihleri, EYS.LS.007, §6 "Teknik Resim Takip") · Takım ve Pens Takip (`planning-tool-inventory.js`, `tool-inventory.js`; takım/pens/uç/tutucu envanteri, kategori serbest metin, EYS.LS.026, §6 "Takım ve Pens Takip") · Fiyat çalışması (`planning-price.js`, `price-studies.js`; toplu PDF yükleme + sürükle-bırak + "bekliyor" rozeti, §6 "Fiyat çalışması: toplu PDF yükleme") · Yeni siparişler (`planning-incoming-orders.js`, `incoming-orders.js` + `pdf-table.js` + `backend/planning/pdf-text.js` + `ocr.js` (Tesseract OCR, taranmış sayfalar için); mail'den gelen PDF/e-posta tablosu → taslak satır, göster-onayla, Mikro'ya yazma `mikro-order.js` (SiparisKaydetV2; ARAŞTIRILDI, GERÇEK DENENMEDİ) ile ARAŞTIRILDI, §6 "Mail'den otomatik sipariş girişi") · rol/sekme tablosu (`planning-tabs.js`) · Ürünler · Siparişler · Program eşleme. Tasarım ve sonraki aşamalar (telemetri bağlantısı, hammadde, verimlilik, tablet): `PLANLAMA-TASARIM.md`. Testler: `backend/planning/*.test.js`. |
 | `backend/planning/packing.js` · `dashboard/planning-packing-form.js` | Paketleme formu (EYS.FR.007): vardiya sayfası, satırlar, hava basıncı, koli içi adet öğrenme/öneri, yazdırma. Bkz. §6 "Paketleme formu". |
 | `backend/planning/packing-specs.js` · `dashboard/planning-packing-list.js` | Paketleme listesi (EYS.LS.005): koli boyutu/kasa özelliği/kat sayısı/koli içi adet/koli etiketi/koli ağırlığı referans kaydı, Paketleme ekranının "Liste" görünümü. Bkz. §6 "Paketleme listesi (EYS.LS.005)". |
 | `backend/planning/doc-folder.js` · `dashboard/planning-docs.js` | Teknik resim klasörü ve etiket klasörü (iki ayrı `DocFolder`): dosyaları ürün koduna göre ürün kartlarına bağlama, eşle penceresi. Bkz. §6 "Teknik resim klasörü ve Etiket klasörü". |
@@ -3338,12 +4817,14 @@ numara alınır alınmaz etiketi gösterir ve otomatik yazdırır.
 | `POST /api/planning/schedule/suggest` · `schedule/apply` | **Çizelgeleme önerisi** (OR-Tools CP-SAT, yalnız admin; ASLA otomatik uygulanmaz): bekleyen iş emirlerini tezgahlara önerir (gövde yok) · onaylanan atamaları işler (`{assignments: [{no, machineId}]}` → `{applied, skipped}`; başlamış iş emri sessizce atlanır). |
 | `/api/planning/material/need` · `material/consumption[.csv]` · `material/fis` (POST) · `material/fis/undo` (POST) | **Hammadde ve sarfiyat** (yalnız admin): ihtiyaç (planlanan + üretimdeki kalan adet) · gerçekleşen sarfiyat (biten iş emirleri, `?from=&to=&fis=`; CSV `&view=is-emri\|hammadde`) · Mikro sarfiyat fişi "elle girildi" işareti (`orders[], docNo?, kg?, note?`) ve geri alma. |
 | `GET/POST /api/planning/material/quarantine` · `quarantine/:id/retry-transfer` (POST) · `quarantine/:id/return` (POST) · `quarantine/:id` (DELETE) | **Hammadde karantinası** (yanlış teslimat, §6 "Hammadde karantinası"): liste (`?status=`) · "Karantinaya aktar" (`{stockCode, stockName?, kg, note?}`, 201; Merkez(1)→Karantina(5) sevk fişini hemen dener) · başarısız sevkiyatı yeniden dene · "İade et" (Karantina'daki TAM miktarı sarf/virman ÇIKAN ile düşer) · sil (Karantina'da gerçekten duran kayıt silinemez). Hepsi `hammadde:yazabilir` (silme dahil). |
+| `GET/POST /api/planning/material/stock-count` · `stock-count/:id` (GET) · `stock-count/lines/:id` (PUT) · `stock-count/lines/:id/approve\|reject\|send` (POST) · `stock-count/lines/:id/preview` (GET) · `stock-count/:id/approve-matched\|send-all` (POST) | **Hammadde sayımı** (fiziksel sayım Excel'i → onay → Mikro stok virman fişi, §6 "Hammadde sayımı"): liste · yükle (`?depotNo=&depotName=&filename=&note=`, gövde = ham `.xlsx`, ZORUNLU depo; 201, taslak) · ayrıntı · bekleyen satırı düzelt (`{countedKg?, stockCode?}`) · onayla (`{stockCode?}`)/reddet/gönder (onaylı+farklı satırın Mikro'ya stok virman fişi; başarıda `material_stock` hemen güncellenir) · önizle (göndermeden gövdeyi göster) · tam eşleşenleri toplu onayla / onaylı farkları sırayla tümünü gönder. Hepsi `hammadde:yazabilir` (okuma dahil genel `material` GET kuralından). |
 | `GET /api/planning/work-orders/:no/depot-status` · `POST .../depot/finish-transfer` · `POST .../depot/packing-transfer` | **Bitmiş ürün depo akışı** (Merkez↔Geçici, Mikro; yalnız admin, §6): durum (üretilen/aktarılan, paketlenen/sevk edilen) · iş emri bitince Merkez→Geçici (gönderilmemiş kısım) · paketlenince Geçici→Merkez (DELTA). `MIKRO_WRITE_ENABLED` olmadan 409 `mikro-write-disabled`, hiçbir şey yazılmaz. |
 | `/api/planning/work-orders/:no/cards` (POST) · `work-orders/:no/fields` (POST) | **Ürün tanıtım kartı bas** (tek adım; operatör + yönetici; gövde `{person?, gkkReportNo?, steps?}`: `steps` = yıkama/kurutma/tavlama kutuları) ve **tezgah başından iş emri alanı düzenleme** (ilk onay rapor no, ölçülen net gramaj, GKK rapor no, kullanılan hammadde, açıklama). |
 | `/api/planning/work-orders/:no/measurements` (GET/POST) · `work-orders/:no/measure-plan` (PUT) · `crates/:id/sheet` (GET) | **Ölçü kontrolü** (operatör + yönetici): plan + sütunlar, saatlik ölçüm kaydı, kartın föyü. |
 | `/api/planning/crates` · `crates/:id` · `crates/:id/close\|pack\|void` · `work-orders/:no/crates` (POST) · `crates/sequence` (PUT, yönetici) | **Kasa / Ürün Tanıtım Kartı** (operatör + yönetici): kasalar (`?woNo=&machine=&state=`), kasa + kart bilgileri, kapat (`person?`), paketleme adedi (`qty, person?`), iptal (`reason`), iş emrinde yeni kasa aç (kart numarasını sistem verir), kart numarası sırası tabanı (`last`). |
 | `/api/planning/gkk` (GET/POST) · `gkk/sequence` (PUT) · `gkk/:id` (PUT/DELETE) | **GKK rapor numaraları** (EYS.FR.011): liste/arama (`?q=&erpMaterial=&stockCode=`; `matches[]` iş emri hammaddesine uyanlar, `match`: `tam`/`islemli`/`urun`; liste öğeleri `fileCount` taşır — kalite raporu PDF'i), yeni numara (POST), düzenle/sil, numara tabanı. **Okuma: herkes (izleyici dahil); yazma yalnız yönetici.** |
 | `GET /api/planning/gkk/:id/files` · `/api/planning/gkk-folder` (GET/PUT dir/POST match) · `gkk-files/:id` (GET/DELETE) | **GKK kalite raporu PDF'i, klasörden (2026-11-17, §6):** bu kaydın hammaddesine bağlı dosyalar (satırın üstüne basınca açılır; okuma herkes) · klasör durumu/ayarı/tek seferlik eşleme (dosya adından hammadde çıkarılır; **yalnız yönetici**) · dosyayı indir/aç (herkes) / kaldır (yönetici). Manuel (elle) yükleme ucu YOK — yalnız klasörden. |
+| `GET /api/planning/gkk/:id/approval` · `GET .../approval/suggest?boruCubuk=` · `PUT .../approval` | **GKK kalite kontrol onayı (EYS.FR.006, dijital, §6):** kayıtlı onay (`approval:null` yoksa) · EYS.TL.001'den önerilen kriter satırları (hammadde cinsinden şekil+ölçü çözülür, çubuk/boru elle seçilir) · formu kaydet/üzerine yaz (`{..., criteria, partiSonucu, onaylayan, ...}`; Kabul/Şartlı Kabulde onaylayan zorunlu). Okuma herkese, kaydetme `gkk` yazabilen role. |
 | `/api/planning/first-approvals` (GET/POST) · `first-approvals/sequence` (PUT) · `first-approvals/:id` (PUT/DELETE) | **İlk onay raporu** (EYS.FR.013): liste (`?q=&year=`), numara al (`woNo, person?, again?`; **operatör + yönetici**, iş emrinin alanına da yazar), elle kayıt/düzeltme/silme/numara tabanı yalnız yönetici; okuma herkes. |
 | `/api/planning/samples` (GET/POST) · `samples/:id` (GET/PUT/DELETE) · `samples/:id/decide\|reopen` (POST) · `samples/sequence` (PUT) · `samples/stats` (GET) | **Numune takip** (EYS.FR.012, `products`'a bağlanmaz — **YENİ ürün kodu oluşturma akışı HARİÇ**, bkz. altta): liste (`?q=&status=`), yeni form (yalnız müşteri zorunlu; `customerGroupCode`+`codePrefix` birlikte verilirse YENİ Alen ürün kodu üretir), ayrıntı/düzenle (`machineId` dahil), sil (admin), müşteriden gelen karar (`{status, decidedOn?, note?}`) ve geri al, numara tabanı (admin), **analiz** (`?from=&to=`: karar tarihine göre ret oranı + talep edilen/bekleyen, vars. aralık bu ayın başından bugüne). `numune` ekranı: GET okuma, POST/PUT/decide/reopen yazma. |
 | `GET /api/planning/samples/customer-groups` · `samples/next-stock-code?group=&prefix=` (GET) · `samples/:id/retry-mikro-product\|retry-mikro-weight` (POST) | **Numune: yeni ürün kodu + Mikro** (2026-11-13, §6 "Tezgaha bağlama + YENİ ürün kodu oluşturma"): sabit 19 müşteri grubu listesi · kod önizlemesi (rezerve ETMEZ; `prefix`: `SR`\|`Nİ`) · Mikro'daki stok kartı oluşturma/ağırlık güncellemeyi elle yeniden dener (yalnız `autoGenerated` numunede; **`StokKaydetV2` gerçek Mikro'ya karşı hiç denenmedi**). `numune` ekranı: GET okuma, POST yazma. |
@@ -3356,7 +4837,7 @@ numara alınır alınmaz etiketi gösterir ve otomatik yazdırır.
 | `GET/POST /api/planning/tool-items` · `GET tool-items/categories` · `POST tool-items/import` · `GET/PUT/DELETE tool-items/:id` | **Takım ve Pens Takip** (EYS.LS.026, `products`'a bağlanmaz, §6 "Takım ve Pens Takip"): liste/ara (`?q=`), yeni kayıt (kategori+tanım zorunlu, kalan alanlar serbest metin — `qty`/`criticalQty` de dahil, "X" gibi sayısal olmayan işaretler kabul edilir), DISTINCT kategori listesi (öneri açılır kutusu), Excel'den içeri aktarma (gövde = ham `.xlsx`; çalışma kitabındaki her sayfa Takım Takip/Pens Takip/Takım Uçları-Tutucuları şekilleriyle sırayla denenir; aynı kategori kümesini üreten yinelenen bir sayfa TAMAMEN atlanır), ayrıntı/düzenle, sil (admin). `takimtakip` ekranı: GET/POST/PUT yazma role'e; `DELETE` ve `import` kayıtsız → admin. |
 | `/api/planning/work-orders/:no/print.pdf` (GET) · `work-orders/:no/drawings.pdf` (GET) · `work-orders/:no/drawings?name=` (POST) · `work-orders/:no/drawings/:id` (DELETE) | **İş emri formu + teknik resimler**: `print.pdf` = form (ön sayfa) + resimler (arka sayfalar) TEK PDF (`application/pdf`, izleyici ve operatör dahil herkes; ekranda gösterilen ve basılan dosya) · `drawings.pdf` = yalnız birleşik resimler · yükle (gövde = ham PDF, yönetici) · kaldır (yönetici). |
 | `/api/planning/measure-reports` · `work-orders/:no/measure-report` · `products/:kod/measure-plan` (PUT) | **Ölçü raporları** (okuma herkes): ölçümü olan iş emirleri ve bir iş emrinin tüm ölçümleri · ürün kartının kalıcı ölçü planı (yönetici). |
-| `/api/planning/work-orders` (+ `/next`, `/sequence`, `/:no`, `/:no/cancel`, `/:no/start`, `/:no/finish`, `/:no/reopen`) | **İş emri** (yalnız admin): liste (`?q=&status=&machine=`), oluştur (POST: `lineId` ya da `stockCode`, `targetQty`, `machineId`, …), sıradaki numara, numara tabanı (PUT), ayrıntı + geçmiş + gerçekleşen üretim (`progress`), düzenle (PUT), iptal (POST, `reason`), **üretime başlat** (`machineId?, startAt?, person?, fields?`), **bitir** (`endAt?, person?`; sonuç dondurulur), **üretime geri al**. |
+| `/api/planning/work-orders` (+ `/next`, `/sequence`, `/:no`, `/:no/cancel`, `/:no/start`, `/:no/finish`, `/:no/pause`, `/:no/resume`, `/:no/reopen`) | **İş emri** (yalnız admin, `start`/`finish`/`pause`/`resume` tezgahbasi'na da açık): liste (`?q=&status=&machine=`; `status` artık `duraklatildi` de kabul eder), oluştur (POST: `lineId` ya da `stockCode`, `targetQty`, `machineId`, …), sıradaki numara, numara tabanı (PUT), ayrıntı + geçmiş + gerçekleşen üretim (`progress`), düzenle (PUT), iptal (POST, `reason`; artık `duraklatildi`'den de), **üretime başlat** (`machineId?, startAt?, person?, fields?`), **bitir** (`endAt?, person?`; sonuç dondurulur), **duraklat** (`note?`; tezgah serbest kalır), **devam ettir** (`resumeAt?, person?`; AYNI tezgahta), **üretime geri al**. |
 | `GET /api/health` | Anonim/viewer: yalnız `{ok:true}`. **Admin:** durum + **`statusMapping`** (hangi ham değer hangi duruma eşlendi). |
 | `GET /api/agent/machines?driver=&model=` | **Ajanın okuduğu tezgah listesi** — IP'si tanımlı olanlar; `model` (11TB / 22TB) verilirse yalnız o modeldekiler (her model kendi ajanıdır). Ajan bunu dakikada bir çeker. |
 | `GET /api/drivers` · `GET /api/config` · `PUT /api/config/machines` | Sürücüler ve yapılandırma. |
@@ -3382,6 +4863,39 @@ numara alınır alınmaz etiketi gösterir ve otomatik yazdırır.
 
 ## 10. Sıradaki işler
 
+- [ ] **GKK kalite kontrol onayı (EYS.FR.006, dijital, 2026-12-04) gerçek yazıcıdan/fabrikada HENÜZ DENENMEDİ** —
+      yalnız izole bir tarayıcı testiyle uçtan uca doğrulandı (bkz. §6 "GKK kalite kontrol ONAYI"). Sıradaki:
+      gerçek yazıcıdan A4 baskı + kâğıt EYS.FR.006 ile yan yana karşılaştırma; ustaların gerçek bir tedarikçi
+      raporuyla formu doldurması (özellikle "Sertifika Kontrolü" satırının yalnız sertifika-uygunluk kontrolü mü
+      yoksa kimyasal kompozisyon da mı kapsadığı — şimdilik yalnız nitel OK/RET, sayısal karşılaştırma yok).
+- [ ] **Hammadde sayımı (`stock-count.js`, 2026-11-30) GERÇEK Mikro'ya karşı HENÜZ DENENMEDİ** — yalnız kod + 18
+      testle + izole bir tarayıcı testiyle (yazma kapalıyken) doğrulandı, bkz. §6 "Hammadde sayımı". Yönetici ile
+      birlikte: (1) gerçek fiziksel sayım Excel'inin sütun başlıklarını görüp `findStockCountHeader`'ın aday listesini
+      gerekirse genişlet; (2) `MIKRO_WRITE_ENABLED` açık bir ortamda TEK bir satırla ilk gerçek stok virman denemesi
+      (küçük, geri alınabilir bir fark ile başla); (3) `material_stock`'un gerçekten hangi depoyu/depoları yansıttığını
+      (tek depo mu toplam mı) netleştir — depo seçiminin doğruluğu buna bağlı.
+- [ ] **v1.0.14 teslim edildi, fabrika PC'sine (192.168.1.50) HENÜZ KURULMADI — orada hâlâ v1.0.12 çalışıyor.**
+      2026-11-26'da (kullanıcı fabrikadayken, canlı test ederken) dört gerçek düzeltme birikti:
+      1. **E-posta revizyon ayrıştırma** (`backend/planning/incoming-orders.js`, bkz. §6 "GERÇEK HTML'de 2 hata
+         bulunup düzeltildi") — gerçek Mikro'ya bağlı dev sunucusunda **UÇTAN UCA DOĞRULANDI** (v1.0.12'de).
+      2. **Paketleme listesi (EYS.LS.005) Excel içeri aktarma** — "koli ağırlığı" binlik-ayracı hatası (bkz. §6
+         "GERÇEK HATA bulunup düzeltildi — KOLİ AĞIRLIĞI") — v1.0.12'ye girdi; fabrika PC'sinde gerçek dosyayla
+         HENÜZ yeniden denenmedi (yalnız sentetik testle doğrulandı).
+      3. **Paketleme formunun ürün arama kutusu `paketleme`-dışı bir ekranın yetkisine bağımlıydı** (bkz. §6
+         "Paketleme formu (EYS.FR.007)" → "GERÇEK HATA bulunup düzeltildi — ürün arama kutusu") — v1.0.13'e girdi;
+         fabrika PC'sinde HENÜZ denenmedi.
+      4. **"Excel'den içeri aktar…" beş ekranda (Paketleme Liste, Ölçüm Cihazları Takip, Teknik Resim Takip,
+         Bakım, Takım ve Pens Takip) İKİ pencere birden açıyordu** (`data-act="import"` çakışması, bkz. §6
+         "Paketleme listesi (EYS.LS.005)" → "GERÇEK HATA bulunup düzeltildi — Excel'den içeri aktar…") — kullanıcı
+         fabrika PC'sinde canlı bulup ekran görüntüsüyle bildirdi; **tarayıcıda dev sunucusuna karşı UÇTAN UCA
+         DOĞRULANDI** (yalnız ilk iki ekranda tek tek tıklanarak; diğer üçü aynı kod deseni, ayrıca tıklanmadı).
+         v1.0.14'e girdi.
+      **Kalan adımlar:** installer çıktısı (`CNC-Telemetri-Kurulum-1.0.14.exe`, SHA256 `342731978684ADBF`) kullanıcıya
+      teslim EDİLDİ → kullanıcı fabrika PC'sine (192.168.1.50) kurup/güncelleyip şunları doğrulamalı: (a) "paketleme"
+      rolüyle ürün arama kutusunun artık dolduğunu, (b) `EYS.LS.005` dosyasını yeniden içeri aktarıp "Koli ağırlığı"
+      uyarısının kalktığını/koli içi adetlerin dolduğunu, (c) beş ekranda "Excel'den içeri aktar…"ın artık yalnız
+      TEK (doğru) pencere açtığını. **Fabrika PC'sindeki KURULU kopya (hâlâ v1.0.12) bu 2., 3. ve 4. düzeltmeleri
+      içermiyor** — v1.0.14 kurulana kadar orada eksik/hatalı kalır.
 - [ ] **"Adedi düzelt…" (bitmiş iş emrinde, 2026-11-18) GEÇİCİDİR — bitmiş ürün depo akışı (`PRODUCT_DEPOT_ENABLED`)
       açılınca KALDIRILMALI ya da kısıtlanmalı.** Bkz. §6 "İş emrinde bitmiş adedi düzeltme". O akış açılınca
       düzeltme ile zaten Mikro'ya gönderilmiş bir miktar arasındaki tutarsızlık riski gerçekleşir hâle gelir.

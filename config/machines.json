@@ -71,11 +71,38 @@
     {
       "id": "CNC-08",
       "name": "ARIX Torna 8",
-      "ip": "192.168.88.97",
       "controllerModel": "22TB",
+      "ip": "192.168.88.97",
       "identified": false
+    },
+    {
+      "id": "CNC-09",
+      "name": "TAKISAWA ST-366 (Kayar Otomat)",
+      "driverId": "focas",
+      "ip": "192.168.88.95",
+      "port": 8193,
+      "identified": false,
+      "schedulable": false,
+      "vendor": "Fanuc",
+      "controller": "FANUC Oi-TF Plus",
+      "controllerPanel": null,
+      "softwareVersion": null,
+      "machineBuilder": "NIDEC TAKISAWA",
+      "machineModel": "ST-366",
+      "builderCompany": null,
+      "builderPhone": null,
+      "builderAddress": null,
+      "spindlePowerKw": null,
+      "spindleMaxRpm": 6000,
+      "supplyVoltage": null,
+      "powerKva": null,
+      "weightKg": null,
+      "machineType": "Kayar Otomat (Swiss-type torna)",
+      "platform": null,
+      "cpuBoard": null,
+      "_not": "2026-12-21 fabrikaya geldi. FANUC Oi-TF Plus, cift mil (ana+alt), 220mm/cevrim, 6000 rpm (ana mil) - kaynak: satici 'Technology Agreement' belgesi, CLAUDE.md S3. driverId 'focas' hala 'planned' (ajan yok, resmi SDK yok). IP/seri no Ethernet baglanip panelden okunduktan sonra Ayarlar'dan girilecek. schedulable:false - Cizelgeleme onerisine dahil edilmez (kullanici karari, 2026-12-21). NOT: bu alan (_ ile baslayan her per-makine yorumu gibi) Ayarlar ekranindan HERHANGI bir kayit yapilinca sessizce silinir (GET /api/config zaten stripNotes() ile atiyor) - kalici bilgi CLAUDE.md'dedir, burada yalniz kolaylik icin durur."
     }
   ],
-  "_ipNotu": "IP plani (2026-10-07): CNC-01..08 = .91 .92 .93 .94 .98 .96 .99 .97 (192.168.88.x). Su an yalnizca .98 (CNC-05) ve .99 (CNC-07) tornalarda verildi; digerleri atanacak. Kontrolcu ag ayarini YALNIZCA acilista uyguluyor, yani her IP degisikligi bir reboot demek - tek ziyarette yapilmali. Ayni ziyarette 'Start server while boot' ayari da acik konuma alinmali, yoksa reboot sonrasi OCAPIServer kapali gelir.",
+  "_ipNotu": "IP plani (2026-10-07): CNC-01..08 = .91 .92 .93 .94 .98 .96 .99 .97 (192.168.88.x). Su an yalnizca .98 (CNC-05) ve .99 (CNC-07) tornalarda verildi; digerleri atanacak. Kontrolcu ag ayarini YALNIZCA acilista uyguluyor, yani her IP degisikligi bir reboot demek - tek ziyarette yapilmali. Ayni ziyarette 'Start server while boot' ayari da acik konuma alinmali, yoksa reboot sonrasi OCAPIServer kapali gelir. Bu plan yalnizca CNC-01..08'i (Syntec) kapsar; CNC-09 (FANUC/TAKISAWA, 2026-12-21'de eklendi) ayri bir ag/protokol, henuz IP'siz.",
   "_surucuNotu": "Hangi alanlarin okunabildigi config/drivers.json'daki surucu tanimindan gelir, buradan degil. Bir tezgah istisnaysa kendi 'reports' listesini yazarak ezebilir. Tezgaha farkli bir marka panel takilirsa yalnizca 'driverId' degisir."
 }

@@ -16,6 +16,13 @@ installer/prereq/python-embed/
 installer/prereq/python-*.zip
 installer/prereq/get-pip.py
 
+# FOCAS (FANUC) gelistirme kaynagi: resmi olmayan ucuncu taraftan alinan DLL + FANUC'un
+# KENDI telif hakli C# kaynak kodu (fwlib.cs). *.dll zaten yukarida ignore'da ama fwlib.cs
+# bir metin dosyasi oldugu icin ayrica kapatiliyor - bu klasor ASLA commit edilmeyecek.
+# (Installer'a girip girmemesi ayri bir konu: 2026-12-22'de kullanici karariyla build-installer.ps1
+# bu klasor doluysa FOCAS ajanini otomatik paketler; -FocasHaric ile atlanir. Bkz. CLAUDE.md.)
+tools/focas-agent/vendor/
+
 # Claude Code arac/skill durumu: kisisel gelistirme araci, uygulamanin bir parcasi degil (binari icerir).
 .claude/
 .impeccable/

@@ -21,7 +21,10 @@
  * Uretimdeki (uretimde) is emirlerine DOKUNULMAZ: yalniz mevcut tezgah mesguliyetini belirlemek
  * icin kullanilir (zaten var olan `getWorkOrder().progress.eta` tahmini ile - yeni bir hesap
  * YAZILMAZ). Tezgahlar birbirinin yerine gecebilir kabul edilir (envanterde kapasite/uygunluk
- * kisiti yok): bu dogrulanmamis bir varsayimdir.
+ * kisiti yok): bu dogrulanmamis bir varsayimdir. Tek kacis yolu `machines.json`'daki
+ * `schedulable: false` bayragi (CLAUDE.md, 2026-12-21, CNC-09 - kayar otomat - icin kullanildi):
+ * yapisal olarak farkli/hic uretim gecmisi olmayan bir tezgahi havuzdan tamamen cikarir, gercek
+ * bir uygunluk sistemi degil, yalniz bir durdurucu.
  */
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -101,12 +104,21 @@ export class Schedule {
    * @returns {{problem: object, jobInfo: Map<string, object>, warnings: string[]}}
    */
   buildProblem({ now = Date.now() } = {}) {
-    const machines = this.planning.listMachines().map((m) => ({ id: m.id }));
+    const warnings = [];
+    const inventory = this.planning.listMachines();
+    // `schedulable: false` (machines.json) yapisal olarak farkli/uygunlugu dogrulanmamis bir
+    // tezgahi (ornegin CNC-09, kayar otomat) havuzdan cikarir - hicbir uretim gecmisi olmayan
+    // boyle bir tezgah aksi halde "bos/musait" sanilip yanlis bir oneriye konu olabilir (kullanici
+    // karari, bkz. CLAUDE.md). Alani hic tasimayan (mevcut) tezgahlar etkilenmez.
+    const excluded = inventory.filter((m) => m.schedulable === false);
+    const machines = inventory.filter((m) => m.schedulable !== false).map((m) => ({ id: m.id }));
     if (machines.length === 0) throw new PlanningError('Envanterde tezgah yok: çizelgeleme için önce tezgah tanımlanmalı.', 409, 'no-machines');
+    for (const m of excluded) {
+      warnings.push(`${m.id} (${m.name ?? m.id}): tezgah-ürün uygunluk kısıtı henüz yok, Çizelgeleme önerisine dahil edilmedi.`);
+    }
 
     const durationSecByStock = this.#durationSecByStock(now);
     const durationSecOf = (w) => durationSecByStock.get(w.stockCode) ?? w.plannedSec ?? null;
-    const warnings = [];
 
     const busyUntilSec = new Map(machines.map((m) => [m.id, 0]));
     for (const w of this.planning.db.listWorkOrders({ status: 'uretimde', limit: MAX_JOBS }).items) {

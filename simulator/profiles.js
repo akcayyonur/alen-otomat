@@ -1,9 +1,14 @@
 import { loadInventory } from '../shared/inventory.js';
+import { getDriver } from '../shared/drivers.js';
 
 /**
  * Simulasyona ozgu parametreler - gercek envanterin parcasi degil, yalnizca
- * sahte veri uretmek icin. Filo tek tip oldugu icin tum tezgahlar ayni profili
- * kullanir; tek bir makine farkli davranacaksa PER_MACHINE'e eklenir.
+ * sahte veri uretmek icin. Filo CNC-09'a (FANUC/FOCAS) kadar tek tipti, bu
+ * yuzden tum tezgahlar ayni "lathe" profilini kullanirdi; tek bir makine
+ * farkli davranacaksa PER_MACHINE'e eklenir. Suruculerin KENDI ajani olmayan
+ * (`agent: null`, ornegin "focas" - henuz yazilmadi) tezgahlar simule EDILMEZ:
+ * aksi halde gelistirme ekraninda CNC-09 gercekte hic baglanmamisken "calisiyor"
+ * gorunurdu - bu da projenin "veri uydurma" yasagini dev araciyla ciginer.
  */
 const LATHE_DEFAULTS = {
   // Govde etiketi: 7.5 kW, azami 6000 rpm. Gercek yakalamada devir 600-2000
@@ -39,8 +44,10 @@ const PER_MACHINE = {
   'CNC-06': { partTarget: 200 },
 };
 
-export const PROFILES = loadInventory().map((machine) => ({
-  ...machine,
-  ...LATHE_DEFAULTS,
-  ...PER_MACHINE[machine.id],
-}));
+export const PROFILES = loadInventory()
+  .filter((machine) => getDriver(machine.driverId)?.agent != null)
+  .map((machine) => ({
+    ...machine,
+    ...LATHE_DEFAULTS,
+    ...PER_MACHINE[machine.id],
+  }));

@@ -37,13 +37,22 @@ const isCounter = (v) => Number.isInteger(v) && v >= 0;
  * gorulen 7 dosyadan biri) - tezgah MDI kipindeyken Status/MainProg bunu gosterebilir, gercek bir parca
  * programi degildir. O9001 ile AYNI muameleyi gorur: ne parcaya ne de "Program gecisleri"ne ayri satir acar.
  */
-const UNREADABLE_PROGRAMS = new Set(['O9001', 'MDIBLOCK']);
+const UNREADABLE_PROGRAMS = new Set(['MDIBLOCK']);
 
-/** Parcanin atfedilecegi program: ana program, yoksa calisan program. Ortak alt program (O9001/MDIBlock) okunamayan sayilir. */
+/**
+ * FANUC (CNC-09, 2026-12-22 gercek kayit): ana program ADLA tutuluyor (SR010-011) ama cevrim sirasinda
+ * kontrolcunun "calisan program" alani gecici olarak O9004 / O9016 / O9020 gibi alt/makro programlari
+ * gosteriyor, program secili degilken (MDI/bos) "O0" donuyor. FANUC'ta O9000-O9999 araligi ozel alt/makro
+ * programlar icindir (Syntec'in O9001 ortak alt programiyla AYNI rol: bu sayede O9001 de artik bu kuralin icinde).
+ * Bunlar parca programi degildir; okunamayan sayilir, ana programin devami olarak atfi/aralıgi bolmez.
+ */
+const SUBPROGRAM_PATTERN = /^O(?:0*|9\d{3})$/i;
+
+/** Parcanin atfedilecegi program: ana program, yoksa calisan program. Ortak alt program (O9xxx/O0/MDIBlock) okunamayan sayilir. */
 export function programOf(msg) {
   const raw = msg.mainProgram ?? msg.program ?? null;
   const text = raw == null ? '' : String(raw).trim();
-  return text === '' || UNREADABLE_PROGRAMS.has(text.toUpperCase()) ? null : text;
+  return text === '' || UNREADABLE_PROGRAMS.has(text.toUpperCase()) || SUBPROGRAM_PATTERN.test(text) ? null : text;
 }
 
 /**

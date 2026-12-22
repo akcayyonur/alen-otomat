@@ -111,7 +111,23 @@ export function validateMachines(input) {
   if (input.length === 0) return { ok: false, errors: ['en az bir tezgah tanimli olmali'] };
 
   const selectable = new Set(loadDrivers().filter((d) => d.selectable).map((d) => d.id));
-  const defaultDriverId = readConfig().defaults?.driverId ?? null;
+  const cfg = readConfig();
+  const defaultDriverId = cfg.defaults?.driverId ?? null;
+  // Zaten kayitli, secilemez bir surucu (ornegin "focas": ajani yok) BASKA bir makineye YENIDEN
+  // secilemez, ama kendi makinesine DOKUNULMADAN yapilan bir kayitta reddedilmemeli - yoksa o
+  // makine var oldugu surece Ayarlar ekrani hicbir degisikligi kaydedemez hale gelir.
+  const previousDriverId = new Map(
+    (cfg.machines ?? []).map((m) => [String(m.id ?? ''), m.driverId ?? null]),
+  );
+  // Bilinen (asagida tek tek dogrulanan) alanlarin disinda kalan her sey (ornegin bir tezgahin
+  // kendi kimlik override'lari - controller/machineBuilder/vendor - ya da "schedulable") aynen
+  // korunur: aksi halde ALAKASIZ bir kayit bu alanlari sessizce siler (CLAUDE.md "okunamayan alan
+  // null, asla 0" ilkesinin tersi bir hataya yol acar - burada "uydurulan" deger degil, var olan
+  // dogru degerin kaybolmasi riski var).
+  const KNOWN_KEYS = new Set([
+    'id', 'name', 'driverId', 'controllerModel', 'ip', 'port', 'ftpPort',
+    'identified', 'cncSerial', 'machineSerial', 'year', 'note',
+  ]);
   const seen = new Set();
   const machines = [];
 
@@ -133,9 +149,12 @@ export function validateMachines(input) {
     const name = String(raw.name ?? '').trim();
     if (name === '') errors.push(`${where}: ad bos olamaz`);
 
-    // driverId bos birakilirsa defaults devreye girer; yazildiysa gecerli olmali.
+    // driverId bos birakilirsa defaults devreye girer; yazildiysa gecerli olmali. Istisna: bu
+    // makinede ZATEN kayitli olan (degismeyen) bir surucu, secilemez olsa bile reddedilmez -
+    // yalnizca YENI bir atama (farkli bir makineye ya da bu makinenin ONCEKI driverId'sinden
+    // farkli bir degere) secilebilirlik denetiminden gecer.
     const driverId = raw.driverId == null || raw.driverId === '' ? null : String(raw.driverId);
-    if (driverId !== null && !selectable.has(driverId)) {
+    if (driverId !== null && !selectable.has(driverId) && previousDriverId.get(id) !== driverId) {
       const driver = getDriver(driverId);
       errors.push(
         driver
@@ -183,6 +202,12 @@ export function validateMachines(input) {
       }
     }
 
+    const extra = {};
+    for (const [key, value] of Object.entries(raw)) {
+      if (key.startsWith('_') || KNOWN_KEYS.has(key)) continue;
+      extra[key] = value;
+    }
+
     machines.push({
       id,
       name,
@@ -196,6 +221,7 @@ export function validateMachines(input) {
       ...(raw.machineSerial ? { machineSerial: String(raw.machineSerial) } : {}),
       ...(raw.year ? { year: Number(raw.year) } : {}),
       ...(raw.note ? { note: String(raw.note) } : {}),
+      ...extra,
     });
   });
 

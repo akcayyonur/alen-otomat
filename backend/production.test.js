@@ -116,6 +116,22 @@ test('izleyici: ortak alt program (O9001) MainProg\'ta da gorunse okunamayan say
   assert.equal(v.observe(mesaj(T0 + 2 * SN, { total: 1001, count: 11, program: 'SR001', main: 'SR001' })).program, 'SR001');
 });
 
+test('izleyici: FANUC (CNC-09) - O9xxx alt/makro programlari ve O0 okunamayan sayilir, ADLI ana program surer', () => {
+  // gercek kayit (2026-12-22): ana program adla tutuluyor (SR010-011), mainProgram null (O numarasi 0),
+  // cevrim sirasinda calisan program O9004/O9016/O9020'ye, programsizken O0'a doner.
+  const t = new PartTracker();
+  t.observe(mesaj(T0, { program: 'SR010-011', main: null }));
+  for (const alt of ['O9004', 'O9016', 'O9020', 'O0', 'o9004']) {
+    t.observe(mesaj(T0 + SN, { total: 1000, count: 10, program: alt, main: null }));
+  }
+  const ev = t.observe(mesaj(T0 + 2 * SN, { total: 1001, count: 11, program: 'SR010-011', main: null }));
+  assert.equal(ev.program, 'SR010-011', 'alt program blip\'leri parcayi bolmedi');
+  // normal O-numarali ANA programlar (O1234) etkilenmez
+  const u = new PartTracker();
+  u.observe(mesaj(T0, { program: 'O1234', main: null }));
+  assert.equal(u.observe(mesaj(T0 + SN, { total: 1001, count: 11, program: 'O1234', main: null })).program, 'O1234');
+});
+
 test('izleyici: MDIBlock (sistemin MDI tamponu) da O9001 ile AYNI sekilde okunamayan sayilir', () => {
   const t = new PartTracker();
   t.observe(mesaj(T0, { program: 'SR001', main: 'SR001' }));

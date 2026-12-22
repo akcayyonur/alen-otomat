@@ -90,6 +90,11 @@ param(
     # Pakete gomulecek Tesseract OCR klasoru (tur+eng+osd). Verilmezse standart kurulum/PATH aranir.
     [string]$TesseractDir = $env:CNC_TESSERACT_DIR,
 
+    # FANUC FOCAS ajanini (agent-focas\) pakete KATMA. Varsayilan: tools\focas-agent\vendor\ icinde
+    # Fwlib32.dll + fwlibe1.dll + fwlib.cs varsa FOCAS ajani otomatik paketlenir (kullanici karari 2026-12-22:
+    # makineyi aldigi yer acik kaynak projelerinin kullanilabilecegini soyledi; resmi SDK HALA yok - bkz. CLAUDE.md).
+    [switch]$FocasHaric,
+
     # Duman testini atla (onerilmez).
     [switch]$TestAtla
 )
@@ -538,6 +543,41 @@ if ($bin22Var) {
     if ($bloke22 -gt 0) { Bilgi "22TB paketinde $bloke22 dosyanin internet (bloke) isareti kaldirildi" }
 }
 
+# FANUC FOCAS ailesi (CNC-09, NIDEC TAKISAWA ST-366): AYRI ajan (focas-agent.exe) + kendi DLL'leri, agent-focas\.
+# Syntec ajaniyla ayni exe DEGIL (farkli kontrolcu ailesi, farkli DLL'ler). DLL'ler/fwlib.cs resmi olmayan
+# bir kaynaktan (ladder99/fanuc-driver) gelistirme icin alindi ve git'e girmez; bu bolum onlar tools\focas-agent\vendor\
+# icinde YOKSA ya da -FocasHaric verilmisse FOCAS ajanini sessizce paketlemez (11TB/22TB kurulumu etkilenmez).
+$focasKaynak = Join-Path $Kok 'tools\focas-agent'
+$focasVendor = Join-Path $focasKaynak 'vendor'
+$focasDizin  = Join-Path $Payload 'agent-focas'
+$focasExe    = Join-Path $focasDizin 'focas-agent.exe'
+$focasVar = (-not $FocasHaric) -and `
+    (Test-Path (Join-Path $focasVendor 'fwlib.cs')) -and `
+    (Test-Path (Join-Path $focasVendor 'Fwlib32.dll')) -and `
+    (Test-Path (Join-Path $focasVendor 'fwlibe1.dll'))
+if ($focasVar) {
+    New-Item -ItemType Directory -Force -Path $focasDizin | Out-Null
+    # /platform:x86 ZORUNLU: Fwlib32.dll native 32-bit (fwlibe1.dll de), derleme aninda statik baglaniyor.
+    $cikti = & $csc /nologo /target:exe /platform:x86 /optimize+ "/out:$focasExe" `
+        (Join-Path $focasKaynak 'Agent.cs') (Join-Path $focasKaynak 'Bekci.cs') `
+        (Join-Path $focasKaynak 'FocasReader.cs') (Join-Path $focasVendor 'fwlib.cs') 2>&1
+    if ($LASTEXITCODE -ne 0) { $cikti | ForEach-Object { Bilgi $_ }; Vazgec 'FOCAS ajani derlenemedi' }
+    $b = [IO.File]::ReadAllBytes($focasExe)
+    $makine = [BitConverter]::ToUInt16($b, [BitConverter]::ToInt32($b, 0x3C) + 4)
+    if ($makine -ne 0x014C) { Vazgec ('FOCAS ajani x86 degil (PE makine kodu 0x{0:X})' -f $makine) }
+    Copy-Item (Join-Path $focasVendor 'Fwlib32.dll') $focasDizin
+    Copy-Item (Join-Path $focasVendor 'fwlibe1.dll') $focasDizin
+    @"
+Bu klasordeki Fwlib32.dll ve fwlibe1.dll FANUC'un FOCAS2 kutuphanesidir (telif: FANUC CORPORATION).
+Resmi olmayan bir kaynaktan (ladder99/fanuc-driver deposu) alinmistir; yalnizca bu isletmenin kendi izleme PC'lerinde
+kullanilir, DAGITILMAZ. Makine satici tarafi (2026-12-22) acik kaynak projelerinin kullanilabilecegini sozlu olarak bildirdi;
+resmi FANUC SDK lisansi YOKTUR. Depoya koyma, herkese acik paylasma. Bkz. CLAUDE.md (FANUC/FOCAS ailesi).
+"@ | Set-Content (Join-Path $focasDizin 'FOCAS-NOTICE.txt') -Encoding UTF8
+    Tamam "FOCAS ajani derlendi (x86) + Fwlib32.dll/fwlibe1.dll -> agent-focas\ (FANUC, CNC-09)"
+} else {
+    Bilgi "FOCAS ajani paketlenmedi ($(if ($FocasHaric) { '-FocasHaric' } else { 'tools\focas-agent\vendor\ icinde Fwlib32.dll/fwlibe1.dll/fwlib.cs yok' }))"
+}
+
 # Masaustu uygulamasi: acinca backend ve ajani ayaga kaldirir, dashboard'u acar.
 # Simgesi de burada cizilir (launcher\make-icon.ps1) - dis resim dosyasi yok.
 # Syntec DLL'i yuklemez, bu yuzden x86 olmasi gerekmez.
@@ -731,6 +771,58 @@ try {
         AjanDumanTesti $ajan22Exe $ajan22Dizin 'DUMAN22' '22TB' 'Syntec.OpenCNC.dll'
         Tamam 'ajan Syntec.OpenCNC.dll yukleyebiliyor (x86, 22TB)'
     }
+
+    # FOCAS: ayni sinav. Kapali bir yerel porta (127.0.0.1:8193) baglanmaya calistirip gunluge bakiyoruz.
+    # OLUMLU kanit: "cnc_allclibhndl3 basarisiz: rc=-16 (EW_SOCKET)" = Fwlib32.dll/fwlibe1.dll GERCEKTEN
+    # yuklendi ve native cagri yapildi; DLL eksik/bozuksa "cagrilamadi"/BadImageFormat yazar (bkz. FocasReader.Baglan).
+    # Ardindan bekci kipi (--supervise): backend yokken bile acilip beklemeli (elektrik kesintisi senaryosu).
+    if ($focasVar) {
+        $fLog = Join-Path $env:TEMP 'cnc-duman-focas.txt'
+        Remove-Item "$fLog*" -Force -ErrorAction SilentlyContinue
+        $fp = Start-Process $focasExe -ArgumentList @('--host', '127.0.0.1', '--machine-id', 'DUMAN-FOCAS', '--port', '8193',
+            '--connect-timeout', '3', '--log', "`"$fLog`"") -WorkingDirectory $focasDizin -PassThru -WindowStyle Hidden
+        $fMetin = ''
+        $fSon = (Get-Date).AddSeconds(40)
+        while ((Get-Date) -lt $fSon) {
+            Start-Sleep -Milliseconds 500
+            $fMetin = if (Test-Path $fLog) { Get-Content $fLog -Raw -ErrorAction SilentlyContinue } else { '' }
+            if ($fMetin -match 'cnc_allclibhndl3 basarisiz: rc=|cagrilamadi|BadImageFormat|KRITIK HATA|yuklenemedi') { break }
+            if ($fp.HasExited) { break }
+        }
+        if (-not $fp.HasExited) { Stop-Process -Id $fp.Id -Force }
+        Remove-Item "$fLog*" -Force -ErrorAction SilentlyContinue
+        if (-not $fMetin) { Vazgec 'FOCAS ajani --log ile gunluk dosyasi yazmadi' }
+        if ($fMetin -match 'cagrilamadi|BadImageFormat|KRITIK HATA|yuklenemedi') {
+            Hata 'FOCAS DLL yuklenemedi:'
+            Write-Host $fMetin
+            exit 1
+        }
+        if ($fMetin -notmatch 'FOCAS Edge Agent') { Vazgec "FOCAS ajani beklenen ciktiyi vermedi:`n$fMetin" }
+        if ($fMetin -notmatch 'cnc_allclibhndl3 basarisiz: rc=-?\d+') {
+            Vazgec "FOCAS ajani Fwlib32.dll'i cagirdigina dair kanit yazmadi (40 sn):`n$fMetin"
+        }
+        Tamam 'FOCAS ajani Fwlib32.dll + fwlibe1.dll yukleyebiliyor ve native cagri yapabiliyor (x86)'
+
+        $bLog = Join-Path $env:TEMP 'cnc-duman-focas-bekci.txt'
+        Remove-Item "$env:TEMP\cnc-duman-focas-bekci*" -Force -ErrorAction SilentlyContinue
+        # Backend KAPALI (yukarida durduruldu): bekci "liste bekleniyor" der, cikmaz.
+        $bp = Start-Process $focasExe -ArgumentList @('--supervise', '--log', "`"$bLog`"") `
+            -WorkingDirectory $focasDizin -PassThru -WindowStyle Hidden
+        $bMetin = ''
+        $bSon = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $bSon) {
+            Start-Sleep -Milliseconds 500
+            $bMetin = if (Test-Path "$env:TEMP\cnc-duman-focas-bekci.bekci.log") { Get-Content "$env:TEMP\cnc-duman-focas-bekci.bekci.log" -Raw -ErrorAction SilentlyContinue } else { '' }
+            if ($bMetin -match 'backend henuz hazir degil|tezgah listesi alindi') { break }
+            if ($bp.HasExited) { break }
+        }
+        $bCikti = $bp.HasExited
+        if (-not $bp.HasExited) { Stop-Process -Id $bp.Id -Force }
+        Remove-Item "$env:TEMP\cnc-duman-focas-bekci*" -Force -ErrorAction SilentlyContinue
+        if ($bCikti) { Vazgec "FOCAS bekcisi backend yokken kapandi (beklemeliydi):`n$bMetin" }
+        if ($bMetin -notmatch 'bekci basladi') { Vazgec "FOCAS bekcisi acilmadi (--supervise):`n$bMetin" }
+        Tamam 'FOCAS bekcisi (--supervise) paketten aciliyor, backend yokken bekliyor'
+    }
 }
 
 # ----------------------------------------------------------------- derleme
@@ -757,7 +849,7 @@ Write-Host '  HAZIR' -ForegroundColor Green
 Write-Host ''
 Write-Host "    $($setup.FullName)" -ForegroundColor White
 Write-Host ('    {0:N1} MB   SHA256 {1}' -f ($setup.Length / 1MB), $hash.Substring(0, 16)) -ForegroundColor Gray
-Write-Host ('    Kontrolcu aileleri: 11TB' + $(if ($bin22Var) { ' + 22TB (agent22\)' } else { ' (22TB paketlenmedi)' })) -ForegroundColor Gray
+Write-Host ('    Kontrolcu aileleri: 11TB' + $(if ($bin22Var) { ' + 22TB (agent22\)' } else { ' (22TB paketlenmedi)' }) + $(if ($focasVar) { ' + FANUC FOCAS (agent-focas\)' } else { ' (FOCAS paketlenmedi)' })) -ForegroundColor Gray
 Write-Host ''
 Write-Host '  NOT: bu dosya Syntec DLL''lerini icerir. Depoya koyma, herkese acik paylasma.' -ForegroundColor Yellow
 Write-Host ''

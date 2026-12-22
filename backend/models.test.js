@@ -30,6 +30,9 @@ writeFileSync(
       { id: 'CNC-D', name: 'D', ip: null, controllerModel: '22TB' }, // IP yok: ajana verilmez
       { id: 'CNC-E', name: 'E', ip: '10.0.0.5', controllerModel: '22TB', softwareVersion: '10.118.99X' },
       { id: 'SIM-1', name: 'S', ip: '10.0.0.6', driverId: 'simulator' },
+      // Ajani olmayan (planned, secilemez) bir surucuye ZATEN atanmis placeholder bir tezgah - CNC-09
+      // benzeri senaryoyu sinamak icin (bkz. CLAUDE.md, 2026-12-21).
+      { id: 'CNC-F', name: 'F (FOCAS placeholder)', driverId: 'focas', schedulable: false, ip: null },
     ],
   }),
 );
@@ -138,6 +141,35 @@ test('dogrulama: bilinmeyen model ve modeli olmayan surucuye model reddedilir', 
   const sim = validateMachines([{ id: 'S', name: 'S', driverId: 'simulator', ip: '10.0.0.1', controllerModel: '22TB' }]);
   assert.equal(sim.ok, false);
   assert.match(sim.errors[0], /kontrolcü modeli seçimi yok/);
+});
+
+test('dogrulama: bilinmeyen/ekstra alanlar (ornegin tezgahin kendi kimlik override\'lari, schedulable) aynen korunur', () => {
+  const r = validateMachines([
+    { id: 'A', name: 'A', ip: '10.0.0.1', controller: 'FANUC Oi-TF Plus', vendor: 'Fanuc', schedulable: false, spindlePowerKw: null },
+  ]);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(
+    [r.machines[0].controller, r.machines[0].vendor, r.machines[0].schedulable, r.machines[0].spindlePowerKw],
+    ['FANUC Oi-TF Plus', 'Fanuc', false, null],
+  );
+});
+
+test('dogrulama: zaten kayitli, secilemez bir surucuye (CNC-F = "focas") DOKUNULMADAN kayit kabul edilir; AYNI surucu YENI bir tezgaha secilemez', () => {
+  // CNC-F dosyada zaten driverId:"focas" ile duruyor (bkz. yukaridaki MACHINES_FILE). Ayni degerle
+  // (degismemis) tekrar gonderilmesi -  Ayarlar ekranindan ALAKASIZ bir duzenleme sonrasi Kaydet'e
+  // basilmasiyla ayni senaryo - reddedilmemeli.
+  const r = validateMachines([
+    { id: 'CNC-F', name: 'F (FOCAS placeholder)', driverId: 'focas', schedulable: false, ip: null },
+  ]);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.machines[0].driverId, 'focas');
+
+  // Ama HENUZ "focas" olmayan (yeni) bir tezgaha bu surucu YENIDEN secilmeye calisilirsa hala reddedilir.
+  const yeni = validateMachines([
+    { id: 'CNC-G', name: 'G', driverId: 'focas', ip: '10.0.0.9' },
+  ]);
+  assert.equal(yeni.ok, false);
+  assert.match(yeni.errors[0], /henüz seçilemez/);
 });
 
 /* -------------------------------------------------------- gonderme politikasi */

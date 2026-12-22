@@ -49,6 +49,8 @@ static class Baslatici
     const string AjanGorev = "CNC Telemetri - Edge Agent";
     /// 22TB kontrolcu ailesinin ajani (ayri surec). Her kurulumda yoktur: kayitli degilse atlanir.
     const string Ajan22Gorev = "CNC Telemetri - Edge Agent (22TB)";
+    /// FANUC FOCAS ailesinin ajani (CNC-09, ayri exe/sureç). Her kurulumda yoktur: kayitli degilse atlanir.
+    const string AjanFocasGorev = "CNC Telemetri - Edge Agent (FOCAS)";
     const int BackendBeklemeSn = 60;
     const int AjanBeklemeSn = 10;
 
@@ -160,6 +162,9 @@ static class Baslatici
         // kullanici goremiyor); ikisinde de zorunlu degil, hata sayilmaz.
         if (Komut("schtasks.exe", "/Query /TN \"" + Ajan22Gorev + "\"") == 0)
             Komut("schtasks.exe", "/Run /TN \"" + Ajan22Gorev + "\"");
+        // FOCAS ajani da yalnizca kuruluysa (agent-focas\ pakete girdiyse), ayni mantikla.
+        if (Komut("schtasks.exe", "/Query /TN \"" + AjanFocasGorev + "\"") == 0)
+            Komut("schtasks.exe", "/Run /TN \"" + AjanFocasGorev + "\"");
         return 0;
     }
 

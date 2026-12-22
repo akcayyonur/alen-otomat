@@ -48,6 +48,10 @@ $AjanGorev    = 'CNC Telemetri - Edge Agent'
 # (Iki paketin yerel DLL'leri ayni adi tasidigi icin tek surecte yuklenemez.) Adin sonunda
 # model yazar; 11TB gorevinin adi eski kurulumlarla uyumlu kalsin diye degismedi.
 $Ajan22Gorev  = 'CNC Telemetri - Edge Agent (22TB)'
+# FANUC FOCAS ailesi (CNC-09, NIDEC TAKISAWA ST-366): AYRI ajan (focas-agent.exe, agent-focas\ klasoru,
+# kendi DLL'leri Fwlib32.dll + fwlibe1.dll). Syntec ajanlariyla ayni surecte olamaz (farkli exe).
+# Bekcisi (--supervise) ve gunlugu (ajan-focas.log) AYRI.
+$AjanFocasGorev = 'CNC Telemetri - Edge Agent (FOCAS)'
 $FwKural      = 'CNC Telemetri'
 
 $ProjeKok = Split-Path -Parent $PSScriptRoot
@@ -57,6 +61,7 @@ $LogDizin = Join-Path $ProjeKok 'logs'
 $PaketliNode   = Join-Path $ProjeKok 'runtime\node.exe'
 $PaketliAjan   = Join-Path $ProjeKok 'agent\syntec-agent.exe'
 $PaketliAjan22 = Join-Path $ProjeKok 'agent22\syntec-agent.exe'
+$PaketliAjanFocas = Join-Path $ProjeKok 'agent-focas\focas-agent.exe'
 
 function Baslik($metin) {
     Write-Host ''
@@ -77,7 +82,7 @@ function YoneticiMi {
 # ----------------------------------------------------------------- durdurma
 
 function GorevleriDurdur {
-    foreach ($g in @($BackendGorev, $AjanGorev, $Ajan22Gorev)) {
+    foreach ($g in @($BackendGorev, $AjanGorev, $Ajan22Gorev, $AjanFocasGorev)) {
         if (Get-ScheduledTask -TaskName $g -ErrorAction SilentlyContinue) {
             Stop-ScheduledTask -TaskName $g -ErrorAction SilentlyContinue
         }
@@ -112,7 +117,7 @@ if ($Kaldir) {
     Baslik 'Kurulum kaldiriliyor'
     GorevleriDurdur
     KokSurecleriniDurdur
-    foreach ($g in @($BackendGorev, $AjanGorev, $Ajan22Gorev)) {
+    foreach ($g in @($BackendGorev, $AjanGorev, $Ajan22Gorev, $AjanFocasGorev)) {
         if (Get-ScheduledTask -TaskName $g -ErrorAction SilentlyContinue) {
             Unregister-ScheduledTask -TaskName $g -Confirm:$false
             Tamam "gorev silindi: $g"
@@ -246,6 +251,18 @@ if ($paketliAjanVar) {
     Tamam "derlendi: $cikti"
 }
 
+# FOCAS ailesi (varsa): kendi klasoru, kendi DLL'leri (Fwlib32.dll + fwlibe1.dll exe'nin yaninda olmali -
+# derleme aninda statik baglaniyorlar). Syntec paketinden BAGIMSIZ: Syntec paketi olmayan bir kurulumda da
+# (yalniz FANUC tezgahli) kurulabilir.
+$ajanFocasExe = $null
+if (Test-Path $PaketliAjanFocas) {
+    Baslik 'Edge Agent (FOCAS)'
+    Get-ChildItem (Split-Path -Parent $PaketliAjanFocas) -Recurse -ErrorAction SilentlyContinue |
+        Unblock-File -ErrorAction SilentlyContinue
+    $ajanFocasExe = $PaketliAjanFocas
+    Tamam "hazir: $ajanFocasExe (FANUC FOCAS)"
+}
+
 # --------------------------------------------------------- guvenlik duvari
 
 Baslik 'Guvenlik duvari'
@@ -347,6 +364,18 @@ if ($ajan22Exe) {
     GorevKur $Ajan22Gorev $ajan22Exe $ajan22Arg (Split-Path -Parent $ajan22Exe) 30
 }
 
+if ($ajanFocasExe) {
+    # FOCAS'ta kontrolcuye BIZ baglaniriz (disa giden TCP 8193): guvenlik duvarinda GELEN kural gerekmez
+    # (Syntec'ten fark: orada kontrolcu PC'ye geri baglanti aciyordu). Tezgah listesi backend'den gelir
+    # (driver=focas); FOCAS tezgahi yoksa bekci bos listeyle bekler (ihmal edilebilir kaynak).
+    # 30 sn gecikme + bekci: elektrik kesintisinden sonra PC, backend'den ve CNC'den ONCE kalkabilir;
+    # bekci backend listesini bekler, ajan CNC acilana kadar geri cekilmeli yeniden dener.
+    $ajanFocasLog = Join-Path $LogDizin 'ajan-focas.log'
+    $ajanFocasArg = '--supervise --log "{0}"' -f $ajanFocasLog
+    if ($Port -ne 3000) { $ajanFocasArg = "--ingest http://127.0.0.1:$Port/api/ingest $ajanFocasArg" }
+    GorevKur $AjanFocasGorev $ajanFocasExe $ajanFocasArg (Split-Path -Parent $ajanFocasExe) 30
+}
+
 # -------------------------------------------------------------- calistirma
 
 Baslik 'Baslatiliyor'
@@ -374,6 +403,10 @@ if ($ajanExe) {
 if ($ajan22Exe) {
     Start-ScheduledTask -TaskName $Ajan22Gorev
     Tamam 'ajan baslatildi (22TB)'
+}
+if ($ajanFocasExe) {
+    Start-ScheduledTask -TaskName $AjanFocasGorev
+    Tamam 'ajan baslatildi (FOCAS)'
 }
 
 # ------------------------------------------------------------------ ozet

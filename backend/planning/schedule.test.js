@@ -31,6 +31,18 @@ function kur() {
 }
 const ev = (machineId, ts, qty = 1, o = {}) => ({ machineId, ts, program: 'X', qty, partTotal: null, cycleSec: 30, gapMs: 0, suspect: false, ...o });
 
+test('buildProblem: schedulable:false olan tezgah havuzdan cikarilir ve uyari verir; schedulable hic yoksa etkilenmez', () => {
+  const p = new Planning({
+    dbFile: ':memory:',
+    listMachines: () => [{ id: 'CNC-01' }, { id: 'CNC-02', name: 'TAKISAWA ST-366', schedulable: false }],
+    productionEvents: () => [],
+  });
+  const { problem, warnings } = p.schedule.buildProblem({ now: NOW });
+  assert.deepEqual(problem.machines.map((m) => m.id), ['CNC-01'], 'CNC-02 havuzda degil');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /CNC-02.*TAKISAWA ST-366.*uygunluk kısıtı/);
+});
+
 test('buildProblem: olculen cevrim onceligi, planlanana dusme, bilinmeyen sure disarida (uyariyla)', () => {
   const { p, st } = kur();
   // URUN-A: 2 gun once bitmis bir is emrinden GERCEK olculen cevrim (40 sn) var; urun kartindaki planlanan (999) yoksayilmali.

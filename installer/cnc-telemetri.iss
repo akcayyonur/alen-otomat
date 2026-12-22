@@ -12,6 +12,7 @@
 ;     backend\ shared\ dashboard\ config\ optimizer\   proje kodu
 ;     agent\                  syntec-agent.exe + Syntec DLL'leri, 11TB ailesi (BIRLIKTE - bolunmez)
 ;     agent22\                ayni ajan + 22TB ailesinin Syntec paketi (varsa)
+;     agent-focas\            focas-agent.exe + Fwlib32.dll/fwlibe1.dll, FANUC FOCAS ailesi (CNC-09; varsa)
 ;     kurulum\kurulum.ps1     gorev + guvenlik duvari kaydi (yukleme sonrasi cagrilir)
 ;     data\ logs\             calisirken olusur; kaldirmada SILINMEZ
 
@@ -76,6 +77,11 @@ Source: "{#Payload}\agent\*"; DestDir: "{app}\agent"; Flags: ignoreversion recur
 ; ayni adi tasidigi icin tek surecte yuklenemez). Paket 22TB olmadan uretildiyse bu bolum yoktur.
 #if DirExists(Payload + "\agent22")
 Source: "{#Payload}\agent22\*"; DestDir: "{app}\agent22"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
+; FANUC FOCAS ailesi (CNC-09): AYRI ajan (focas-agent.exe) + Fwlib32.dll/fwlibe1.dll, kendi klasorunde. Paket
+; FOCAS olmadan uretildiyse (vendor\ DLL'leri yoksa ya da -FocasHaric) bu bolum yoktur.
+#if DirExists(Payload + "\agent-focas")
+Source: "{#Payload}\agent-focas\*"; DestDir: "{app}\agent-focas"; Flags: ignoreversion recursesubdirs createallsubdirs
 #endif
 Source: "{#Payload}\package.json"; DestDir: "{app}"; Flags: ignoreversion
 ; Masaustu uygulamasi: acinca backend + ajani ayaga kaldirir, dashboard'u acar.

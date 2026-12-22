@@ -20,6 +20,7 @@ import { MikroClient } from './mikro-client.js';
 import { MikroStock } from './mikro-stock.js';
 import { MikroOrders } from './mikro-order.js';
 import { ProductDepot, MERKEZ_DEPO_NO } from './product-depot.js';
+import { MaterialDepot } from './material-depot.js';
 import { DocFolder } from './doc-folder.js';
 import { GkkFolder } from './gkk-folder.js';
 import { Packing } from './packing.js';
@@ -31,6 +32,7 @@ import { Quarantine } from './quarantine.js';
 import { SupplyRequests } from './supply-requests.js';
 import { QuarantineDepot } from './quarantine-depot.js';
 import { MaterialQuarantine } from './material-quarantine.js';
+import { MaterialCatchupSends } from './material-catchup.js';
 import { StockCount } from './stock-count.js';
 import { MeasuringDevices } from './measuring-devices.js';
 import { ToolInventory } from './tool-inventory.js';
@@ -42,12 +44,13 @@ import { foldTr, cleanCode, parseDate } from './normalize.js';
 import { programKey, suggestProducts } from './program-map.js';
 import { rawMaterial, plannedHours, machineNumber } from './calc.js';
 import { computeProgress, excludePauses } from './progress.js';
+import { groupScrapByProduct, groupScrapQuantities } from './scrap.js';
 import { buildStops, attachReasons, DEFAULT_MIN_STOP_MS } from './downtime.js';
 import { shiftOf, dateKey, parseDateKey, addDays, daysBetween } from '../../shared/shifts.js';
 import { consumptionOf, groupByMaterial, materialKey, realConsumptionOf } from './material.js';
-import { freeStockByMaterial, reservedKgOf } from './material-reservations.js';
+import { reservedKgOf } from './material-reservations.js';
 import { csvDocument } from '../csv.js';
-import { orderSegments, summarize, matrixRows, productRows, dayRows, splitByShift, applyExtraProcessCorrection } from './efficiency.js';
+import { orderSegments, summarize, matrixRows, productRows, productDayRows, dayRows, splitByShift, applyExtraProcessCorrection } from './efficiency.js';
 import { slotOf, slotPosition, parseValue, normalizePlan, evaluate, limits, CHECK_KINDS, CHECK_LABEL, SLOT_MIN } from './measure.js';
 import { text, number } from './fields.js';
 
@@ -61,7 +64,11 @@ function productFields(input) {
   const out = {};
   const has = (k) => Object.hasOwn(input, k);
   if (has('name')) out.name = text(input.name, 'Ürün adı', 200);
-  if (has('customerCode')) out.customerCode = input.customerCode == null ? null : text(cleanCode(input.customerCode), 'Müşteri ürün kodu', 40);
+  // 60: quarantine.js/sample-tracking.js'teki AYNI alanla (Müşteri ürün kodu) BİREBİR eşit (2026-12-09'da bulunup
+  // düzeltildi) — önceden burada 40'tı, numune formu ise 60'a kadar kabul ediyordu; bir numuneden otomatik ürün
+  // kartı açılırken (createProduct) numunenin kendi alanı 40'ı aşarsa bu daha SIKI sınır tüm numune kaydını
+  // (henüz hiçbir şey kaydedilmeden) reddediyordu — kullanıcı gerçek bir denemede bu hatayı aldı.
+  if (has('customerCode')) out.customerCode = input.customerCode == null ? null : text(cleanCode(input.customerCode), 'Müşteri ürün kodu', 60);
   if (has('material')) out.material = text(input.material, 'Hammadde', 80);
   if (has('altMaterial')) out.altMaterial = text(input.altMaterial, 'Alternatif hammadde', 80);
   if (has('note')) out.note = text(input.note, 'Not', 500);
@@ -82,7 +89,7 @@ function productFields(input) {
 }
 
 /** Tezgah basindan (operator) duzenlenebilen is emri alanlari. */
-export const OPERATOR_EDIT_FIELDS = new Set(['usedMaterial', 'gkkReportNo', 'firstApprovalNo', 'measuredNetKg', 'note']);
+export const OPERATOR_EDIT_FIELDS = new Set(['usedMaterial', 'gkkReportNo', 'firstApprovalNo', 'measuredNetKg', 'measuredCycleSec', 'note']);
 
 export class Planning {
   /**
@@ -108,7 +115,7 @@ export class Planning {
     this.samples = new SampleTracking({ planning: this });
     /** Hurda girişi: üretimde fark edilen hurda/uygunsuz parçanın karantina giriş-çıkış süreci (EYS.FR.043 + tashih EYS.FR.049). `products` ile BAĞLANMAZ. */
     this.quarantine = new Quarantine({ planning: this });
-    /** Sipariş fişi (atölye malzeme/takım talebi, supply-requests.js): kalemler (adet/malın cinsi/marka) + durum (bekliyor/verildi/geldi). `products` ile BAĞLANMAZ. */
+    /** Satın alma fişi (atölye malzeme/takım talebi, supply-requests.js; ekran id'si hâlâ `siparisfisi`): kalemler (adet/malın cinsi/marka) + durum (bekliyor/verildi/geldi). `products` ile BAĞLANMAZ. */
     this.supplyRequests = new SupplyRequests({ planning: this });
     /** Ölçüm cihazları takip (EYS.LS.006): mastar/kumpas/mihengir vb. envanteri + kalibrasyon zamanlaması. `products`/ölçü planıyla BAĞLANMAZ. */
     this.measuringDevices = new MeasuringDevices({ planning: this });
@@ -138,6 +145,10 @@ export class Planning {
      * başarılı gönderimden sonra `material_stock`'u (Depo stoğu sekmesi) hemen günceller. Hammaddenin kendi
      * Mikro kapısıyla (MIKRO_WRITE_ENABLED) AYNI. */
     this.stockCount = new StockCount({ planning: this });
+    /** "Sayım sonrası yakalama" panelinin (materialCatchUp, aşağıda) GÖNDERİM TAKİBİ (material-catchup.js): hangi
+     * hammadde için ne kadar virman fişi GERÇEKTEN gönderildi, (cutoffMs, materialKey) başına; materialCatchUp()
+     * bunu GROSS kg'dan düşer. Hammaddenin kendi Mikro kapısıyla (MIKRO_WRITE_ENABLED) AYNI. */
+    this.materialCatchupSends = new MaterialCatchupSends({ planning: this });
     /** Teknik resim (PDF) ve etiket (Word) klasorleri: dosyalar urun koduna gore urun kartlarina eslenir (doc-folder.js). Iki AYRI klasor. */
     this.drawingFolder = new DocFolder({ planning: this, kind: 'cizim', defaultDir: drawingsDir });
     this.stickerFolder = new DocFolder({ planning: this, kind: 'etiket', defaultDir: stickersDir });
@@ -153,6 +164,11 @@ export class Planning {
     this.productDepot = new ProductDepot({ planning: this });
     /** Karantina deposu (quarantine-depot.js): hurda girişi bir iş emrine bağlıysa Karantina<->Geçici/Hurda Mikro hareketleri. `productDepot`'un KARDEŞİ, aynı kapı (PRODUCT_DEPOT_ENABLED). */
     this.quarantineDepot = new QuarantineDepot({ planning: this });
+    /** Hammadde rezervasyonu (material-depot.js): iş emri AÇILINCA hedef adet × brüt gramaj kadar hammadde
+     * Merkez'den REZERV HAMMADDE'ye (dep_no=4) otomatik taşınır — `mikroStock`'u kullanır, AYNI MIKRO_WRITE_ENABLED
+     * kapısı (ayrı bir açma/kapama bayrağı YOK, `productDepot`'un aksine). `material-reservations.js`
+     * (F aşaması, tamamen YEREL bookkeeping)'den BAĞIMSIZ. */
+    this.materialDepot = new MaterialDepot({ planning: this });
     /** Cizelgeleme / optimizasyon (OR-Tools CP-SAT, ayri Python sureci): bekleyen is emirlerini tezgahlara ONERIR (schedule.js). ASLA otomatik uygulamaz. */
     this.schedule = new Schedule({ planning: this });
     this.listSeenPrograms = listSeenPrograms;
@@ -199,6 +215,40 @@ export class Planning {
   #syncPackingDepot(woNo, { by } = {}) {
     if (!woNo) return;
     this.productDepot.sendPackingTransfer(woNo, { by }).catch(() => { /* gecmise zaten yazildi; "Merkeze sevk et..." ile elle yeniden denenebilir */ });
+  }
+
+  /**
+   * PAKETLEME: "ARALIK" görünümü (2026-12-17, kullanıcı isteği: "paketleme de hem gün gün hem interval olarak
+   * bakılabilsin") — "Paketleme formu"nun TEK gün+vardiya sayfası (`packing.sheet()`, gün gün) YANINDA, seçili
+   * bir tarih aralığındaki TÜM satırları + gün×vardiya toplamlarını + genel toplamı döner (`#dayRange` ile AYNI
+   * varsayılan/kısıt — bu ayın başından bugüne, en çok 400 gün — diğer tüm aralık raporlarıyla tutarlı).
+   */
+  packingRangeReport({ from, to, now = Date.now() } = {}) {
+    const range = this.#dayRange(from, to, now);
+    return { from: range.fromKey, to: range.toKey, ...this.packing.rangeReport({ fromKey: range.fromKey, toKey: range.toKey }) };
+  }
+
+  /** `view`: 'satirlar' (vars., tek tek satırlar — "Paketleme formu"ndaki sayfa tablosuyla AYNI alanlar) | 'gun-gun' (gün×vardiya toplamları). */
+  packingRangeCsv(query = {}, view = 'satirlar') {
+    const e = this.packingRangeReport(query);
+    const range = `${e.from}_${e.to}`;
+    if (view === 'gun-gun') {
+      return {
+        filename: `paketleme-gun-gun-${range}.csv`,
+        text: csvDocument(
+          ['Tarih', 'Vardiya', 'Satır sayısı', 'Koli', 'Adet', 'Hurda'],
+          e.byDay.map((d) => [d.day, d.shiftLabel, d.rows, d.boxes, d.pieces, d.scrap]),
+        ),
+      };
+    }
+    return {
+      filename: `paketleme-satirlar-${range}.csv`,
+      text: csvDocument(
+        ['Tarih', 'Vardiya', 'Operatör', 'Alen ürün kodu', 'Müşteri ürün kodu', 'Ürün tanımı', 'İş emri', 'Koli', 'Koli içi', 'Yarım koli', '%100 görsel', 'Hurda', 'Toplam adet', 'Not'],
+        e.rows.map((r) => [r.day, r.shiftLabel, r.operator, r.stockCode, r.customerCode, r.productName, r.woNo,
+          r.boxes, r.boxQty, r.halfQty, r.visualCheck ? 'evet' : 'hayır', r.scrapQty, r.total, r.note]),
+      ),
+    };
   }
 
   summary() {
@@ -262,12 +312,16 @@ export class Planning {
   /**
    * Teknik Resim Takip ekranından (DAR, yalnız 'teknikresim' yetkisiyle — `getProduct()`'ın aksine 'urunler'
    * okuma GEREKMEZ): bir ürünün CIZIM dosyaları. Satıra basınca PDF açma ve "Düzenle" penceresindeki dosya
-   * listesi/yükleme bunu kullanır (2026-11-25, kullanıcı isteği).
+   * listesi/yükleme bunu kullanır (2026-11-25, kullanıcı isteği). `previous`: klasörden güncellenirken
+   * silinmeyip arşivlenen bir önceki revizyon (en çok 1 kayıt; 2026-12-09, kullanıcı isteği).
    */
   productDrawingFiles(stockCode) {
     const key = foldTr(stockCode);
     if (!this.db.getProduct(key)) throw new PlanningError(`Ürün bulunamadı: ${stockCode}`, 404);
-    return this.quality.listProductFiles(key).filter((f) => f.kind === 'cizim');
+    return {
+      items: this.quality.listProductFiles(key).filter((f) => f.kind === 'cizim'),
+      previous: this.quality.listArchivedProductFiles(key, 'cizim'),
+    };
   }
 
   createProduct(input, { by = null } = {}) {
@@ -472,6 +526,7 @@ export class Planning {
     if (has('gkkReportNo')) out.gkkReportNo = text(input.gkkReportNo, 'GKK rapor no', 40);
     if (has('firstApprovalNo')) out.firstApprovalNo = text(input.firstApprovalNo, 'İlk onay rapor no', 40);
     if (has('measuredNetKg')) out.measuredNetKg = number(input.measuredNetKg, 'Ölçülen net ağırlık (kg)', { max: 100 });
+    if (has('measuredCycleSec')) out.measuredCycleSec = number(input.measuredCycleSec, 'Ölçülen üretim süresi (sn)', { max: 36_000 });
     // Is emrinin KENDI kopya degerleri (urun kartindan alinir, burada is emrine ozel duzeltilebilir)
     Object.assign(out, productFields(Object.fromEntries(
       ['material', 'altMaterial', 'lengthMm', 'netKg', 'grossKg', 'plannedSec'].filter(has).map((k) => [k, input[k]]),
@@ -539,7 +594,7 @@ export class Planning {
         // PIRINC SOMUN G1 SW37..." idi, musteri kodlari eksik basiliyordu). Siparissiz acilista kart adina dusulur.
         targetQty: f.targetQty, dueDate, sampleQty: f.sampleQty ?? null, productName: line?.itemName || product.name, customerCode: product.customerCode,
         ...snap, usedMaterial: f.usedMaterial ?? null, gkkReportNo: f.gkkReportNo ?? null,
-        firstApprovalNo: f.firstApprovalNo ?? null, measuredNetKg: f.measuredNetKg ?? null, note: f.note ?? null, now, by,
+        firstApprovalNo: f.firstApprovalNo ?? null, measuredNetKg: f.measuredNetKg ?? null, measuredCycleSec: f.measuredCycleSec ?? null, note: f.note ?? null, now, by,
       });
       // Olcu plani: urun kartindaki kalici plan ile ayni urunun en son duzenlenen is emri plani arasindan DAHA YENI olan kopyalanir
       const fromCard = product.measurePlan?.length > 0 ? { plan: JSON.stringify(product.measurePlan), at: product.measurePlanAt ?? 0 } : null;
@@ -550,7 +605,11 @@ export class Planning {
       this.db.addWorkOrderEvent(no, 'olusturuldu', `${product.stockCode} · ${f.targetQty} adet · ${f.machineId ?? 'tezgah atanmadı (başlatırken seçilir)'}`, { by, now });
       return no;
     });
-    return { ...this.#woView(this.db.getWorkOrder(created)), warnings };
+    const createdRow = this.db.getWorkOrder(created);
+    // Hammadde rezervasyonu (material-depot.js): is emri olusturmayi ASLA bekletmez/engellemez - basarisiz
+    // denemeler gecmise yazilir, is emri ayrintisindan "Gonder"/"Yeniden dene" ile elle denenebilir.
+    this.materialDepot.reserveOnCreate(createdRow, { by, now }).catch(() => { /* gecmise zaten yazildi */ });
+    return { ...this.#woView(createdRow), warnings };
   }
 
   #get(no) {
@@ -609,6 +668,18 @@ export class Planning {
     });
   }
 
+  /**
+   * `product-depot.js`'in GUNLUK sweep'i (ve benzer ic kullanim) icin: bir is emrinin [from,to] penceresinde
+   * SAYILAN (suspect/duraklama HARIC) uretilen adet - `#compute`'un ayni cekirdegi (events + excludePauses),
+   * ama `getWorkOrder()`'i (ve onun tetikledigi digerlerini, `productDepot.statusFor()` dahil) COGIRMADAN,
+   * SONSUZ DONGUYE girmeden kullanilabilir tek bir sayi doner (`computeProgress()`'in vardiya/cevrim/program
+   * kirilimlarina gerek yok, yalniz toplam adet).
+   */
+  producedQtyBetween(w, from, to, now = Date.now()) {
+    const events = excludePauses(this.productionEvents(w.machineId, from, to), w.pauses, now);
+    return events.filter((e) => !e.suspect).reduce((a, e) => a + e.qty, 0);
+  }
+
   /** Kapanista dondurulacak sonuc (canli alanlar ve tahmin disarida). */
   #frozenResult(w, from, to, now) {
     const { eta, overdue, live, remaining, pct, overBy, ...core } = this.#compute(w, from, to, false, now);
@@ -646,8 +717,11 @@ export class Planning {
       // bitmis urun depo akisi (Merkez<->Gecici, Mikro): product-depot.js statusFor() getWorkOrder()'i TEKRAR CAGIRMAZ (sonsuz donguyu onlemek icin ham satirdan okur).
       // depot.bitis.pendingQuarantine zaten "karantinada bekleyen" sayisini tasir; burada yalniz quarantineDepot'a
       // OZEL olan "uretimdeyken OK cikip ertelenmis, Mikroya henuz gonderilmemis" miktar eklenir (ayni sebeple: sonsuz donguyu onlemek icin quarantineDepot de ham satirdan okur).
-      depot: this.productDepot.statusFor(w.no),
+      depot: this.productDepot.statusFor(w.no, { now }),
       karantina: { pendingOk: this.quarantineDepot.pendingOkForWorkOrder(w.no) },
+      // Hammadde rezervasyonu (Merkez->Rezerv Hammadde, Mikro, material-depot.js): ayni "ham satirdan oku, sonsuz
+      // donguye girme" ilkesi - statusFor() yalniz kendi ledger tablosunu okur, getWorkOrder()'i tekrar cagirmaz.
+      materialDepot: this.materialDepot.statusFor(w.no),
       // kart basma penceresindeki "ek islem" onerisi: bu urunun gecmis kartlarinda yikama/kurutma/tavlama'ya GIDECEK isaretlenmis mi (bkz. cardStepDefaultsFor).
       cardStepDefaults: this.db.cardStepDefaultsFor(w.codeKey),
       reservation: this.db.getReservation(w.no),
@@ -677,13 +751,13 @@ export class Planning {
   #diffFields(cur, f) {
     const COLS = {
       machineId: 'machine_id', targetQty: 'target_qty', dueDate: 'due_date', sampleQty: 'sample_qty', note: 'note', usedMaterial: 'used_material',
-      gkkReportNo: 'gkk_report_no', firstApprovalNo: 'first_approval_no', measuredNetKg: 'measured_net_kg',
+      gkkReportNo: 'gkk_report_no', firstApprovalNo: 'first_approval_no', measuredNetKg: 'measured_net_kg', measuredCycleSec: 'measured_cycle_sec',
       material: 'material', altMaterial: 'alt_material', lengthMm: 'length_mm', netKg: 'net_kg', grossKg: 'gross_kg', plannedSec: 'planned_sec',
     };
     // Gecmis kaydi okunur olsun: Turkce alan adi, agirliklar gram
     const LABEL = {
       machineId: 'tezgah', targetQty: 'hedef adet', dueDate: 'termin', sampleQty: 'numune adedi', note: 'açıklama', usedMaterial: 'kullanılan hammadde',
-      gkkReportNo: 'GKK rapor no', firstApprovalNo: 'ilk onay rapor no', measuredNetKg: 'ölçülen net gramaj (g)',
+      gkkReportNo: 'GKK rapor no', firstApprovalNo: 'ilk onay rapor no', measuredNetKg: 'ölçülen net gramaj (g)', measuredCycleSec: 'ölçülen üretim süresi (sn)',
       material: 'hammadde', altMaterial: 'alternatif hammadde', lengthMm: 'tam boy (mm)', netKg: 'net ağırlık (g)', grossKg: 'brüt ağırlık (g)', plannedSec: 'planlanan çevrim (sn)',
     };
     const KG = new Set(['measuredNetKg', 'netKg', 'grossKg']);
@@ -1131,6 +1205,7 @@ export class Planning {
     if (cur.status === 'bitti') throw new PlanningError('Biten iş emri iptal edilemez. Hatalıysa önce "Üretime geri al".', 409, 'finished');
     const why = text(reason, 'İptal nedeni', 200);
     if (why === null || why.length < 3) throw new PlanningError('İptal nedeni gerekli (en az 3 karakter).');
+    const wasPlanned = cur.status === 'planlandi';
     this.db.tx(() => {
       const cols = { status: 'iptal', cancelled_at: now, cancel_reason: why };
       if (cur.status === 'uretimde' || cur.status === 'duraklatildi') {
@@ -1147,6 +1222,11 @@ export class Planning {
       this.db.updateWorkOrder(cur.no, cols, { by, now });
       this.db.addWorkOrderEvent(cur.no, 'iptal', why, { by, now });
     });
+    // Hiç üretime baslamadan ('planlandi') iptal edilen is emrinin Rezerv'e ayrilmis hammaddesi varsa geri alinir
+    // (uretimdeyken iptalde GERI ALINMAZ: kismi tuketim belirsiz, elle duzeltilir - bkz. material-depot.js).
+    if (wasPlanned) {
+      this.materialDepot.releaseOnCancel(cur.no, { by, now }).catch(() => { /* gecmise zaten yazildi */ });
+    }
     return this.getWorkOrder(cur.no, { now });
   }
 
@@ -1315,11 +1395,84 @@ export class Planning {
   }
 
   /**
-   * Depo hammadde stogu (F): Kaynak klasorunden/MikroAPI'den gelen en son Mikro goruntusu + acik/cozulmemis
-   * rezervasyonlar -> hammadde bazinda SERBEST (kullanilabilir) kg. **YALNIZ MERKEZ(1) depo** sayilir
-   * (2026-12-01'e kadar MERKEZ+GECICI(2) toplanıyordu; kullanıcı kararıyla değişti — bkz. altta).
-   * Hurda/Rezerv/Karantina zaten DISARIDA (uretim icin "serbest" sayilmaz).
-   * `material_stock`'ta satiri olmayan rezervasyon "eslesmedi" diye de ayrica dondurulur (kod yazim farki olabilir).
+   * **Sayım sonrası yakalama (2026-12-14, kullanıcı isteği):** bir fiziksel sayımın (ör. 1 Aralık) ANINDAN
+   * (`cutoffMs`) SONRA GERÇEKTEN üretilen (dolayısıyla tüketilen) hammaddeyi hammadde bazında hesaplar.
+   *
+   * **`materialConsumption()`'dan FARKI budur:** o, bitiş tarihi aralığa giren iş emirlerinin TOPLAM (dondurulmuş)
+   * adedini kullanır — ama bir iş emri sayımdan ÖNCE başlayıp SONRA bitmişse, TOPLAMI almak sayım ÖNCESİ kısmı
+   * İKİNCİ KEZ düşürür (sayım zaten o kısmın tükendiğini yakalamıştı, Merkez'in sayılan değerine yansımıştı).
+   * Kullanıcının kendi örneği: 500 kg'lık toplam sarfiyatı olan bir iş, 300 kg'ını sayımdan ÖNCE, 200 kg'ını
+   * SONRA üretmiş olabilir — TOPLAMI (500) Merkez'den bir daha düşersek 300 kg'ı iki kez düşmüş oluruz.
+   *
+   * Çözüm: iş emrinin dondurulmuş TOPLAMI değil, HAM üretim olaylarından (`productionEvents`, sayaç bazlı,
+   * zaman damgalı) yalnızca `[max(cutoffMs, iş emrinin başlangıcı), bitişi]` penceresindeki GERÇEK adet sayılır.
+   * Sayımdan SONRA başlamış bir iş emrinde bu, TOPLAMIYLA birebir aynı çıkar (pencere zaten tam o iş emrinin
+   * kendi süresi) — kullanıcının "sonra başlayanları direkt düşelim" dediği durum budur.
+   *
+   * Yalnız BİTMİŞ (status='bitti') VE bitişi `cutoffMs`'ten SONRA olan iş emirleri dahil edilir — tamamı
+   * cutoffMs'ten önce bitmiş bir iş emri zaten bütünüyle sayımda yansımıştır, hiç dahil edilmez. Şüpheli sayaç
+   * sıçramaları (`suspect`) burada da sayılmaz (projenin her yerinde geçerli kural).
+   *
+   * **Yetersiz stok uyarısı (2026-12-15, kullanıcı isteği):** her hammadde grubuna, `materialStock()`'un AYNI
+   * Merkez(1) anlık görüntüsünden `stockKg` (en son bilinen Mikro bakiyesi) ve `shortKg` (KALAN — bkz. altta —
+   * kg bu bakiyeyi aşıyorsa aradaki fark, aşmıyorsa `0`) eklenir — kullanıcının elle "bu materyal Mikro'da az mı"
+   * diye tek tek karşılaştırmasına gerek kalmaz. `stockKg` bilinmiyorsa (`null`, hiç Mikro senkronu yapılmamış)
+   * `shortKg` de `null` — asla 0 varsayılmaz. **DÜZELTME, KRİTİK (2026-12-15, kullanıcının kendi hafızasından
+   * gelen bir itirazla bulundu, salt okuma ile KANITLANDI — bkz. CLAUDE.md "DÜZELTME, KRİTİK — VİRMAN fişi
+   * TRANSFER fişi gibi davranmıyor"):** "virman reddedilir, zarar vermez" varsayımı YANLIŞ çıktı — Depolar Arası
+   * Sevk Fişi (TRANSFER) negatif stoğu temiz reddeder ama Stok Virman Fişi (sarfiyat, bu ekranın kullandığı)
+   * REDDETMEZ, sessizce negatif bakiye YAZAR. Bu yüzden "sırayla göndermenin güvenli olduğu" iddiası da geçersiz;
+   * doğru tavsiye artık panelin kendi uyarı metninde (bkz. `dashboard/planning-material.js`).
+   *
+   * **Gönderim takibi (2026-12-15, kullanıcı isteği, `material-catchup.js`):** "75 hammaddeden 20'sini gönderdim,
+   * kalan 10'u sonra göndereceğim — sistem hatırlayacak mı?" sorusuna YANIT: artık EVET. `materialCatchupSends`
+   * (cutoffMs, materialKey) başına GERÇEKTEN gönderilmiş kg'ı tutar; `g.kg` (bu hesabın HAM/GROSS "ihtiyaç"ı,
+   * telemetriden, DEĞİŞMEDİ) üzerinden `sentKg`/`remainingKg = max(0, kg - sentKg)` TÜRETİLİR. **`shortKg` artık
+   * GROSS `kg` ile DEĞİL, `remainingKg` ile karşılaştırılır** (zaten gönderilmiş kısım için "eksik" uyarısı
+   * anlamsız olurdu) — bu, eski (2026-12-15'in erken saatlerindeki) sürümden bilinçli bir davranış değişikliği.
+   * @param {{cutoffMs: number, now?: number}} input `cutoffMs`: fiziksel sayımın yapıldığı an (epoch ms)
+   */
+  materialCatchUp({ cutoffMs, now = Date.now() } = {}) {
+    const cutoff = Number(cutoffMs);
+    if (!Number.isFinite(cutoff) || cutoff <= 0 || cutoff > now) throw new PlanningError('Geçerli, geçmişte bir kesim anı (cutoffMs) verilmeli.');
+    const finished = this.db.listFinishedBetween(cutoff, now + 1);
+    const rows = finished.map((w) => {
+      const effectiveFrom = w.startedAt == null ? cutoff : Math.max(cutoff, w.startedAt);
+      const events = this.productionEvents(w.machineId, effectiveFrom, w.finishedAt);
+      const qty = events.filter((e) => !e.suspect).reduce((a, e) => a + e.qty, 0);
+      const c = consumptionOf(w, qty);
+      return {
+        no: w.no, machineId: w.machineId, stockCode: w.stockCode, productName: w.productName,
+        startedAt: w.startedAt, finishedAt: w.finishedAt, spansCutoff: w.startedAt != null && w.startedAt < cutoff,
+        totalProduced: w.result?.produced ?? null, sinceCutoffQty: qty,
+        material: c.material, kg: c.kg, bars: c.bars, fis: this.#fisOf(w),
+      };
+    });
+    const stockByKey = new Map(this.materialStock({ now }).rows.map((r) => [r.materialKey, r.stockKg]));
+    const byMaterial = groupByMaterial(rows.map((r) => ({ material: r.material, qty: r.sinceCutoffQty, kg: r.kg, bars: r.bars }))).map((g) => {
+      const stockKg = stockByKey.get(g.key) ?? null;
+      const sentKg = Math.round(this.materialCatchupSends.sentKgFor(cutoff, g.key) * 1000) / 1000;
+      const sentMaterials = this.materialCatchupSends.sentMaterialsFor(cutoff, g.key);
+      const remainingKg = Math.max(0, Math.round((g.kg - sentKg) * 1000) / 1000);
+      const shortKg = stockKg == null ? null : Math.max(0, Math.round((remainingKg - stockKg) * 1000) / 1000);
+      return { ...g, sentKg, sentMaterials, remainingKg, stockKg, shortKg };
+    });
+    return {
+      cutoffMs: cutoff, now, rows, byMaterial,
+      totals: {
+        orders: rows.length, spanning: rows.filter((r) => r.spansCutoff).length,
+        kg: Math.round(rows.reduce((a, r) => a + (r.kg ?? 0), 0) * 1000) / 1000,
+        sentKg: Math.round(byMaterial.reduce((a, g) => a + g.sentKg, 0) * 1000) / 1000,
+        remainingKg: Math.round(byMaterial.reduce((a, g) => a + g.remainingKg, 0) * 1000) / 1000,
+        insufficient: byMaterial.filter((g) => g.shortKg > 0).length,
+      },
+    };
+  }
+
+  /**
+   * Depo hammadde stogu (F): Kaynak klasorunden/MikroAPI'den gelen en son Mikro goruntusu, hammadde bazinda.
+   * **YALNIZ MERKEZ(1) depo** sayilir (2026-12-01'e kadar MERKEZ+GECICI(2) toplanıyordu; kullanıcı kararıyla
+   * değişti — bkz. altta). Hurda/Rezerv/Karantina zaten DISARIDA (uretim icin "serbest" sayilmaz).
    *
    * **GECICI DEPO (2) HAMMADDE ICIN NEDEN DISARIDA (2026-12-01, kullanici karari + gercek Mikro'da bulunan
    * bir anomaliyle dogrulandi):** kullanicinin kendi sozu — "merkezde uretimde olmayan hammaddeler duracak,
@@ -1336,6 +1489,18 @@ export class Planning {
    * kayit) COZMEDI — yalniz hammadde ekraninin GECICI'yi hic SAYMAMASINI sagladi; o 4 kayit Mikro'nun
    * kendi defterinde kalmaya devam ediyor, GECICI DEPO'nun KENDI (bitmis urun) akislari (product-depot.js)
    * bundan ETKILENMEDI (onlar hep SR/Ni kodlarini kullanir, bu filtreye hic girmez).
+   *
+   * **"Ayrılan (üretimde)"/"Mikro'ya girilmemiş" ÇIKARIMI KALDIRILDI (2026-12-14, kullanıcı doğrulamasıyla):**
+   * eskiden bu stoktan ayrıca `material-reservations.js`'in ("F aşaması") açık rezervasyon + "fiş Mikro'ya
+   * GİRİLDİ işaretlenmemiş" tüketim toplamı da düşülüyordu — tasarım bunu, gerçek fiş girildiğinde bir sonraki
+   * Mikro yenilemesinde kendiliğinden düşeceği varsayımına dayandırıyordu. Kullanıcı doğruladı: "Mikro fişi:
+   * Girildi…" tuşu ÜRETİMDE HİÇ KULLANILMADI — yani her biten iş emrinin tükettiği hammadde SONSUZA DEK
+   * "girilmemiş" sayılıp çıkarılmaya devam ediyordu, GERÇEK Mikro bakiyesi (ekip fişi doğrudan Mikro'ya
+   * girdiği için) zaten düşmüş olsa bile — çift çıkarma. Gerçek Mikro'ya karşı (salt okuma) doğrulandı: Merkez
+   * depoda şu an negatif bakiyeli TEK hammadde yok, ama bu ekran onlarca hammaddeyi onbinlerce kg eksi
+   * gösteriyordu — fark tamamen bu çift çıkarmadan geliyordu. "Serbest" artık doğrudan Mikro'daki güncel
+   * stoktur (rezervasyon defteri iş emri ayrıntısındaki bilgi amaçlı "Hammadde ayırma" rozetinde hâlâ duruyor,
+   * yalnız bu toplamdan artık ÇIKARILMIYOR).
    */
   materialStock({ now = Date.now() } = {}) {
     const stock = this.db.listMaterialStock().filter((r) => r.depotNo === MERKEZ_DEPO_NO);
@@ -1346,48 +1511,114 @@ export class Planning {
       if (r.onHandKg != null) { g.stockKg += r.onHandKg; g.known = true; }
       byKey.set(r.materialKey, g);
     }
-    const stockRows = [...byKey.values()].map((g) => ({ materialKey: g.materialKey, name: g.name, stockKg: g.known ? Math.round(g.stockKg * 1000) / 1000 : null, stockCodes: g.stockCodes }));
-    const rows = freeStockByMaterial(stockRows, this.db.reservationTotalsByMaterial());
-    const unmatched = rows.filter((r) => !byKey.has(r.materialKey));
+    const rows = [...byKey.values()]
+      .map((g) => {
+        const stockKg = g.known ? Math.round(g.stockKg * 1000) / 1000 : null;
+        return { materialKey: g.materialKey, name: g.name, stockKg, stockCodes: g.stockCodes, freeKg: stockKg };
+      })
+      .sort((a, b) => (a.freeKg ?? Infinity) - (b.freeKg ?? Infinity) || a.materialKey.localeCompare(b.materialKey, 'tr'));
     return {
       now, rows,
       totals: {
-        materials: rows.length, unmatched: unmatched.length,
+        materials: rows.length,
         freeKg: Math.round(rows.reduce((a, r) => a + (r.freeKg ?? 0), 0) * 1000) / 1000,
       },
     };
   }
 
   /**
-   * Biten is emirlerinin sarfiyat fisinin Mikro'ya ELLE girildigini isaretle (API dogrulanana kadar: PLANLAMA-TASARIM.md 7.2). Cift fis olmasin diye
-   * girilmis is emri yeniden isaretlenmez. Fis kg varsayilan = hesaplanan sarfiyat; yalnizca TEK is emri icin elle degistirilebilir (Mikro'ya yazilan fiilî kg).
-   * @param {{orders: string[], docNo?: string, kg?: number|string, note?: string}} input
+   * Biten iş emirlerinin sarfiyat fişini Mikro'ya girildi işaretler. Çift fiş olmasın diye girilmiş iş emri
+   * yeniden işaretlenmez. Fiş kg varsayılan = hesaplanan sarfiyat; yalnızca TEK iş emri için elle değiştirilebilir
+   * (Mikro'ya yazılan fiilî kg).
+   *
+   * **ARTIK GERÇEK MİKRO YAZMASI DA YAPAR (2026-12-21, kullanıcı isteği: "mor tuşa basınca hem virman fişlerini
+   * kessin hem de girildi diye işaretlesin"):** `input.sendVirman` (varsayılan `true`) açıkken, HER seçili iş emri
+   * için önce Merkez depodan ÇIKAN bir sarfiyat virman fişi gönderilir (`mikroStock.previewVirman`, hammaddenin
+   * kendi KANITLI Mikro yazma yoluyla — yeni bir mekanizma İCAT EDİLMEDİ), SONRA yerel kayıt "girildi" yapılır.
+   * Bir iş emrinde virman BAŞARISIZ olursa (Mikro red, ağ hatası, `MIKRO_WRITE_ENABLED` kapalı) O iş emri GİRİLDİ
+   * İŞARETLENMEZ (pending kalır, admin "Girildi…"yi tekrar deneyebilir) — diğerlerini ETKİLEMEZ
+   * (`sweepDailyTransfers`'teki AYNI "dene ve logla", birbirinden bağımsız deneme deseni); dönüşte `failed[]`
+   * bunları listeler. TÜMÜ başarısız olursa (ya da tek iş emri seçiliyse) İLK hatayı fırlatır (eski davranışla
+   * tutarlı: UI'nin tekil hata gösterimi bozulmasın).
+   *
+   * **`input.sendVirman === false` verilirse ESKİ, SALT YEREL davranışa AYNEN döner** (tek transaction, hiçbir
+   * Mikro çağrısı yok) — "Virman fişi kes (Mikro)…" düğmesiyle (farklı/elle bir hammadde ya da miktarla) ZATEN
+   * manuel gönderilmiş bir iş emrini, İKİNCİ KEZ Mikro'ya göndermeden yalnız işaretlemek için. Bu düğme artık
+   * TAM OLARAK bu istisna için var: hammadde ya da sarfiyat miktarı sistemin hesapladığından FARKLIYSA.
+   * @param {{orders: string[], docNo?: string, kg?: number|string, note?: string, sendVirman?: boolean}} input
+   * @returns {Promise<{marked: number, kg: number, failed?: {no: string, error: string}[]}>}
    */
-  markFis(input = {}, { by = null, now = Date.now() } = {}) {
+  async markFis(input = {}, { by = null, now = Date.now() } = {}) {
     const nos = [...new Set((Array.isArray(input.orders) ? input.orders : []).map((x) => String(x)))];
     if (nos.length === 0 || nos.length > 200) throw new PlanningError('1–200 iş emri seçilmeli.');
     const docNo = text(input.docNo, 'Mikro evrak no', 40);
     const note = text(input.note, 'Not', 200);
+    const sendVirman = input.sendVirman !== false;
     let override = null;
     if (input.kg !== undefined && input.kg !== null && input.kg !== '') {
       if (nos.length !== 1) throw new PlanningError('Fiş kg yalnız tek iş emri için elle girilebilir.');
       override = number(input.kg, 'Fiş kg', { max: 10_000_000 });
     }
-    let total = 0;
-    this.db.tx(() => {
-      for (const no of nos) {
-        const w = this.#get(no);
-        if (w.status !== 'bitti') throw new PlanningError(`${no} bitmemiş: sarfiyat fişi yalnız biten iş emri için girilir.`, 409, 'bad-status');
-        if (w.fisAt != null) throw new PlanningError(`${no} için fiş zaten girilmiş${w.fisDocNo ? ` (evrak ${w.fisDocNo})` : ''}: önce geri alın.`, 409, 'fis-exists');
-        const packing = this.packing.forWorkOrder(w.no);
-        const kg = override ?? realConsumptionOf(w, packing, w.result?.produced ?? null).kg;
-        if (kg == null) throw new PlanningError(`${no} için sarfiyat hesaplanamadı (brüt ağırlık ya da gerçekleşen adet yok): kg'ı elle girin.`, 409, 'no-weight');
-        this.db.updateWorkOrder(no, { fis_at: now, fis_by: by, fis_doc_no: docNo, fis_kg: kg, fis_note: note }, { by, now });
-        this.db.addWorkOrderEvent(no, 'fis-girildi', `${kg} kg${docNo ? ` · evrak ${docNo}` : ''}${note ? ` · ${note}` : ''}`, { by, now });
-        total += kg;
+    // ON GECIS: durum/cift-fis/agirlik dogrulamasi + hammadde/kg hesabi - SENKRON, Mikro'ya hic gidilmeden; biri
+    // gecersizse TUMU reddedilir (eski davranisla ayni, "hepsi ya da hicbiri" bu asamada hala gecerli).
+    const plan = [];
+    for (const no of nos) {
+      const w = this.#get(no);
+      if (w.status !== 'bitti') throw new PlanningError(`${no} bitmemiş: sarfiyat fişi yalnız biten iş emri için girilir.`, 409, 'bad-status');
+      if (w.fisAt != null) throw new PlanningError(`${no} için fiş zaten girilmiş${w.fisDocNo ? ` (evrak ${w.fisDocNo})` : ''}: önce geri alın.`, 409, 'fis-exists');
+      const packing = this.packing.forWorkOrder(w.no);
+      const real = realConsumptionOf(w, packing, w.result?.produced ?? null);
+      const kg = override ?? real.kg;
+      if (kg == null) throw new PlanningError(`${no} için sarfiyat hesaplanamadı (brüt ağırlık ya da gerçekleşen adet yok): kg'ı elle girin.`, 409, 'no-weight');
+      if (sendVirman && !real.material) {
+        throw new PlanningError(
+          `${no} için hammadde yazılı değil: Mikro'ya virman gönderilemez. Önce "Virman fişi kes (Mikro)…" ile elle gönderip, "Virman fişini de gönder" kutusunu kapatarak yalnız işaretleyin.`,
+          409, 'no-material',
+        );
       }
-    });
-    return { marked: nos.length, kg: Math.round(total * 1000) / 1000 };
+      plan.push({ no, material: real.material, kg });
+    }
+
+    if (!sendVirman) {
+      // ESKI davranis, AYNEN korunur: salt yerel isaretleme, tek transaction, Mikro'ya hicbir cagri gitmez.
+      let total = 0;
+      this.db.tx(() => {
+        for (const { no, kg } of plan) {
+          this.db.updateWorkOrder(no, { fis_at: now, fis_by: by, fis_doc_no: docNo, fis_kg: kg, fis_note: note }, { by, now });
+          this.db.addWorkOrderEvent(no, 'fis-girildi', `${kg} kg${docNo ? ` · evrak ${docNo}` : ''}${note ? ` · ${note}` : ''}`, { by, now });
+          total += kg;
+        }
+      });
+      return { marked: plan.length, kg: Math.round(total * 1000) / 1000 };
+    }
+
+    // YENI: her is emri icin AYRI virman (farkli hammadde/kg tasiyabilirler, bir TEK ortak virman'da birlestirilemez) -
+    // biri BASARISIZ olursa digerlerini ETKILEMEZ, GIRILDI ISARETLENMEZ (pending kalir, "Girildi…" ile tekrar denenebilir).
+    const marked = []; const failed = []; let firstErr = null; let total = 0;
+    for (const { no, material, kg } of plan) {
+      let evrakRef = docNo || null;
+      try {
+        // belgeNo: her iş emri KENDİ numarasıyla gönderilir (toplu akışta tek bir docNo kutusu YOKTU zaten; 2026-12-21,
+        // kullanıcı isteği — Mikro'da bu sarfiyatın hangi iş emrinden geldiği "Belge No" alanından görülebilsin diye).
+        const preview = this.mikroStock.previewVirman({ depotNo: MERKEZ_DEPO_NO, stockCode: material, kg, direction: 'cikan', note: note || `İş emri ${no} sarfiyat fişi`, belgeNo: no });
+        const result = await this.mikroStock.send(preview);
+        const evrak = result?.Data?.list?.[0] ?? {};
+        if (!evrakRef && evrak.evrakno_sira != null && evrak.evrakno_sira !== '') evrakRef = `${evrak.evrakno_seri ? `${evrak.evrakno_seri}-` : ''}${evrak.evrakno_sira}`;
+      } catch (err) {
+        failed.push({ no, error: err.message });
+        firstErr ??= err;
+        continue;
+      }
+      this.db.updateWorkOrder(no, { fis_at: now, fis_by: by, fis_doc_no: evrakRef, fis_kg: kg, fis_note: note }, { by, now });
+      this.db.addWorkOrderEvent(no, 'fis-girildi', `${kg} kg${evrakRef ? ` · evrak ${evrakRef}` : ''}${note ? ` · ${note}` : ''} · Mikro'ya virman gönderildi`, { by, now });
+      total += kg;
+      marked.push(no);
+    }
+    // Tek is emri (ya da COKLU'da HEPSI) basarisizsa ILK hatayi OLDUGU GIBI (code/status korunarak) firlat - sarmalanmis
+    // yeni bir hata (ör. UI'nin `mikro-write-disabled`'a gore davranisini bozardi); kismi basarida (bazisi gitti)
+    // HATA FIRLATILMAZ, `failed[]` ile raporlanir (admin kalanlari "Girildi…"yi tekrar deneyerek tamamlar).
+    if (marked.length === 0 && failed.length > 0) throw firstErr;
+    return { marked: marked.length, kg: Math.round(total * 1000) / 1000, failed };
   }
 
   /** Yanlislikla girildi isaretlenen fisi geri alir. @param {{orders: string[]}} input */
@@ -1417,7 +1648,12 @@ export class Planning {
    * listeden beslenir, boylece ayri bir "urun ara" ucu gerekmez.
    * @param {{from?: string, to?: string, machine?: string, stockCode?: string}} [q]
    */
-  efficiencyReport({ from, to, machine = '', stockCode = '', now = Date.now() } = {}) {
+  /**
+   * [from,to] aralığındaki tüm iş emri × vardiya segmentlerini toplar (`efficiencyReport` VE `cycleCompareReport`
+   * PAYLAŞIR — ikinci bir toplama döngüsü YAZILMADI). Ek işlemli ürünlerde "planlanan süre" düzeltmesi
+   * (`applyExtraProcessCorrection`) burada, TEK yerde uygulanır; `allSegs` YERİNDE değişir.
+   */
+  #gatherSegments({ from, to, machine = '', now = Date.now() } = {}) {
     const range = this.#dayRange(from, to, now);
     const machineId = machine ? this.#machine(machine) : '';
     const rangeFrom = range.fromMs;
@@ -1441,6 +1677,11 @@ export class Planning {
     // bu yuzden absurd yuksek cikabilir - bu urunlerin TUM segmentlerinde planlanan/2 kullanilir (2026-12-03,
     // kullanici karari). allSegs YERINDE degisir, segs filtresi de bunu gorur (ayni obje referanslari).
     const extraProcessCorrected = applyExtraProcessCorrection(allSegs, new Set(this.db.listExtraProcessStockCodes()));
+    return { allSegs, range, rangeFrom, rangeTo, machineId, extraProcessCorrected };
+  }
+
+  efficiencyReport({ from, to, machine = '', stockCode = '', now = Date.now() } = {}) {
+    const { allSegs, range, rangeFrom, rangeTo, machineId, extraProcessCorrected } = this.#gatherSegments({ from, to, machine, now });
     const code = String(stockCode ?? '').trim();
     const segs = code ? allSegs.filter((x) => x.stockCode === code) : allSegs;
     const total = summarize(segs);
@@ -1468,6 +1709,136 @@ export class Planning {
       stockCode: code || null, productName: code ? (segs[0]?.productName ?? allSegs.find((x) => x.stockCode === code)?.productName ?? null) : null,
       totals: { ...total, days, avgDailyQty: days > 0 ? Math.round(total.qty / days) : null },
       segments: segs, matrix: matrixRows(segs, { rangeFrom, rangeTo }), days: dayRows(segs), machines, products, atRisk, warnings,
+    };
+  }
+
+  /**
+   * Çevrim karşılaştırma (Analiz, 2026-12-11, kullanıcı isteği): "gerçekleşen saniye" (tezgahın kendi çevrim
+   * sayacından ÖLÇÜLEN, yalnız gerçek kesme/işleme süresi — duruş/ara dahil değil) ile Mikro'dan gelen
+   * "planlanan saniye"yi (ürün kartı) ürün bazında ve ürün × gün bazında yan yana koyar. `efficiencyReport`
+   * ile AYNI segment toplama mekanizmasını (`#gatherSegments`) kullanır — ikinci bir "gerçek adet/çevrim"
+   * hesabı İCAT EDİLMEDİ, yalnız `productRows`/`productDayRows` (`efficiency.js`) çağrılır.
+   * @param {{from?: string, to?: string, machine?: string, stockCodes?: string[], now?: number}} [q]
+   *   stockCodes: ürün aratıp tek tek seçme ya da çoklu seçim — verilirse yalnız o ürünler; boşsa/verilmezse
+   *   aralıktaki TÜM ürünler (gün bazlı görünüm bu durumda büyük çıkabilir, ekran önce ürün seçmeyi önerir).
+   */
+  cycleCompareReport({ from, to, machine = '', stockCodes = [], now = Date.now() } = {}) {
+    const { allSegs, range } = this.#gatherSegments({ from, to, machine, now });
+    const wanted = new Set((stockCodes ?? []).map((c) => String(c).trim()).filter(Boolean));
+    const segs = wanted.size > 0 ? allSegs.filter((s) => wanted.has(s.stockCode)) : allSegs;
+    // Gun bazli kirilim (productDayRows) yalnizca BELIRLI urun(ler) secilince hesaplanir (bos secimde ürün ×
+    // gün kombinasyonu — yüzlerce ürün × onlarca gün — bosuna hesaplanmasin diye); "Ürün bazlı" görünüm her
+    // zaman TUM urunleri dondurur (hem kendi tablosu hem gun-bazli secimin arama kaynagi icin).
+    return { from: range.fromKey, to: range.toKey, stockCodes: [...wanted], products: productRows(segs), days: wanted.size > 0 ? productDayRows(segs) : [] };
+  }
+
+  cycleCompareCsv(query = {}, view = 'urun') {
+    const e = this.cycleCompareReport(query);
+    const range = `${e.from}_${e.to}`;
+    const diff = (planned, measured) => (planned != null && measured != null ? Math.round((measured - planned) * 100) / 100 : null);
+    const diffPct = (planned, measured) => (planned > 0 && measured != null ? Math.round(((measured - planned) / planned) * 1000) / 10 : null);
+    if (view === 'gun') {
+      return {
+        filename: `cevrim-karsilastirma-gun-${range}.csv`,
+        text: csvDocument(['Tarih', 'Stok kodu', 'Ürün', 'Adet', 'Planlanan çevrim (sn)', 'Ölçülen çevrim (sn)', 'Fark (sn)', 'Fark (%)'],
+          e.days.map((x) => [x.date, x.stockCode, x.productName, x.qty, x.plannedSec, x.measuredCycleSec, diff(x.plannedSec, x.measuredCycleSec), diffPct(x.plannedSec, x.measuredCycleSec)])),
+      };
+    }
+    return {
+      filename: `cevrim-karsilastirma-urun-${range}.csv`,
+      text: csvDocument(['Stok kodu', 'Ürün', 'Adet', 'Planlanan çevrim (sn)', 'Ölçülen çevrim (sn)', 'Fark (sn)', 'Fark (%)'],
+        e.products.map((x) => [x.stockCode, x.productName, x.qty, x.plannedSec, x.measuredCycleSec, diff(x.plannedSec, x.measuredCycleSec), diffPct(x.plannedSec, x.measuredCycleSec)])),
+    };
+  }
+
+  /** Bitmiş bir iş emrinin üretilen adedi + iki hurda kaynağı (paketleme + üretim/karantina). @see scrap.js */
+  #scrapRowOf(w) {
+    const produced = w.result?.produced ?? 0;
+    const packingScrap = this.packing.forWorkOrder(w.no).scrap;
+    const quarantineScrap = this.quarantine.scrapForWorkOrder(w.no);
+    const totalScrap = packingScrap + quarantineScrap;
+    return {
+      no: w.no, codeKey: w.codeKey, stockCode: w.stockCode, productName: w.productName, machineId: w.machineId, finishedAt: w.finishedAt,
+      produced, packingScrap, quarantineScrap, totalScrap, scrapRate: produced > 0 ? Math.round((totalScrap / produced) * 10000) / 100 : null,
+    };
+  }
+
+  /**
+   * HURDA ANALİZİ (Analiz, 2026-12-09, kullanıcı isteği): üretimde Hurda Girişi'ne (karantina, `quarantine.js`)
+   * çekilen hurda ile paketlemede fark edilen hurda (`packing_rows.scrap_qty`) BİRLEŞTİRİLİR. Yalnız BİTMİŞ iş
+   * emirleri (üretilen adet kesinleşmiş — kullanıcı kararı, üretimdeki canlı sayımla rapor değişmesin); ÜRÜN
+   * BAZINDA TOPLANIR (`groupScrapByProduct`, bkz. `scrap.js` dosya başlığı — "3000 adet yapılmış, 300 hurda çıkmış"
+   * bir iş emrine değil, bir ürünün seçili aralıktaki TÜM iş emirlerinin toplamınadır).
+   * `minProduced` (varsayılan 2000, kullanıcının kendi örneği): yalnız TOPLAM üretilen adedi BUNU AŞAN ürünler
+   * listelenir — eşik hurda adedine değil üretilen adede uygulanır. `stockCodes` verilirse (0 ya da daha fazla
+   * ürün seçimi, Çevrim karşılaştırma'daki `stockCodes` ile AYNI desen) o ürünlerin TEK TEK iş emirleri `orders`'ta
+   * da döner — "bu ürünün 300 hurdasının hangi iş emrinden geldiği" sorusuna drill-down için.
+   * @param {{from?: string, to?: string, machine?: string, minProduced?: number|string, stockCodes?: string[], now?: number}} [q]
+   */
+  scrapReport({ from, to, machine = '', minProduced, stockCodes = [], now = Date.now() } = {}) {
+    const threshold = minProduced == null || minProduced === '' ? 2000 : Number(minProduced);
+    if (!Number.isFinite(threshold) || threshold < 0) throw new PlanningError('Üretilen adet eşiği 0 ya da daha büyük bir sayı olmalı.');
+    const range = this.#dayRange(from, to, now);
+    const machineId = machine ? this.#machine(machine) : '';
+    const all = this.db.listFinishedBetween(range.fromMs, range.toMs).filter((w) => !machineId || w.machineId === machineId);
+    const rows = all.map((w) => this.#scrapRowOf(w));
+    // wanted (secili urunler) once hesaplanir: CSV indirme "yalniz tikli urunler" isteyebilir (2026-12-11, kullanici
+    // bulgusu: ekrandaki onay kutulari CSV'yi hic etkilemiyordu) - products de bu secime gore daralir. Ekrandaki
+    // TAM listeyi gostermek icin cagiran (dashboard) stockCodes'u BOS birakir (qs(false)); CSV icin dolu gonderir.
+    const wanted = new Set((stockCodes ?? []).map((c) => String(c).trim()).filter(Boolean));
+    const products = groupScrapByProduct(rows).filter((g) => g.produced > threshold && (wanted.size === 0 || wanted.has(g.stockCode)));
+    const orders = wanted.size > 0 ? rows.filter((r) => wanted.has(r.stockCode)).sort((a, b) => (a.finishedAt ?? 0) - (b.finishedAt ?? 0)) : [];
+    return { from: range.fromKey, to: range.toKey, machine: machineId || null, minProduced: threshold, stockCodes: [...wanted], products, orders };
+  }
+
+  scrapCsv(query = {}, view = 'urun') {
+    const e = this.scrapReport(query);
+    const range = `${e.from}_${e.to}`;
+    if (view === 'is-emri') {
+      return {
+        filename: `hurda-analizi-is-emri-${range}.csv`,
+        text: csvDocument(
+          ['İş emri', 'Stok kodu', 'Ürün', 'Tezgah', 'Bitiş', 'Üretilen', 'Paketleme hurda', 'Üretim (karantina) hurda', 'Toplam hurda', 'Hurda oranı (%)'],
+          e.orders.map((x) => [x.no, x.stockCode, x.productName, x.machineId, x.finishedAt ? new Date(x.finishedAt).toLocaleString('tr-TR', { hour12: false }) : null,
+            x.produced, x.packingScrap, x.quarantineScrap, x.totalScrap, x.scrapRate]),
+        ),
+      };
+    }
+    return {
+      filename: `hurda-analizi-urun-${range}.csv`,
+      text: csvDocument(
+        ['Stok kodu', 'Ürün', 'İş emri sayısı', 'Üretilen', 'Paketleme hurda', 'Üretim (karantina) hurda', 'Toplam hurda', 'Hurda oranı (%)'],
+        e.products.map((x) => [x.stockCode, x.productName, x.orders, x.produced, x.packingScrap, x.quarantineScrap, x.totalScrap, x.scrapRate]),
+      ),
+    };
+  }
+
+  /**
+   * HURDA ANALİZİ — "Miktarlar" görünümü (`scrapReport`/"Analiz"in YANINDA yeni bir sekme, bkz. `scrap.js` dosya
+   * başı): ürün bazında Paketleme/Üretim/Müşteri kaynaklarını AYRI sütunlarda gösterir, iş emrine bağlılık
+   * ARANMAZ (Hurda Girişi kayıtlarının çoğu hiç iş emrine bağlanmıyor). **TARİH ARALIĞI** ("Analiz"deki
+   * `#dayRange` ile AYNI varsayılan/kısıt — vars. bu ayın başından bugüne, en çok 400 gün; 2026-12-17, kullanıcı
+   * isteği: "all time veri üzerinden olmasın, 10-14 arası seçilince o tarihteki veriler gelsin") — paketleme
+   * satırının KENDİ vardiya gününe (`packing_rows.day`), Hurda Girişi kaydının GİRİŞ tarihine
+   * (`quarantine_entries.entered_on`) göre süzülür; tezgah/eşik filtresi yine YOK. "Analiz" (`scrapReport`)
+   * DEĞİŞMEDİ, bu TAMAMEN AYRI bir hesap.
+   */
+  scrapQuantitiesReport({ from, to, now = Date.now() } = {}) {
+    const range = this.#dayRange(from, to, now);
+    const packingRows = this.packing.scrapByProduct({ fromKey: range.fromKey, toKey: range.toKey });
+    const quarantineRows = this.quarantine.quantitiesByProduct({ fromMs: range.fromMs, toMs: range.toMs });
+    return { from: range.fromKey, to: range.toKey, products: groupScrapQuantities({ packingRows, quarantineRows }) };
+  }
+
+  scrapQuantitiesCsv(query = {}) {
+    const e = this.scrapQuantitiesReport(query);
+    const range = `${e.from}_${e.to}`;
+    return {
+      filename: `hurda-analizi-miktarlar-${range}.csv`,
+      text: csvDocument(
+        ['Stok kodu', 'Ürün', 'Paketleme hurda', 'Üretim parti miktarı', 'Üretim hurda miktarı', 'Müşteri parti miktarı', 'Müşteri hurda miktarı', 'Toplam hurda'],
+        e.products.map((x) => [x.stockCode, x.productName, x.paketlemeScrap, x.uretimBatchQty, x.uretimScrapQty, x.musteriBatchQty, x.musteriScrapQty, x.totalScrap]),
+      ),
     };
   }
 

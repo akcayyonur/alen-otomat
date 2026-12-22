@@ -154,10 +154,13 @@ function openTrackingDialog(p, onDone = () => {}) {
   // Bu satir (p) dosya LISTESI tasimaz, yalniz sayi (drawingCount); dosyalar ayri sorguyla (satira basinca
   // PDF acan openDrawing ile AYNI uc) gelir. null = henuz yuklenmedi.
   let files = null;
+  let previous = []; // bir onceki revizyon (klasorden guncellenirken SILINMEYIP arsivlenen, en cok 1 kayit, 2026-12-09)
   let filesErr = null;
 
   /** "Teknik resim takip klasöründe görünen görseller" için ELLE yükleme (2026-11-25, kullanıcı isteği):
-   * oraya yüklenen dosya ürün kartına da bağlanır (klasörden eşlemeyle AYNI uç/yan etki, bkz. planning.js#addProductDrawing). */
+   * oraya yüklenen dosya ürün kartına da bağlanır (klasörden eşlemeyle AYNI uç/yan etki, bkz. planning.js#addProductDrawing).
+   * "Önceki revizyon" bölümü (2026-12-09, kullanıcı isteği): klasörden güncellenince SİLİNMEYEN, 1 nesil geriye
+   * giden arşiv — normalde görünmez, yalnız varsa (`previous.length>0`) ayrı bir bölüm olarak çıkar. */
   function drawingsHtml() {
     if (files == null) return '<section class="dr-box" data-role="drawings"><h4 class="sub">Teknik resimler (PDF)</h4><p class="hint">Dosyalar yükleniyor…</p></section>';
     return (
@@ -171,7 +174,14 @@ function openTrackingDialog(p, onDone = () => {}) {
         ? '<p class="hint">Bu üründe en çok 8 teknik resim olabilir.</p>'
         : '<label class="dr-up"><span class="icon-btn">PDF yükle…</span><input type="file" accept="application/pdf,.pdf" multiple data-role="dr-file" aria-label="Teknik resim PDF dosyaları"></label>') +
       (filesErr ? `<p class="notice notice-sim">${escapeHtml(filesErr)}</p>` : '') +
-      '<p class="notice notice-sim" data-role="dr-err" hidden></p></section>'
+      '<p class="notice notice-sim" data-role="dr-err" hidden></p>' +
+      (previous.length > 0
+        ? '<h4 class="sub">Önceki revizyon</h4><p class="hint">Klasörden yeni bir resim gelince eskisi silinmez, burada kalır.</p>' +
+          `<ol class="dr-list">${previous.map((f) =>
+            `<li><span class="dr-name">${escapeHtml(f.name)}</span> <small class="hint">${f.pages} sayfa · ${escapeHtml(sizeText(f.size))} · ${dateText(f.archivedAt)} tarihinde arşivlendi</small> ` +
+            `<a href="/api/planning/product-files/${f.id}" target="_blank" rel="noopener">Aç</a></li>`).join('')}</ol>`
+        : '') +
+      '</section>'
     );
   }
 
@@ -182,7 +192,7 @@ function openTrackingDialog(p, onDone = () => {}) {
 
   async function loadFiles() {
     try {
-      ({ items: files } = await api(`/api/planning/drawing-tracking/${encodeURIComponent(p.stockCode)}/files`));
+      ({ items: files, previous } = await api(`/api/planning/drawing-tracking/${encodeURIComponent(p.stockCode)}/files`));
     } catch (e) {
       filesErr = e.message;
     }

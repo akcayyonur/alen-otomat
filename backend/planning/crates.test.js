@@ -123,6 +123,25 @@ test('kasa iptal: nedenli, paketlenmis kasa iptal edilmez, numara yeniden verilm
   assert.deepEqual(p.listCrates({ state: 'iptal' }, { now: NOW }).items.map((c) => c.cardNo), ['K000001']);
 });
 
+test('kart no ile ara (q): durum suzgecini YOK SAYAR - RET\'li kart "kapali"/"paketlendi" listesinde gorunmese de bulunur (2026-12-07, kullanici bulgusu)', () => {
+  const { p } = kur();
+  const w = uretimde(p);
+  const ret = p.issueCard(w.no, { reject: true }, { now: day(9, 10) });
+  assert.deepEqual([ret.state, ret.cardNo], ['ret', 'K000001']);
+
+  // mevcut davranis DEGISMEDI: 'kapali' RET'i haric tutar, varsayilan 'aktif' kapsar (yalniz iptal haric tutulur)
+  assert.equal(p.listCrates({ state: 'kapali' }, { now: NOW }).total, 0);
+  assert.ok(p.listCrates({}, { now: NOW }).items.some((c) => c.cardNo === 'K000001'));
+
+  // q verilince DURUM parametresi (burada 'kapali' - normalde bu karti HARIC tutar) YOK SAYILIR, kart yine bulunur
+  for (const q of ['K000001', '000001', '1', ' k000001 ']) {
+    assert.deepEqual(p.listCrates({ q, state: 'kapali' }, { now: NOW }).items.map((c) => c.cardNo), ['K000001'], `q="${q}" bulmali`);
+  }
+  assert.equal(p.listCrates({ q: 'K000099' }, { now: NOW }).total, 0, 'olmayan kart no: 0 sonuc');
+  // rakami olmayan arama metni gecerli bir kart no SAYILMAZ: normal (durum bazli) listelemeye duser
+  assert.ok(p.listCrates({ q: 'abc' }, { now: NOW }).items.some((c) => c.cardNo === 'K000001'), 'rakamsiz "q" normal (aktif) listeye duser, hicbir seyi yanlislikla filtrelemez');
+});
+
 test('is emri toplamlari: sayilan, paketlenen, paketleme bekleyen, kasaya atanmayan (kasa acik degilken uretilen)', () => {
   const { p, st } = kur();
   const w = uretimde(p);
@@ -206,6 +225,8 @@ test('HTTP: kasa ac / kapat / paketle / iptal / liste ve hata kodlari', async ()
     const liste = (await j(`/api/planning/crates?woNo=${w.no}&state=paketlendi`)).json;
     assert.deepEqual([liste.total, liste.items[0].cardNo], [1, 'K000001']);
     assert.equal((await j('/api/planning/crates?state=bozuk')).json.total, 1, 'bilinmeyen durum suzgeci aktif sayilir');
+    // kart no ile ara (?q=): yanlis durum verilse (burada 'acik' - bu kart zaten 'paketlendi') bile bulur
+    assert.deepEqual((await j('/api/planning/crates?q=1&state=acik')).json.items.map((x) => x.cardNo), ['K000001'], 'q, state parametresini yok sayar');
     assert.equal((await j(`/api/planning/crates/${id}`)).json.stockCode, 'SR001.013');
     assert.equal((await j('/api/planning/crates/99999')).status, 404);
     assert.equal((await j('/api/planning/crates/99999/close', 'POST', {})).status, 404);

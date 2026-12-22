@@ -298,6 +298,28 @@ test('olustur: hammadde + tam boy verilmisse user_tablo (STOKLAR_USER) ile birli
   p.close();
 });
 
+test('olustur: Mikro "kisa isim" alani UZUN musteri urun kodunu KIRPMAZ, stok kodunu kullanir (GERCEK HATA bulunup duzeltildi, 2026-12-09)', async () => {
+  // Kullanicinin gercek ornegi: "2076628 PİRİNÇ 26,4X15,5X14,5 CW510L" (36 karakter) - eski kod bunu
+  // `isim.slice(0,20)` ile "2076628 PİRİNÇ 26,4X" diye kesip Mikro'ya EKSIK gonderiyordu.
+  const uzunKod = '2076628 PİRİNÇ 26,4X15,5X14,5 CW510L';
+  const { p, calls } = kurMikro({ writeEnabled: true, call: async () => ({ Data: {} }) });
+  p.samples.create({ customer: 'Konveyör', customerGroupCode: '011', codePrefix: 'SR', customerCode: uzunKod });
+  await flush();
+  const stok = calls[0].body.stoklar[0];
+  assert.equal(stok.sto_isim, uzunKod, 'tam isim (36 karakter, 50 siniri altinda) KIRPILMADI');
+  assert.equal(stok.sto_kisa_ismi, 'SR001.011', 'kisa isim artik stok kodu - bilgi kaybeden bir kirpma degil');
+
+  // 50 karakterden uzun isimde sto_isim yine kirpilir (bu kismi DEGISTIRMEDIK), ama sto_kisa_ismi HER ZAMAN stok kodu
+  // (numunenin kendi "Musteri urun kodu" alani en fazla 60 karakter kabul ediyor - 55 bu sinirin icinde kalir)
+  const cokUzun = 'A'.repeat(55);
+  p.samples.create({ customer: 'Konveyör', customerGroupCode: '011', codePrefix: 'SR', customerCode: cokUzun });
+  await flush();
+  const stok2 = calls[1].body.stoklar[0];
+  assert.equal(stok2.sto_isim, 'A'.repeat(50), 'sto_isim hala 50 karakterde kirpiliyor (ayrica, bilerek, degistirilmedi)');
+  assert.equal(stok2.sto_kisa_ismi, 'SR002.011');
+  p.close();
+});
+
 test('duzenle: numune net agirligi girilince LOKAL urun karti netKg ile eslenir (urun karti varsa); Mikro\'ya yalniz auto-generated kodlarda gidilir', async () => {
   const elle = kurMikro({ writeEnabled: true });
   const urun = elle.p.createProduct({ stockCode: 'SR900.001' });

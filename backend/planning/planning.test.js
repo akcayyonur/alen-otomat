@@ -371,6 +371,14 @@ test('urun karti: olusturma dogrulamasi, kopya 409, net > brut reddi, birimler',
   assert.throws(() => p.createProduct({ stockCode: 'sr100.001' }), (e) => e instanceof PlanningError && e.status === 409 && e.code === 'exists');
   assert.throws(() => p.getProduct('YOK-1'), (e) => e.status === 404);
 
+  // "Müşteri ürün kodu" 60 karaktere kadar kabul eder (2026-12-09'da duzeltildi) - numune/karantina formlarinin
+  // KENDI alaniyla (ikisi de 60) AYNI sinir olsun diye; eskiden burasi 40'ti ve bir numuneden otomatik urun karti
+  // acilirken (createProduct) numunenin 40-60 arasindaki kodu burada reddediliyordu.
+  const uzunKod = '1'.repeat(60);
+  const uzun = p.createProduct({ stockCode: 'SR100.002', customerCode: uzunKod });
+  assert.equal(uzun.customerCode, uzunKod, '60 karakter kabul edildi');
+  assert.throws(() => p.createProduct({ stockCode: 'SR100.003', customerCode: '1'.repeat(61) }), /Müşteri ürün kodu en fazla 60 karakter/);
+
   const g = p.updateProduct('SR100.001', { grossKg: 0.04, note: 'not' }, { by: 'veli' });
   assert.equal(g.grossKg, 0.04);
   assert.equal(g.netKg, 0.01, 'verilmeyen alana dokunulmaz');

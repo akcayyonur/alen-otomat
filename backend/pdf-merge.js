@@ -244,7 +244,15 @@ function decodeStream(stream, doc) {
     const n = nameOf(doc.resolve(f));
     const p = doc.resolve(parms[i]);
     if (n === 'FlateDecode' || n === 'Fl') {
-      try { data = inflateSync(data, { finishFlush: zc.Z_SYNC_FLUSH }); } catch (err) { throw new PdfError(`Akış açılamadı: ${err.message}`); }
+      // Once STANDART (sikica sonlanan) cozme denenir — GERCEK bir siparis PDF'inde (Ayvaz, 2026-12-10) bulundu:
+      // gecerli, tam ve dogru sonlanan bir FlateDecode akisi vardi ama DOGRUDAN Z_SYNC_FLUSH ile cozulmeye
+      // calisilinca "invalid distance too far back" ile PATLIYORDU — ayni bayt dizisi duz `inflateSync(data)`
+      // (Z_FINISH) ile sorunsuz ve TAM cozuluyordu. Z_SYNC_FLUSH yalniz GERCEKTEN kesik/yarim kalmis akislar icin
+      // bir sonraki adimda (yedek) denenir; boylece bu gercek PDF'i bozmadan, olasi baska bir eksik-akis
+      // toleransi da (varsa) korunur.
+      try { data = inflateSync(data); } catch {
+        try { data = inflateSync(data, { finishFlush: zc.Z_SYNC_FLUSH }); } catch (err) { throw new PdfError(`Akış açılamadı: ${err.message}`); }
+      }
       data = unpredict(data, p instanceof Map ? p : null);
     } else throw new PdfError(`Desteklenmeyen akış süzgeci: ${n} (yalnız Flate okunur).`);
   });

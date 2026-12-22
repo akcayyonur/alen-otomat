@@ -365,6 +365,47 @@ test('onayla: eslesmeyen (yok) bir satir elle stockCode verilerek de onaylanabil
   p.close();
 });
 
+test('approveAllMatched: TAM esleşen bekleyen satirlarin HEPSINI onaylar, belirsiz/eslesmeyen/karara baglanmis satirlara DOKUNMAZ', () => {
+  const p = planlama();
+  p.createProduct({ stockCode: 'SR009.013', name: 'BOSCH RING', customerCode: '140100109' });
+  p.createProduct({ stockCode: 'SR010.013', name: 'IKINCI URUN', customerCode: '140100200' });
+  const html = `<table>
+    <tr><th>TESLİM TARİHİ</th><th>SİPARİŞ NUMARASI</th><th>MALZEME KODU</th><th>MALZEME AÇIKLAMASI</th><th>KALAN MİKTAR</th></tr>
+    <tr><td>20.11.2026</td><td>1</td><td>140100109</td><td>BOSCH RING</td><td>250</td></tr>
+    <tr><td>20.11.2026</td><td>1</td><td>140100200</td><td>IKINCI URUN</td><td>50</td></tr>
+    <tr><td>20.11.2026</td><td>1</td><td>BILINMEYEN</td><td>?</td><td>1</td></tr>
+  </table>`;
+  const batch = p.incomingOrders.importEmailTable(html);
+  assert.deepEqual(batch.lines.map((l) => l.matchStatus), ['tam', 'tam', 'yok']);
+  p.incomingOrders.rejectLine(batch.lines[1].id); // ikinci satir onceden RED edilmis - toplu onay dokunmamali
+  const r = p.incomingOrders.approveAllMatched(batch.id, { by: 'ayse' });
+  assert.deepEqual(r.lines.map((l) => [l.status, l.decidedBy]), [['onaylandi', 'ayse'], ['reddedildi', null], ['bekliyor', null]]);
+  // ikinci cagrı idempotent: zaten onaylanan/reddedilen satirlara dokunmaz, "yok" satiri hala bekliyor
+  const r2 = p.incomingOrders.approveAllMatched(batch.id);
+  assert.deepEqual(r2.lines.map((l) => l.status), ['onaylandi', 'reddedildi', 'bekliyor']);
+  assert.throws(() => p.incomingOrders.approveAllMatched(999999), (e) => e.status === 404);
+  p.close();
+});
+
+test('markLinesSent: yalniz verilen id\'leri isaretler, zaten isaretli olana DOKUNMAZ (ilk gonderim ani korunur)', () => {
+  const p = planlama();
+  p.createProduct({ stockCode: 'SR009.013', name: 'BOSCH RING', customerCode: '140100109' });
+  const html = `<table>
+    <tr><th>TESLİM TARİHİ</th><th>SİPARİŞ NUMARASI</th><th>MALZEME KODU</th><th>MALZEME AÇIKLAMASI</th><th>KALAN MİKTAR</th></tr>
+    <tr><td>20.11.2026</td><td>1</td><td>140100109</td><td>BOSCH RING</td><td>250</td></tr>
+  </table>`;
+  const batch = p.incomingOrders.importEmailTable(html);
+  const line = batch.lines[0];
+  assert.equal(p.incomingOrders.getLine(line.id).mikroSentAt, null);
+  p.incomingOrders.markLinesSent([line.id], { at: 1000 });
+  assert.equal(p.incomingOrders.getLine(line.id).mikroSentAt, 1000);
+  p.incomingOrders.markLinesSent([line.id], { at: 2000 }); // ikinci cagri ESKI zamani EZMEZ
+  assert.equal(p.incomingOrders.getLine(line.id).mikroSentAt, 1000);
+  p.incomingOrders.markLinesSent([], { at: 3000 }); // bos liste - patlamaz, hicbir sey degismez
+  assert.equal(p.incomingOrders.getLine(line.id).mikroSentAt, 1000);
+  p.close();
+});
+
 test('listBatches: en yeni once, durum sayaclari dogru', () => {
   const p = planlama();
   p.createProduct({ stockCode: 'SR009.013', name: 'BOSCH RING', customerCode: '140100109' });

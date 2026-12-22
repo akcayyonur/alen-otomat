@@ -1,5 +1,5 @@
 /**
- * SİPARİŞ FİŞİ (atölye malzeme/takım talebi): olusturma, kalemlerin (adet/malın cinsi/marka) dogrulanmasi,
+ * SATIN ALMA FİŞİ (atölye malzeme/takım talebi, ekran id'si siparisfisi kaldi): olusturma, kalemlerin (adet/malın cinsi/marka) dogrulanmasi,
  * durum gecisleri (bekliyor -> verildi -> geldi, geri al), duzenleme, silme, liste/arama, HTTP. TUM veriler sentetiktir.
  *
  * Calistirma:  npm test

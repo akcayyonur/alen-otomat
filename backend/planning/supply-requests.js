@@ -1,8 +1,9 @@
 /**
- * SİPARİŞ FİŞİ — atölyenin malzeme/takım/sarf talebi (kullanıcının kendi tarifi: usta ihtiyaç duyduğunu elle
- * bir "SİPARİŞ FİŞİ" kağıdına yazıp kesiyor — İsim, Tarih + Adet/Malın cinsi/Marka satırları; kağıdın
- * Adres/Şehir/V.D./H.No./Fatura No/Ambar gibi genel-amaçlı (herhangi bir matbu "sipariş fişi" defterinden)
- * alanları usta tarafından HİÇ kullanılmıyor, buraya alınmadı).
+ * SATIN ALMA FİŞİ (ekran adı 2026-12-15'te "Sipariş fişi"den değişti; ekran id'si `siparisfisi` kaldı, var olan
+ * rol izinleri bozulmasın diye) — atölyenin malzeme/takım/sarf talebi (kullanıcının kendi tarifi: usta ihtiyaç
+ * duyduğunu elle bir "SİPARİŞ FİŞİ" kağıdına yazıp kesiyor — İsim, Tarih + Adet/Malın cinsi/Marka satırları;
+ * kağıdın kendi matbu başlığı hâlâ "SİPARİŞ FİŞİ"; Adres/Şehir/V.D./H.No./Fatura No/Ambar gibi genel-amaçlı
+ * (herhangi bir matbu "sipariş fişi" defterinden) alanları usta tarafından HİÇ kullanılmıyor, buraya alınmadı).
  *
  * `products` ile BAĞLANMAZ (Numune Takip/Hurda Girişi/Fiyat çalışması ile AYNI ilke): "malın cinsi" genelde
  * tedarikçi katalog numarasıdır (ör. "B114.0016.2.02"), Alen ürün kodu değil; bir fişte birden çok kalem olur.
@@ -103,7 +104,7 @@ export class SupplyRequests {
 
   get(id) {
     const r = this.db.prepare('SELECT * FROM supply_requests WHERE id = ?').get(Number(id));
-    if (!r) throw new PlanningError('Sipariş fişi bulunamadı.', 404);
+    if (!r) throw new PlanningError('Satın alma fişi bulunamadı.', 404);
     return row(r);
   }
 
@@ -124,7 +125,7 @@ export class SupplyRequests {
     return out;
   }
 
-  /** Yeni sipariş fişi: isim, tarih (boş = bugün) ve en az bir kalem zorunlu. */
+  /** Yeni satın alma fişi: isim, tarih (boş = bugün) ve en az bir kalem zorunlu. */
   create(input = {}, { by = null, now = Date.now() } = {}) {
     const f = this.#fields(input, { now });
     const id = Number(this.db.prepare(

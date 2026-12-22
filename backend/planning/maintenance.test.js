@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { Planning } from './planning.js';
 import { createPlanningRoutes } from './routes.js';
-import { nextDueAt, dueStatus, parsePeriodText, AUTO_PERSON } from './maintenance.js';
+import { nextDueAt, dueStatus, parsePeriodText, AUTO_PERSON, personForShift } from './maintenance.js';
 import { xlsxOf, serial } from './test/xlsx-fixture.js';
 
 const at = (h, m = 0, d = 12) => new Date(2026, 9, d, h, m).getTime();
@@ -519,6 +519,129 @@ test('HTTP: otomatik tik anahtarı GET/PUT', async () => {
     assert.deepEqual(await put.json(), { enabled: false });
     const g2 = await fetch(`${base}/api/planning/maintenance/auto-tick`);
     assert.deepEqual(await g2.json(), { enabled: false });
+  } finally {
+    await new Promise((r) => srv.close(r));
+    p.close();
+  }
+});
+
+/* ====================================================================================== vardiya kadrosu */
+
+test('personForShift (saf): kadro yoksa/bos ise null doner; vardiyaya gore dogru isim(ler) dondurur', () => {
+  assert.equal(personForShift(null, at(10)), null, 'kadro hic kurulmamis');
+  assert.equal(personForShift({ gunduz: [], gece: [] }, at(10)), null, 'kurulmus ama bu vardiyada isim yok');
+  assert.equal(personForShift({ gunduz: ['Ahmet Yılmaz'], gece: ['Ali Demir'] }, at(10)), 'Ahmet Yılmaz', 'saat 10 -> gunduz (07-19)');
+  assert.equal(personForShift({ gunduz: ['Ahmet Yılmaz'], gece: ['Ali Demir'] }, at(20)), 'Ali Demir', 'saat 20 -> gece (19-07)');
+});
+
+test('personForShift (saf, 2026-12-11 duzeltmesi): birden fazla isim BIRLESTIRILMEZ, kadrodan RASTGELE TEK isim secilir (random enjekte edilebilir)', () => {
+  const kadro = { gunduz: ['Ahmet Yılmaz', 'Mehmet Kaya', 'Veli Can'], gece: [] };
+  assert.equal(personForShift(kadro, at(10), () => 0), 'Ahmet Yılmaz', 'random 0 -> ilk isim');
+  assert.equal(personForShift(kadro, at(10), () => 0.34), 'Mehmet Kaya', 'random 0.34 -> orta isim (floor(0.34*3)=1)');
+  assert.equal(personForShift(kadro, at(10), () => 0.99), 'Veli Can', 'random 0.99 -> son isim (floor(0.99*3)=2)');
+  // random enjekte edilmezse gercek Math.random kullanilir: sonuc HER ZAMAN kadronun TEK bir elemani olmali (birlesmis metin degil)
+  for (let i = 0; i < 20; i += 1) assert.ok(kadro.gunduz.includes(personForShift(kadro, at(10))), 'gercek Math.random ile de tek bir isim doner');
+});
+
+test('shiftRoster/setShiftRoster: round-trip, bos/gecersiz isimler atilir, siniri asan liste reddedilir', () => {
+  const p = kur();
+  assert.deepEqual(p.maintenance.shiftRoster(), { gunduz: [], gece: [], updatedAt: null, updatedBy: null }, 'hic kurulmamis: ikisi de bos');
+
+  const r = p.maintenance.setShiftRoster({ gunduz: ['Ahmet Yılmaz', '  ', 'Mehmet Kaya'], gece: ['Ali Demir'] }, { by: 'yonetici', now: at(9) });
+  assert.deepEqual(r, { gunduz: ['Ahmet Yılmaz', 'Mehmet Kaya'], gece: ['Ali Demir'], updatedAt: at(9), updatedBy: 'yonetici' }, 'bos/bosluktan ibaret satirlar atilir');
+  assert.deepEqual(p.maintenance.shiftRoster(), r, 'kalici (ayar olarak) saklanir');
+
+  // ikinci kez ayarlamak ONCEKI kadronun YERINE gecer (birikmeli DEGIL)
+  p.maintenance.setShiftRoster({ gunduz: ['Veli Can'], gece: [] }, { by: 'yonetici', now: at(10) });
+  assert.deepEqual(p.maintenance.shiftRoster().gunduz, ['Veli Can']);
+
+  assert.throws(() => p.maintenance.setShiftRoster({ gunduz: Array.from({ length: 21 }, (_, i) => `K${i}`) }), /en çok 20 isim/);
+  p.close();
+});
+
+test('addLog: vardiya kadrosu KURULUYSA "kontrol" tikinde Kim alani o anki vardiyadan RASTGELE TEK bir isim olur (oturum hesabinin YERINE, birlesmis metin DEGIL); kurulu DEGILSE eskisi gibi oturum hesabi kullanilir', () => {
+  const p = kur();
+  const t = p.maintenance.createType({ name: 'CNC Torna' }, { now: at(8) });
+  const it = p.maintenance.createItem(t.id, { description: 'Günlük kontrol', periodUnit: 'gun' }, { now: at(8) });
+  const a = p.maintenance.createAsset({ typeId: t.id }, { now: at(8) });
+
+  // kadro YOK: eskisi gibi oturum hesabi (by)
+  const l1 = p.maintenance.addLog(a.id, { itemId: it.id }, { by: 'admin', now: at(9) });
+  assert.equal(l1.person, 'admin');
+
+  // kadro KURULU: gunduz vardiyasinda (saat 10) tik atilinca kadronun gunduz isimlerinden RASTGELE TEK biri yazilir, 'admin' DEGIL
+  p.maintenance.setShiftRoster({ gunduz: ['Ahmet Yılmaz', 'Mehmet Kaya'], gece: ['Ali Demir'] }, { by: 'yonetici', now: at(9, 30) });
+  const l2a = p.maintenance.addLog(a.id, { itemId: it.id, doneOn: at(10) }, { by: 'admin', now: at(10), random: () => 0 });
+  assert.equal(l2a.person, 'Ahmet Yılmaz', 'random 0 -> ilk isim (oturum hesabi YERINE, birlesmis metin DEGIL)');
+  assert.equal(l2a.createdBy, 'Ahmet Yılmaz', 'created_by da ayni (Kayitlar tablosu ikisini de gosterebilir)');
+  const l2b = p.maintenance.addLog(a.id, { itemId: it.id, doneOn: at(10) }, { by: 'admin', now: at(10), random: () => 0.9 });
+  assert.equal(l2b.person, 'Mehmet Kaya', 'random 0.9 -> ikinci isim');
+
+  // gece vardiyasinda (saat 20) tik atilinca gece kadrosu (tek isim) yazilir
+  const l3 = p.maintenance.addLog(a.id, { itemId: it.id, doneOn: at(20) }, { by: 'admin', now: at(20) });
+  assert.equal(l3.person, 'Ali Demir');
+
+  // bir vardiyada hic isim YOKSA (bos dizi) o vardiyada yine oturum hesabina duser
+  p.maintenance.setShiftRoster({ gunduz: ['Ahmet Yılmaz'], gece: [] }, { by: 'yonetici', now: at(9) });
+  const l4 = p.maintenance.addLog(a.id, { itemId: it.id, doneOn: at(20, 0, 13) }, { by: 'admin', now: at(20, 0, 13) });
+  assert.equal(l4.person, 'admin', 'gece kadrosu bos: eskisi gibi oturum hesabina duser');
+  p.close();
+});
+
+test('addLog: kadro kuruluyken bile SERBEST rutin/arizi kayitlar ETKILENMEZ, oturum hesabi aynen kullanilir', () => {
+  const p = kur();
+  const t = p.maintenance.createType({ name: 'CNC Torna' }, { now: at(8) });
+  const a = p.maintenance.createAsset({ typeId: t.id }, { now: at(8) });
+  p.maintenance.setShiftRoster({ gunduz: ['Ahmet Yılmaz'], gece: ['Ali Demir'] }, { by: 'yonetici', now: at(9) });
+  const rutin = p.maintenance.addLog(a.id, { kind: 'rutin', description: 'Yağ eklendi' }, { by: 'admin', now: at(10) });
+  assert.equal(rutin.person, 'admin', 'rutin kayit vardiya kadrosundan ETKILENMEZ');
+  p.close();
+});
+
+test('otomatik tik: vardiya kadrosu kuruluysa ateslenen "kontrol" kaydi da AUTO_PERSON (\'admin\') yerine o vardiyanin kadrosunu kullanir', () => {
+  const p = kur();
+  const t = p.maintenance.createType({ name: 'CNC Torna' }, { now: ms(2026, 10, 1) });
+  const it = p.maintenance.createItem(t.id, { description: 'Günlük kontrol', periodUnit: 'gun' }, { now: ms(2026, 10, 1) });
+  const a = p.maintenance.createAsset({ typeId: t.id }, { now: ms(2026, 10, 1) });
+  p.maintenance.setShiftRoster({ gunduz: ['Ahmet Yılmaz'], gece: ['Ali Demir'] }, { by: 'yonetici', now: ms(2026, 10, 1) });
+
+  const now0 = ms(2026, 10, 3, 10); // gunduz
+  p.maintenance.runAutoTick({ now: now0, random: () => 0.1 });
+  const row = p.maintenance.db.prepare('SELECT * FROM maintenance_auto_queue WHERE asset_id = ?').get(a.id);
+  const afterTarget = Number(row.target_at) + 1; // hedef an da gunduz icinde kaliyor (ayni gun, AUTO_CATCHUP_MAX_MS=6 saat)
+  const r = p.maintenance.runAutoTick({ now: afterTarget });
+  assert.equal(r.fired, 1);
+  const log = p.maintenance.listLogs(a.id, { itemId: it.id })[0];
+  assert.equal(log.person, 'Ahmet Yılmaz', 'otomatik tik de AUTO_PERSON yerine kadroyu kullaniyor');
+  assert.notEqual(log.person, AUTO_PERSON);
+  p.close();
+});
+
+test('HTTP: vardiya kadrosu GET/PUT, dogrulama hatasi 400', async () => {
+  const p = kur();
+  const routes = createPlanningRoutes({ planning: p });
+  const srv = http.createServer(async (req, res) => { if (!(await routes(req, res, new URL(req.url, 'http://x')))) res.writeHead(404).end(); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const g1 = await fetch(`${base}/api/planning/maintenance/shift-roster`);
+    assert.equal(g1.status, 200);
+    assert.deepEqual(await g1.json(), { gunduz: [], gece: [], updatedAt: null, updatedBy: null });
+
+    const put = await fetch(`${base}/api/planning/maintenance/shift-roster`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ gunduz: ['Ahmet Yılmaz'], gece: ['Ali Demir'] }),
+    });
+    assert.equal(put.status, 200);
+    const j1 = await put.json();
+    assert.deepEqual([j1.gunduz, j1.gece], [['Ahmet Yılmaz'], ['Ali Demir']]);
+
+    const g2 = await fetch(`${base}/api/planning/maintenance/shift-roster`);
+    assert.deepEqual((await g2.json()).gunduz, ['Ahmet Yılmaz'], 'kalici');
+
+    const bad = await fetch(`${base}/api/planning/maintenance/shift-roster`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ gunduz: Array.from({ length: 21 }, (_, i) => `K${i}`) }),
+    });
+    assert.equal(bad.status, 400);
   } finally {
     await new Promise((r) => srv.close(r));
     p.close();

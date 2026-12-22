@@ -173,6 +173,8 @@ const STATIC_FILES = {
   '/planning-card.js': ['../dashboard/planning-card.js', 'text/javascript; charset=utf-8'],
   '/planning-material.js': ['../dashboard/planning-material.js', 'text/javascript; charset=utf-8'],
   '/planning-efficiency.js': ['../dashboard/planning-efficiency.js', 'text/javascript; charset=utf-8'],
+  '/planning-cycle-compare.js': ['../dashboard/planning-cycle-compare.js', 'text/javascript; charset=utf-8'],
+  '/planning-scrap.js': ['../dashboard/planning-scrap.js', 'text/javascript; charset=utf-8'],
   '/planning-schedule.js': ['../dashboard/planning-schedule.js', 'text/javascript; charset=utf-8'],
   '/planning-measure.js': ['../dashboard/planning-measure.js', 'text/javascript; charset=utf-8'],
   '/planning-packing.js': ['../dashboard/planning-packing.js', 'text/javascript; charset=utf-8'],
@@ -658,6 +660,20 @@ if (!AUTH_DISABLED) {
 // (bkz. CLAUDE.md §6 "Bakim: otomatik tik"). 15 dk'lik aralik, "rastgele saat" hissini bozmayacak kadar sik.
 planning.maintenance.runAutoTick();
 setInterval(() => planning.maintenance.runAutoTick(), 15 * 60_000).unref();
+
+// Bitmis urun depo akisi: GUNLUK OTOMATIK sweep (kullanici istegi, 2026-12-15) - haftalarca suren buyuk
+// (or. 150.000 adetlik) is emirlerinde tamaminin bitmesini beklemeden, HER uretim gunu (07:00 siniri,
+// shared/shifts.js) kapaninca, uretimdeki/duraklatilmis her is emrinin o güne kadarki (henuz gonderilmemis)
+// uretimini Gecici depoya GIRIS virmaniyla gonderir. 15 dakikalik kontrol (2026-12-21, kullanici istegi: "her
+// gun sabah 07:00'de yazsin, sistem cokukse 15 dakikada bir tekrar denesin") 07:00'a daha yakin yakalar ve
+// basarisiz bir denemeyi hizli tekrar dener; "bu uretim gunu zaten gonderildi mi" denetimi `sendDailyTransfer`'in
+// KENDI icinde yapiliyor (ledger'in kendi zaman damgasina gore) VE ust sinir artik `now` degil GUNUN 07:00
+// SINIRIDIR (bkz. product-depot.js `dayBoundaryMs`) - bu yuzden sik cagirmak zararsiz, gun basina en fazla bir
+// gonderim olur VE sweep GEC calissa bile (sistem 07:00'de cokup 08:00'de kalkarsa) o aradaki 1 saatlik, HENUZ
+// KAPANMAMIS gunun uretimi asla dahil edilmez - her gonderim HER ZAMAN tam, kapanmis bir gun(ler) tasir.
+// PRODUCT_DEPOT_ENABLED kapaliyken (varsayilan, fabrika PC'si/paketleme sahada kurulana kadar) hicbir sey yapmaz.
+planning.productDepot.sweepDailyTransfers().catch(() => {});
+setInterval(() => planning.productDepot.sweepDailyTransfers().catch(() => {}), 15 * 60_000).unref();
 
 /** Kapanirken acik araliklari kapat ve tamponu bosalt - veri kaybolmasin. */
 function shutdown() {

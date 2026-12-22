@@ -212,19 +212,39 @@ async function openBatchDialog(id, onDone) {
       return `${approveBtn} <button type="button" class="icon-btn icon-btn-sm" data-act="edit" ${attr}>Düzenle…</button> ` +
         `<button type="button" class="icon-btn icon-btn-sm" data-act="reject" ${attr}>Reddet</button>`;
     }
-    if (l.status === 'onaylandi') return `<button type="button" class="icon-btn icon-btn-sm" data-act="mikro" ${attr}>Mikro'ya gönder…</button>`;
+    if (l.status === 'onaylandi') {
+      // Mikro'ya GERCEKTEN gonderilmis (mikroSentAt dolu) bir satir ikinci kez gonderilemez (sunucu da 409
+      // already-sent ile reddediyor) - dugme yerine silik bir "gonderildi" cipi (kullanici istegi: "o buton
+      // silik gözüksün").
+      if (l.mikroSentAt) return chip('none', '✓', 'Mikro\'ya gönderildi');
+      return `<button type="button" class="icon-btn icon-btn-sm" data-act="mikro" ${attr}>Mikro'ya gönder…</button>`;
+    }
     return '';
   }
 
   function draw() {
-    const approvedCount = b.lines.filter((l) => l.status === 'onaylandi').length;
+    const pending = b.lines.filter((l) => l.status === 'bekliyor');
+    const matchedPending = pending.filter((l) => l.matchStatus === 'tam');
+    const approvedLines = b.lines.filter((l) => l.status === 'onaylandi');
+    const approvedCount = approvedLines.length;
+    const anySent = approvedLines.some((l) => l.mikroSentAt);
+    // `.table-wrap`in KENDI ic kaydirmasi var (cok satirli taslaklarda asagi kaydirilir); her `draw()` cagrisinda
+    // (ör. "Onayla"dan sonra) tabloyu TAMAMEN yeniden yazmak yeni DOM dugumunu hep scrollTop:0'dan basliyordu -
+    // "Siparişler" ekranindaki AYNI hatanin (bkz. CLAUDE.md 2026-12-11) bu penceredeki kopyasi. Eski konumu al,
+    // yeni tabloda ayni yere geri koy.
+    const prevScroll = m.body.querySelector('.table-wrap')?.scrollTop ?? 0;
     m.body.innerHTML =
       `<p class="pl-wohead"><b>${escapeHtml(SOURCE_LABEL[b.source] ?? b.source)}</b> · ${escapeHtml(KIND_LABEL[b.kind] ?? b.kind)}</p>` +
       `<p class="hint">${escapeHtml(b.filename ?? '(dosya adı yok)')} · ${escapeHtml(b.customerGuess ?? 'müşteri tahmin edilemedi')}` +
       (b.warning ? ` · <span class="is-attn">${escapeHtml(b.warning)}</span>` : '') + '</p>' +
       '<p class="hint">Çıkarılan hiçbir alan kesin değildir — onaylamadan önce "Düzenle…" ile düzeltilebilir.</p>' +
+      (matchedPending.length > 0
+        ? `<p class="pl-bar"><button type="button" class="icon-btn" data-act="approve-all">Tam eşleşen bekleyen ${matchedPending.length} satırı onayla</button></p>`
+        : '') +
       (approvedCount > 0
-        ? `<p class="pl-bar"><button type="button" class="icon-btn btn-primary" data-act="mikro-batch">Onaylı ${approvedCount} satırı TEK siparişte Mikro'ya gönder…</button></p>`
+        ? anySent
+          ? `<p class="pl-bar"><button type="button" class="icon-btn" disabled title="Bu taslaktaki onaylı satırlar zaten Mikro'ya gönderildi; ikinci kez gönderilemez.">✓ Onaylı ${approvedCount} satır Mikro'ya gönderildi</button></p>`
+          : `<p class="pl-bar"><button type="button" class="icon-btn btn-primary" data-act="mikro-batch">Onaylı ${approvedCount} satırı TEK siparişte Mikro'ya gönder…</button></p>`
         : '') +
       (error ? `<p class="notice notice-sim">${escapeHtml(error)}</p>` : '') +
       (b.lines.length === 0 ? '<p class="empty">Satır çıkarılamadı.</p>' :
@@ -236,6 +256,10 @@ async function openBatchDialog(id, onDone) {
           `<td class="num">${l.price == null ? '<span class="is-null">—</span>' : fmtDec(l.price)}</td>` +
           `<td>${dateText(l.deliveryDate)}</td><td>${matchChip(l)}</td><td>${revisionCell(l)}</td><td>${STATUS_CHIP[l.status] ?? l.status}</td><td>${actions(l)}</td></tr>`).join('') +
         '</tbody></table></div>');
+    if (prevScroll > 0) {
+      const wrap = m.body.querySelector('.table-wrap');
+      if (wrap) wrap.scrollTop = prevScroll;
+    }
   }
 
   draw();
@@ -251,6 +275,7 @@ async function openBatchDialog(id, onDone) {
     if (!btn) return;
     const { act, id: lineId } = btn.dataset;
     if (act === 'approve') run(() => post(`/api/planning/incoming-orders/lines/${lineId}/approve`, {}));
+    else if (act === 'approve-all') run(() => post(`/api/planning/incoming-orders/${id}/approve-matched`, {}));
     else if (act === 'reject') run(() => post(`/api/planning/incoming-orders/lines/${lineId}/reject`, {}));
     else if (act === 'pick') openProductPicker((stockCode) => run(() => post(`/api/planning/incoming-orders/lines/${lineId}/approve`, { stockCode })));
     else if (act === 'mikro') openMikroSendDialog(lineId, b.lines.find((x) => x.id === Number(lineId))?.price, () => run(() => Promise.resolve()));

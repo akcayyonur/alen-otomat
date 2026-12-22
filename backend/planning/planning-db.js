@@ -369,6 +369,10 @@ export class PlanningDb {
       // girdinin to:null olmasi su an duraklatilmis demek) - tezgah/baslangic DEGISMEZ, yalniz bu aralik urun
       // sayimindan (excludePauses) ve verimlilik hesabindan (orderSegments) cikarilir.
       ['pauses_json', 'TEXT'],
+      // ilk onay numarasi alinirken, olculen net gramaj (measured_net_kg) ile AYNI gerekce ve desen: ilk parcanin
+      // GERCEK (olculen) uretim suresi (sn) - "ÜRETİM SÜRESİ (sn) (ÜRETİM)" is emri formunda eskiden hep bos
+      // kalan (el ile yazilan) alandi, 2026-12-11'de kullanici istegiyle sisteme tasindi.
+      ['measured_cycle_sec', 'REAL'],
     ];
     for (const [name, type] of add) if (!have.has(name)) this.db.exec(`ALTER TABLE work_orders ADD COLUMN ${name} ${type}`);
 
@@ -806,15 +810,23 @@ export class PlanningDb {
   }
 
   /**
-   * @param {{woNo?: string, machineId?: string, state?: string, limit?: number, offset?: number}} [f]
+   * @param {{q?: string, woNo?: string, machineId?: string, state?: string, limit?: number, offset?: number}} [f]
    *   state: 'acik' | 'kapali' (kapanmis, paketleme bekleyen; RET olanlar HARIC) | 'paketlendi' | 'ret' (kartta ret tikli, paketlemeye gitmez) | 'iptal' | 'aktif' (iptal haric, varsayilan) | 'tumu'
+   *   q: kart no ile ara (ör. "K000012", "000012", "12" - rakam dışındaki her şey yok sayılır). Verilirse DURUM
+   *   SÜZGECİ YOK SAYILIR (kart hangi durumda olursa olsun - ret/iptal dahil - bulunur): operatör elindeki
+   *   fiziksel karttaki numarayla, o an hangi süzgeçte olduğuna bakmadan arayabilsin diye (2026-12-07, kullanıcı
+   *   bulgusu: ÜRÜN RET tikli basılan bir kart "Paketleme bekleyenler" varsayılan listesinde görünmediği için
+   *   usta "kart kayboldu" sanıyordu - kart aslında "Ret edilenler"de duruyordu).
    */
-  listCrates({ woNo = '', machineId = '', state = 'aktif', limit = 100, offset = 0 } = {}) {
+  listCrates({ q = '', woNo = '', machineId = '', state = 'aktif', limit = 100, offset = 0 } = {}) {
     const conds = [];
     const args = [];
+    const digits = String(q ?? '').replace(/\D/g, '');
+    const seqSearch = digits !== '' ? Number(digits) : null;
     if (woNo !== '') { conds.push('c.wo_no = ?'); args.push(woNo); }
     if (machineId !== '') { conds.push('c.machine_id = ?'); args.push(machineId); }
-    if (state === 'acik') conds.push('c.closed_at IS NULL AND c.voided_at IS NULL');
+    if (seqSearch != null) { conds.push('c.seq = ?'); args.push(seqSearch); }
+    else if (state === 'acik') conds.push('c.closed_at IS NULL AND c.voided_at IS NULL');
     else if (state === 'kapali') conds.push('c.closed_at IS NOT NULL AND c.packed_qty IS NULL AND c.voided_at IS NULL AND c.reject = 0');
     else if (state === 'ret') conds.push('c.reject = 1 AND c.voided_at IS NULL');
     else if (state === 'paketlendi') conds.push('c.packed_qty IS NOT NULL AND c.voided_at IS NULL');
@@ -977,12 +989,12 @@ export class PlanningDb {
     this.db.prepare(
       `INSERT INTO work_orders (no, year, seq, status, machine_id, code_key, stock_code, line_id, doc_no, cust_order_no, customer, target_qty, due_date,
               sample_qty, product_name, customer_code, material, alt_material, length_mm, net_kg, gross_kg, planned_sec, used_material, material_gk_no,
-              gkk_report_no, first_approval_no, measured_net_kg, note, search_key, created_at, created_by, updated_at, updated_by)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+              gkk_report_no, first_approval_no, measured_net_kg, measured_cycle_sec, note, search_key, created_at, created_by, updated_at, updated_by)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     ).run(w.no, w.year, w.seq, w.status ?? 'planlandi', w.machineId ?? '', w.codeKey, w.stockCode, w.lineId ?? null, w.docNo ?? '', w.custOrderNo ?? '',
       w.customer ?? '', w.targetQty, w.dueDate ?? null, w.sampleQty ?? null, w.productName ?? null, w.customerCode ?? null, w.material ?? null,
       w.altMaterial ?? null, w.lengthMm ?? null, w.netKg ?? null, w.grossKg ?? null, w.plannedSec ?? null, w.usedMaterial ?? null, w.materialGkNo ?? null,
-      w.gkkReportNo ?? null, w.firstApprovalNo ?? null, w.measuredNetKg ?? null, w.note ?? null,
+      w.gkkReportNo ?? null, w.firstApprovalNo ?? null, w.measuredNetKg ?? null, w.measuredCycleSec ?? null, w.note ?? null,
       foldTr(`${w.no} ${w.stockCode} ${w.productName ?? ''} ${w.custOrderNo ?? ''} ${w.docNo ?? ''} ${w.customer ?? ''}`),
       w.now, w.by ?? null, w.now, w.by ?? null);
   }
@@ -996,7 +1008,7 @@ export class PlanningDb {
       sampleQty: n(r.sample_qty), productName: r.product_name, customerCode: resolveCustomerCode(r.customer_code, r.product_name), material: r.material, altMaterial: r.alt_material,
       lengthMm: r.length_mm, netKg: r.net_kg, grossKg: r.gross_kg, plannedSec: r.planned_sec, usedMaterial: r.used_material,
       measurePlan: r.measure_plan ? JSON.parse(r.measure_plan) : [],
-      gkkReportNo: r.gkk_report_no, firstApprovalNo: r.first_approval_no, measuredNetKg: r.measured_net_kg,
+      gkkReportNo: r.gkk_report_no, firstApprovalNo: r.first_approval_no, measuredNetKg: r.measured_net_kg, measuredCycleSec: r.measured_cycle_sec,
       note: r.note, cancelledAt: n(r.cancelled_at), cancelReason: r.cancel_reason,
       startedAt: n(r.started_at), startedBy: r.started_by, startedPerson: r.started_person, startTotal: n(r.start_total),
       finishedAt: n(r.finished_at), finishedBy: r.finished_by, finishedPerson: r.finished_person, finishTotal: n(r.finish_total),
@@ -1034,6 +1046,16 @@ export class PlanningDb {
     const total = Number(this.db.prepare(`SELECT COUNT(*) AS n FROM work_orders ${where}`).get(...args).n);
     const items = this.db.prepare(`SELECT * FROM work_orders ${where} ORDER BY CASE status WHEN 'uretimde' THEN 0 ELSE 1 END, year DESC, seq DESC LIMIT ? OFFSET ?`).all(...args, limit, offset).map((r) => this.#woOut(r));
     return { total, items };
+  }
+
+  /**
+   * Gunluk bitmis urun depo akisi icin (product-depot.js `sweepDailyTransfers`): uretimde + duraklatilmis TUM
+   * is emirleri, sayfalanmadan (`listWorkOrders()`'in varsayilan limiti, 100, bu periyodik is icin uygun degil -
+   * taranmayan bir is emri gunluk gonderimi hic yapamaz).
+   */
+  listActiveWorkOrders() {
+    return this.db.prepare("SELECT * FROM work_orders WHERE status IN ('uretimde', 'duraklatildi') ORDER BY no")
+      .all().map((r) => this.#woOut(r));
   }
 
   /** Verilen alanlari gunceller (yalniz bilinen sutunlar). @param {Record<string, unknown>} cols snake_case sutun -> deger */

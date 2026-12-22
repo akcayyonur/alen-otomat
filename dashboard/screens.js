@@ -9,7 +9,7 @@ export const SCREENS = Object.freeze([
   { id: 'paketleme', label: 'Paketleme', app: 'planlama', writable: true },
   { id: 'hurda', label: 'Hurda girişi', app: 'planlama', writable: true },
   { id: 'isemirleri', label: 'İş emirleri', app: 'planlama', writable: false },
-  { id: 'siparisfisi', label: 'Sipariş fişi', app: 'planlama', writable: true },
+  { id: 'siparisfisi', label: 'Satın alma fişi', app: 'planlama', writable: true },
   { id: 'gkk', label: 'GKK rapor no', app: 'planlama', writable: true },
   { id: 'ilkonay', label: 'İlk onay raporu', app: 'planlama', writable: true },
   { id: 'numune', label: 'Numune takip', app: 'planlama', writable: true },
@@ -24,6 +24,8 @@ export const SCREENS = Object.freeze([
   { id: 'yenisiparis', label: 'Yeni siparişler', app: 'planlama', writable: true },
   { id: 'hammadde', label: 'Hammadde', app: 'planlama', writable: true },
   { id: 'verimlilik', label: 'Verimlilik', app: 'planlama', writable: false },
+  { id: 'cevrimkarsilastirma', label: 'Çevrim karşılaştırma', app: 'planlama', writable: false },
+  { id: 'hurdaanalizi', label: 'Hurda analizi', app: 'planlama', writable: false },
   { id: 'cizelgeleme', label: 'Çizelgeleme', app: 'planlama', writable: true },
   { id: 'fiyat', label: 'Fiyat çalışması', app: 'planlama', writable: true },
 ]);

@@ -365,14 +365,16 @@ export async function openEditFieldsDialog(no, onDone = () => {}) {
     return;
   }
   const gram = (kg) => (kg === null || kg === undefined ? '' : String(Number((kg * 1000).toFixed(4))).replace('.', ','));
+  const dec = (v) => (v === null || v === undefined ? '' : String(v).replace('.', ','));
   const fld = (name, label, value, extra = '') => `<label class="fld fld-touch"><span>${escapeHtml(label)}</span><input name="${name}" autocomplete="off" value="${escapeHtml(value ?? '')}"${extra}></label>`;
   m.body.innerHTML =
     `<p class="pl-wohead"><b class="mono">${escapeHtml(w.no)}</b> · ${escapeHtml(w.stockCode)} ${escapeHtml(w.productName ?? '')} · ${escapeHtml(w.machineId ?? '')}</p>` +
-    '<p class="hint">İlk parça yapılıp ölçülünce <b>ilk onay rapor no</b> ve <b>ölçülen net gramaj</b> buradan girilir. Değişiklikler iş emri geçmişine yazılır.</p>' +
+    '<p class="hint">İlk parça yapılıp ölçülünce <b>ilk onay rapor no</b>, <b>ölçülen net gramaj</b> ve <b>ölçülen üretim süresi</b> buradan girilir. Değişiklikler iş emri geçmişine yazılır.</p>' +
     '<form autocomplete="off"><div class="fld-grid">' +
     `<label class="fld fld-touch"><span>İlk onay rapor no</span><span class="fld-row"><input name="firstApprovalNo" value="${escapeHtml(w.firstApprovalNo ?? '')}" maxlength="40" autocomplete="off">` +
     '<button type="button" class="icon-btn icon-btn-sm" data-act="approval-new" title="Sıradaki ilk onay numarasını verir ve iş emrine yazar">Numara al…</button></span></label>' +
     fld('measuredNetG', 'Ölçülen net gramaj (gram)', gram(w.measuredNetKg), ' inputmode="decimal"') +
+    fld('measuredCycle', 'Ölçülen üretim süresi (sn)', dec(w.measuredCycleSec), ' inputmode="decimal"') +
     gkkField(w.gkkReportNo ?? '') +
     fld('usedMaterial', 'Kullanılan hammadde (gerçek)', w.usedMaterial, ` maxlength="80" placeholder="${escapeHtml(w.material ?? '')}"`) +
     `<label class="fld fld-touch pl-wide"><span>Açıklama</span><input name="note" maxlength="500" value="${escapeHtml(w.note ?? '')}"></label></div>` +
@@ -383,7 +385,13 @@ export async function openEditFieldsDialog(no, onDone = () => {}) {
   wireGkkPick(form, w);
   // Numara alınınca sunucu iş emrine yazar; alanı da doldur (kaydet'e basınca aynı değer gider)
   form.querySelector('[data-act="approval-new"]').addEventListener('click', () => {
-    createFirstApproval(w.no, (a) => { form.elements.firstApprovalNo.value = a.code; w.firstApprovalNo = a.code; onDone(a); });
+    createFirstApproval(w.no, (a) => {
+      form.elements.firstApprovalNo.value = a.code;
+      w.firstApprovalNo = a.code;
+      if (a.measuredNetKg != null) { form.elements.measuredNetG.value = gram(a.measuredNetKg); w.measuredNetKg = a.measuredNetKg; }
+      if (a.measuredCycleSec != null) { form.elements.measuredCycle.value = dec(a.measuredCycleSec); w.measuredCycleSec = a.measuredCycleSec; }
+      onDone(a);
+    });
   });
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
@@ -396,7 +404,7 @@ export async function openEditFieldsDialog(no, onDone = () => {}) {
       const r = await post(`/api/planning/work-orders/${encodeURIComponent(no)}/fields`, {
         fields: {
           firstApprovalNo: e.firstApprovalNo.value, gkkReportNo: e.gkkReportNo.value, usedMaterial: e.usedMaterial.value, note: e.note.value,
-          measuredNetKg: gramToKg(parseInput(e.measuredNetG.value)),
+          measuredNetKg: gramToKg(parseInput(e.measuredNetG.value)), measuredCycleSec: parseInput(e.measuredCycle.value),
         },
       });
       m.close();

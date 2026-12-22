@@ -226,17 +226,20 @@ CREATE INDEX IF NOT EXISTS idx_wo_drawings_wo ON wo_drawings (wo_no, sort);
 
 -- URUN seviyesinde dosyalar (urun karti): teknik resim PDF'leri ('cizim') ve kutu etiketi Word dosyalari ('etiket'). Icerik drawing_files'ta
 -- (icerik adresli, ayni dosya bir kez saklanir; PDF olmayanlarda pages = 0). Yeni is emri urunun resimlerini bunlardan devralir.
+-- archived_at DOLUYSA bu dosya "onceki surum"dur (klasorden guncellenirken SILINMEZ, arsivlenir, bkz. doc-folder.js#match);
+-- NULL ise aktif/guncel dosyadir. Her urun+tur icin en cok 1 nesil arsiv tutulur (yeni arsivlemeden once eskisi SILINIR).
 CREATE TABLE IF NOT EXISTS product_files (
-  id       INTEGER PRIMARY KEY AUTOINCREMENT,
-  code_key TEXT    NOT NULL,
-  kind     TEXT    NOT NULL,
-  name     TEXT    NOT NULL,
-  sha      TEXT    NOT NULL,
-  sort     INTEGER NOT NULL,
-  source   TEXT    NOT NULL,
-  rel_path TEXT,
-  added_at INTEGER NOT NULL,
-  added_by TEXT
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  code_key    TEXT    NOT NULL,
+  kind        TEXT    NOT NULL,
+  name        TEXT    NOT NULL,
+  sha         TEXT    NOT NULL,
+  sort        INTEGER NOT NULL,
+  source      TEXT    NOT NULL,
+  rel_path    TEXT,
+  added_at    INTEGER NOT NULL,
+  added_by    TEXT,
+  archived_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_product_files_code ON product_files (code_key, kind, sort);
 `;
@@ -262,6 +265,17 @@ export class QualityDb {
     this.#migrateGkkFiles();
     this.db.exec(SCHEMA);
     this.#migrateGkkFilesStamped();
+    this.#migrateProductFilesArchived();
+  }
+
+  /**
+   * TEK SEFERLIK: eski (2026-12-09'dan once kurulmus) 'product_files' tablosuna 'archived_at' sutununu ekler
+   * (bir onceki teknik resim/etiket revizyonunu SILMEDEN saklamak icin, bkz. doc-folder.js#match). AYNI
+   * `#migrateGkkFilesStamped` deseni: tablo zaten dogru bicimde, yalniz yeni sutun eksik olabilir.
+   */
+  #migrateProductFilesArchived() {
+    const cols = this.db.prepare('PRAGMA table_info(product_files)').all().map((c) => c.name);
+    if (!cols.includes('archived_at')) this.db.exec('ALTER TABLE product_files ADD COLUMN archived_at INTEGER');
   }
 
   /**
@@ -600,15 +614,31 @@ export class QualityDb {
 
   /* ---------------------------------------------------------- urun dosyalari (cizim / etiket) */
 
-  /** @param {string} codeKey @param {'cizim'|'etiket'|null} [kind] */
+  /** Yalnız AKTİF (arşivlenmemiş) dosyalar. @param {string} codeKey @param {'cizim'|'etiket'|null} [kind] */
   productFiles(codeKey, kind = null) {
     return this.db.prepare(
       `SELECT p.id, p.kind, p.name, p.sha, p.sort, p.source, p.rel_path, p.added_at, p.added_by, f.size, f.pages
-         FROM product_files p JOIN drawing_files f ON f.sha = p.sha WHERE p.code_key = ? ${kind ? 'AND p.kind = ?' : ''} ORDER BY p.kind, p.sort, p.id`,
+         FROM product_files p JOIN drawing_files f ON f.sha = p.sha WHERE p.code_key = ? AND p.archived_at IS NULL ${kind ? 'AND p.kind = ?' : ''} ORDER BY p.kind, p.sort, p.id`,
     ).all(...(kind ? [codeKey, kind] : [codeKey])).map((r) => ({
       id: Number(r.id), kind: r.kind, name: r.name, sha: r.sha, sort: Number(r.sort), source: r.source, relPath: r.rel_path, size: Number(r.size), pages: Number(r.pages),
       addedAt: Number(r.added_at), addedBy: r.added_by,
     }));
+  }
+
+  /** Yalnız ARŞİVLENMİŞ (bir önceki revizyon) dosyalar, en yeni arşivlenen önce. @param {string} codeKey @param {'cizim'|'etiket'|null} [kind] */
+  archivedProductFiles(codeKey, kind = null) {
+    return this.db.prepare(
+      `SELECT p.id, p.kind, p.name, p.sha, p.sort, p.source, p.rel_path, p.added_at, p.added_by, p.archived_at, f.size, f.pages
+         FROM product_files p JOIN drawing_files f ON f.sha = p.sha WHERE p.code_key = ? AND p.archived_at IS NOT NULL ${kind ? 'AND p.kind = ?' : ''} ORDER BY p.archived_at DESC, p.id DESC`,
+    ).all(...(kind ? [codeKey, kind] : [codeKey])).map((r) => ({
+      id: Number(r.id), kind: r.kind, name: r.name, sha: r.sha, sort: Number(r.sort), source: r.source, relPath: r.rel_path, size: Number(r.size), pages: Number(r.pages),
+      addedAt: Number(r.added_at), addedBy: r.added_by, archivedAt: Number(r.archived_at),
+    }));
+  }
+
+  /** Dosyayı SİLMEZ, "önceki revizyon" olarak işaretler. @returns {boolean} bulundu mu */
+  archiveProductFile(id, now = Date.now()) {
+    return this.db.prepare('UPDATE product_files SET archived_at = ? WHERE id = ? AND archived_at IS NULL').run(now, id).changes > 0;
   }
 
   productFileGet(id) {
@@ -631,19 +661,19 @@ export class QualityDb {
     return true;
   }
 
-  /** Urun kartlari icin dosya sayilari. @param {string[]} codeKeys @returns {Map<string, {cizim: number, etiket: number}>} */
+  /** Urun kartlari icin dosya sayilari (yalniz AKTIF/arsivlenmemis dosyalar sayilir). @param {string[]} codeKeys @returns {Map<string, {cizim: number, etiket: number}>} */
   productFileCounts(codeKeys) {
     const out = new Map(codeKeys.map((k) => [k, { cizim: 0, etiket: 0 }]));
     if (codeKeys.length === 0) return out;
-    const rows = this.db.prepare(`SELECT code_key, kind, COUNT(*) AS n FROM product_files WHERE code_key IN (${codeKeys.map(() => '?').join(',')}) GROUP BY code_key, kind`).all(...codeKeys);
+    const rows = this.db.prepare(`SELECT code_key, kind, COUNT(*) AS n FROM product_files WHERE code_key IN (${codeKeys.map(() => '?').join(',')}) AND archived_at IS NULL GROUP BY code_key, kind`).all(...codeKeys);
     for (const r of rows) out.get(r.code_key)[r.kind] = Number(r.n);
     return out;
   }
 
-  /** Urunun teknik resmi var mi: urun seviyesinde ya da herhangi bir is emrine yuklenmis (elle yuklenen eski resimler de sayilir). */
+  /** Urunun teknik resmi var mi: urun seviyesinde (yalniz AKTIF) ya da herhangi bir is emrine yuklenmis (elle yuklenen eski resimler de sayilir). */
   hasAnyDrawing(codeKey) {
     return this.db.prepare(
-      `SELECT 1 AS x WHERE EXISTS (SELECT 1 FROM product_files WHERE code_key = ? AND kind = 'cizim')
+      `SELECT 1 AS x WHERE EXISTS (SELECT 1 FROM product_files WHERE code_key = ? AND kind = 'cizim' AND archived_at IS NULL)
           OR EXISTS (SELECT 1 FROM wo_drawings d JOIN work_orders w ON w.no = d.wo_no WHERE w.code_key = ?)`,
     ).get(codeKey, codeKey) !== undefined;
   }

@@ -193,7 +193,7 @@ function fieldsOf(w) {
     { label: 'NET GRAMAJ (gr) (MALİYET)', value: net ? `${net} GR` : '' }, { label: 'NET GRAMAJ (gr) (ÜRETİM)', value: w.measuredNetKg == null ? '' : `${gram(w.measuredNetKg)} gr` },
     { label: 'BRÜT GRAMAJ (gr)', value: gross ? `${gross} GR` : '' },
     { label: 'ÜRETİM SÜRESİ (sn) (MALİYET) SAAT', value: w.plannedSec ? `${dec(w.plannedSec, 1)} SN${w.plannedHours ? ` · ${dec(w.plannedHours, 2)} SAAT` : ''}` : '' },
-    { label: 'ÜRETİM SÜRESİ (sn) (ÜRETİM)', value: '' },
+    { label: 'ÜRETİM SÜRESİ (sn) (ÜRETİM)', value: w.measuredCycleSec == null ? '' : `${dec(w.measuredCycleSec, 1)} SN` },
     { label: 'GKK RAPOR NO', value: w.gkkReportNo }, { label: 'İLK ONAY RAPOR NO', value: w.firstApprovalNo },
     { label: 'TEZGAH NO', value: w.machineNumber ?? w.machineId },
     {

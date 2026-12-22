@@ -19,7 +19,7 @@ import { openMeasureDialog, openMeasureSheet, openMeasurePlanDialog } from './pl
 import { openGkkPicker } from './planning-gkk.js';
 import { createFirstApproval } from './planning-approvals.js';
 import { drawingsEditorHtml, wireDrawings } from './planning-drawings.js';
-import { materialPanelHtml } from './planning-material.js';
+import { materialPanelHtml, materialDepotPanelHtml } from './planning-material.js';
 import { depotPanelHtml } from './planning-depot.js';
 import { secondPassHtml, handleSecondPassAction } from './planning-second-pass.js';
 import { openFormDialog } from './auth-view.js';
@@ -34,6 +34,7 @@ const EVENT_LABEL = Object.freeze({
   'cizim-eklendi': 'teknik resim eklendi', 'cizim-silindi': 'teknik resim kaldırıldı',
   'hammadde-ayrildi': 'hammadde ayrıldı', 'hammadde-tuketildi': 'hammadde tüketildi', 'hammadde-serbest-birakildi': 'hammadde serbest bırakıldı', 'hammadde-tekrar-ayrildi': 'hammadde yeniden ayrıldı',
   'gecici-depoya-aktarildi': 'Geçici depoya aktarıldı (Mikro)', 'merkez-depoya-sevk-edildi': 'Merkez depoya sevk edildi (Mikro)', 'gecici-depo-farki-temizlendi': 'Geçici depoda kalan fark temizlendi (Mikro)',
+  'hammadde-rezerve-ayrildi': 'hammadde Rezerv\'e ayrıldı (Mikro)', 'hammadde-rezerve-serbest-birakildi': 'hammadde rezervasyonu geri alındı (Mikro)',
   'ikinci-gecis-baslatildi': 'ikinci geçiş başlatıldı', 'ikinci-gecis-tamamlandi': 'ikinci geçiş tamamlandı', 'ikinci-gecis-iptal': 'ikinci geçiş iptal edildi',
 });
 
@@ -305,6 +306,10 @@ export async function openNewWorkOrder({ line = null } = {}, onDone = () => {}) 
   async function showLines(o) {
     st.order = o;
     const box = m.body.querySelector('[data-role="lines"]');
+    // `.table-wrap` kendi ic kaydirmasini tasir; "Kapat" ile ayni siparise donusde (yukaridaki drawPick notuna
+    // bakin) bu liste yeniden kuruluyor ve yeni DOM dugumu scrollTop'u 0'dan basliyordu - planning-orders.js'teki
+    // AYNI hatanin bu penceredeki kopyasi.
+    const prevScroll = box.querySelector('.table-wrap')?.scrollTop ?? 0;
     box.innerHTML = '<p class="empty">Satırlar yükleniyor…</p>';
     try {
       const { lines } = await api(`/api/planning/orders/lines?${new URLSearchParams({ customerKey: o.customerKey, custOrderKey: o.custOrderKey, docKey: o.docKey })}`);
@@ -317,6 +322,10 @@ export async function openNewWorkOrder({ line = null } = {}, onDone = () => {}) 
           `<tr class="${l.hasProduct ? 'pl-row' : 'pl-disabled'}" data-line="${i}"${l.hasProduct ? ' tabindex="0"' : ''}><td class="mono"><b>${escapeHtml(l.stockCode)}</b></td><td class="trunc"${truncCell(l.itemName)}>${cellText(l.itemName)}</td>` +
           `<td class="num">${fmtNum(l.qty)}</td><td class="num">${fmtNum(l.remaining)}</td><td class="num">${fmtNum(l.planned)}</td><td class="num">${l.unplanned > 0 ? `<b>${fmtNum(l.unplanned)}</b>` : '0'}</td>` +
           `<td>${l.hasProduct ? chip('ok', '✓', 'var') : chip('none', '✕', 'yok (ürün değil ya da kart açılmamış)')}</td></tr>`).join('') + '</tbody></table></div>';
+      if (prevScroll > 0) {
+        const wrap = box.querySelector('.table-wrap');
+        if (wrap) wrap.scrollTop = prevScroll;
+      }
     } catch (err) {
       box.innerHTML = `<p class="notice notice-sim">${escapeHtml(err.message)}</p>`;
     }
@@ -465,7 +474,7 @@ export async function openWorkOrderDialog(no, onChanged = () => {}) {
       (ro ? `<p class="notice notice-sim"><b>İptal edildi</b> (${escapeHtml(dateTimeText(w.cancelledAt))}): ${escapeHtml(w.cancelReason ?? '')}</p>` : '') +
       (w.line ? `<p class="notice"><b>Sipariş:</b> ${escapeHtml(w.customer)} · müşteri sip. no <b class="mono">${escapeHtml(w.custOrderNo || '—')}</b> · evrak ${escapeHtml(w.docNo || '—')} · satır: sipariş ${fmtNum(w.line.qty)}, kalan ${fmtNum(w.line.remaining)}, iş emrinde ${fmtNum(w.line.planned)}, planlanmamış ${fmtNum(w.line.unplanned)}</p>` : '<p class="notice">Siparişsiz iş emri.</p>') +
       `<p class="hint" data-role="calc">${[w.plannedHours !== null ? `planlanan süre ${fmtDec(w.plannedHours)} saat` : null, w.rawKg !== null ? `hammadde ${fmtDec(w.rawKg)} kg` : null, w.bars !== null ? `${fmtDec(w.bars)} çubuk` : null].filter(Boolean).join(' · ')}</p>` +
-      progressHtml(w) + materialPanelHtml(w) + depotPanelHtml(w) + secondPassHtml(w) + cratesHtml(w) +
+      progressHtml(w) + materialPanelHtml(w) + materialDepotPanelHtml(w) + depotPanelHtml(w) + secondPassHtml(w) + cratesHtml(w) +
       '<form autocomplete="off" data-role="form"><div class="fld-grid">' +
       input('targetQty', 'Hedef adet', w.targetQty, ' inputmode="numeric"') +
       `<label class="fld"><span>Termin</span><input name="dueDate" type="date" value="${escapeHtml(isoDate(w.dueDate))}"${dis}></label>` +
@@ -477,6 +486,7 @@ export async function openWorkOrderDialog(no, onChanged = () => {}) {
       `<label class="fld"><span>İlk onay rapor no</span><span class="fld-row"><input name="firstApprovalNo" value="${escapeHtml(w.firstApprovalNo ?? '')}" maxlength="40" autocomplete="off"${dis}>` +
       `<button type="button" class="icon-btn icon-btn-sm" data-act="approval-new"${dis} title="Sıradaki ilk onay numarasını verir ve bu alana yazar">Numara al…</button></span></label>` +
       input('measuredNetG', 'Ölçülen net gramaj (gram)', gramInput(w.measuredNetKg), ' inputmode="decimal"') +
+      input('measuredCycle', 'Ölçülen üretim süresi (sn)', decInput(w.measuredCycleSec), ' inputmode="decimal"') +
       '</div><h4 class="sub">İş emrine özel ürün değerleri (açıldığı andaki kopya; buradan düzeltilebilir)</h4><div class="fld-grid">' +
       input('material', 'Hammadde', w.material ?? '', ' maxlength="80"') + input('altMaterial', 'Alternatif hammadde', w.altMaterial ?? '', ' maxlength="80"') +
       input('lengthMm', 'Tam boy (mm)', decInput(w.lengthMm), ' inputmode="decimal"') +
@@ -549,7 +559,8 @@ export async function openWorkOrderDialog(no, onChanged = () => {}) {
         w = await put(`/api/planning/work-orders/${encodeURIComponent(w.no)}`, {
           targetQty: num(e.targetQty.value) ?? '', dueDate: e.dueDate.value || null, machineId: e.machineId.value, sampleQty: num(e.sampleQty.value), note: e.note.value,
           usedMaterial: e.usedMaterial.value, gkkReportNo: e.gkkReportNo.value, firstApprovalNo: e.firstApprovalNo.value,
-          measuredNetKg: gramToKg(parseInput(e.measuredNetG.value)), material: e.material.value, altMaterial: e.altMaterial.value, lengthMm: parseInput(e.lengthMm.value),
+          measuredNetKg: gramToKg(parseInput(e.measuredNetG.value)), measuredCycleSec: parseInput(e.measuredCycle.value),
+          material: e.material.value, altMaterial: e.altMaterial.value, lengthMm: parseInput(e.lengthMm.value),
           netKg: gramToKg(parseInput(e.netG.value)), grossKg: gramToKg(parseInput(e.grossG.value)), plannedSec: parseInput(e.plannedSec.value),
         });
         onChanged();
@@ -611,7 +622,13 @@ export async function openWorkOrderDialog(no, onChanged = () => {}) {
     }
     else if (act === 'approval-new') {
       const f = m.body.querySelector('form').elements;
-      createFirstApproval(w.no, (a) => { f.firstApprovalNo.value = a.code; w.firstApprovalNo = a.code; onChanged(); });
+      createFirstApproval(w.no, (a) => {
+        f.firstApprovalNo.value = a.code;
+        w.firstApprovalNo = a.code;
+        if (a.measuredNetKg != null) { f.measuredNetG.value = gramInput(a.measuredNetKg); w.measuredNetKg = a.measuredNetKg; }
+        if (a.measuredCycleSec != null) { f.measuredCycle.value = decInput(a.measuredCycleSec); w.measuredCycleSec = a.measuredCycleSec; }
+        onChanged();
+      });
     }
     else if (act === 'measure-plan') {
       openMeasurePlanDialog(w.no, async () => {
@@ -726,6 +743,16 @@ export async function openWorkOrderDialog(no, onChanged = () => {}) {
         draw();
       } catch (e) { btn.disabled = false; window.alert(e.message); }
     }
+    else if (act === 'material-depot-retry') {
+      const btn = ev.target.closest('[data-act]');
+      btn.disabled = true;
+      try {
+        const r = await post(`/api/planning/work-orders/${encodeURIComponent(w.no)}/material-depot/retry`, {});
+        w.materialDepot = r;
+        onChanged();
+        draw();
+      } catch (e) { btn.disabled = false; window.alert(e.message); }
+    }
   });
   draw();
 
@@ -740,12 +767,15 @@ export async function openWorkOrderDialog(no, onChanged = () => {}) {
       w.crates = fresh.crates;
       w.consumption = fresh.consumption;
       w.depot = fresh.depot;
+      w.materialDepot = fresh.materialDepot;
       const box = m.body.querySelector('[data-role="progress"]');
       if (box) box.outerHTML = progressHtml(w);
       const cbox = m.body.querySelector('[data-role="crates"]');
       if (cbox) cbox.outerHTML = cratesHtml(w);
       const mbox = m.body.querySelector('[data-role="material"]');
       if (mbox) mbox.outerHTML = materialPanelHtml(w);
+      const mdbox = m.body.querySelector('[data-role="material-depot"]');
+      if (mdbox) mdbox.outerHTML = materialDepotPanelHtml(w);
       const dbox = m.body.querySelector('[data-role="depot"]');
       if (dbox) dbox.outerHTML = depotPanelHtml(w);
     } catch { /* gecici ag hatasi: bir sonraki turda yeniden denenir */ }

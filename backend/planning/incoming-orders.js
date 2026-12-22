@@ -86,6 +86,10 @@ CREATE TABLE IF NOT EXISTS incoming_lines (
   existing_evrak_seri TEXT,
   existing_evrak_sira INTEGER,
   existing_mikro_guid TEXT,
+  -- Mikro'ya GERCEKTEN gonderildigi an (tek satir ya da "tek siparişte gonder" ile; ikisi de AYNI alani
+  -- isaretler) - dolu ise ekran "Mikro'ya gonder" dugmesini bir daha GOSTERMEZ (ayni satiri IKINCI KEZ
+  -- gondermenin Mikro'da yinelenen bir evrak/satir yaratma riskini onlemek icin, kullanici istegi).
+  mikro_sent_at       INTEGER,
   status              TEXT    NOT NULL DEFAULT 'bekliyor',
   decided_at          INTEGER,
   decided_by          TEXT
@@ -251,6 +255,7 @@ export class IncomingOrders {
     if (!have.has('existing_evrak_seri')) this.db.exec('ALTER TABLE incoming_lines ADD COLUMN existing_evrak_seri TEXT');
     if (!have.has('existing_evrak_sira')) this.db.exec('ALTER TABLE incoming_lines ADD COLUMN existing_evrak_sira INTEGER');
     if (!have.has('existing_mikro_guid')) this.db.exec('ALTER TABLE incoming_lines ADD COLUMN existing_mikro_guid TEXT');
+    if (!have.has('mikro_sent_at')) this.db.exec('ALTER TABLE incoming_lines ADD COLUMN mikro_sent_at INTEGER');
   }
 
   /** Müşteri ürün koduyla (satırın ilk sözcüğü) ürün kartı arar. Birden çok eşleşirse `ambiguous`. */
@@ -529,7 +534,7 @@ export class IncomingOrders {
       isRevision: !!r.is_revision, revisionType: r.revision_type, revisionRaw: r.revision_raw,
       existingLineId: r.existing_line_id, existingQty: r.existing_qty, existingDueDate: r.existing_due_date,
       existingEvrakSeri: r.existing_evrak_seri ?? null, existingEvrakSira: r.existing_evrak_sira ?? null, existingMikroGuid: r.existing_mikro_guid ?? null,
-      status: r.status, decidedAt: r.decided_at, decidedBy: r.decided_by,
+      status: r.status, decidedAt: r.decided_at, decidedBy: r.decided_by, mikroSentAt: r.mikro_sent_at ?? null,
     };
   }
 
@@ -613,6 +618,24 @@ export class IncomingOrders {
   }
 
   /**
+   * Taslaktaki TÜM "tam eşleşen" (matchStatus='tam') BEKLEYEN satırları tek seferde onaylar (2026-12-11,
+   * kullanıcı isteği: "39 satır varsa her birini tek tek değil, bir tane hepsini onayla butonu olsun" —
+   * GKK/program eşleme ekranlarındaki "tam eşleşenleri toplu onayla" deseniyle AYNI ilke). Belirsiz
+   * (`belirsiz`) ya da eşleşmeyen (`yok`) satırlara BİLEREK DOKUNMAZ — bunlar elle ürün seçimi gerektirir
+   * (CLAUDE.md "asla belirsizken tahmin etme" ilkesi); zaten karara bağlanmış (onaylı/reddedilmiş) satırlar
+   * da atlanır (idempotent: ikinci kez çağırmak zararsız, yalnız kalan bekleyenleri onaylar).
+   */
+  approveAllMatched(batchId, { by = null } = {}) {
+    this.getBatch(batchId); // yalniz var olup olmadigini dogrular (404 firlatir)
+    const now = Date.now();
+    const rows = this.db.prepare("SELECT id FROM incoming_lines WHERE batch_id = ? AND status = 'bekliyor' AND match_status = 'tam'").all(batchId);
+    for (const r of rows) {
+      this.db.prepare("UPDATE incoming_lines SET status='onaylandi', decided_at=?, decided_by=? WHERE id=?").run(now, by ?? null, r.id);
+    }
+    return this.getBatch(batchId);
+  }
+
+  /**
    * Bir taslağın ONAYLANMIŞ satırları — "hepsi TEK siparişte Mikro'ya gönder" için (2026-11-19, kullanıcı isteği:
    * "bunların hepsi tek sipariş içinde... tek bir siparişte mikroya yaz"). `mikroOrders.previewCreateOrder()`
    * zaten çok kalemli TEK evrak kuruyordu (`items[]`, bkz. `mikro-order.js` dosya başı — gerçek HAVANA/SAS0003812
@@ -628,5 +651,18 @@ export class IncomingOrders {
     const missing = approved.find((l) => !l.matchedStockCode);
     if (missing) throw new PlanningError(`Satır #${missing.rowNo} bir ürüne eşli değil.`, 400, 'no-product');
     return { batch: b, lines: approved };
+  }
+
+  /**
+   * Gerçekten Mikro'ya GÖNDERİLEN satırları işaretler (`mikroSentAt`) — tek satır (`lines/:id/mikro-send`) ya
+   * da "tek siparişte gönder" (`:id/mikro-send`, çok kalem) BAŞARILI olduktan HEMEN SONRA çağrılır (bkz.
+   * `routes.js`). Zaten işaretli bir satıra dokunmaz (ilk gönderim anı korunur); bu yüzden aynı satırı ikinci
+   * kez göndermeye çalışmak (sunucu zaten `already-sent` ile reddeder) burada bir şeyi bozmaz.
+   */
+  markLinesSent(ids, { at = Date.now() } = {}) {
+    const list = (ids ?? []).map(Number).filter(Number.isInteger);
+    if (list.length === 0) return;
+    const placeholders = list.map(() => '?').join(',');
+    this.db.prepare(`UPDATE incoming_lines SET mikro_sent_at = ? WHERE id IN (${placeholders}) AND mikro_sent_at IS NULL`).run(at, ...list);
   }
 }

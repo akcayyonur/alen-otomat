@@ -17,7 +17,8 @@
  *     kod yoksa .docx / .doc'un ICINDE aranir (kodlar etiketin uzerinde yazar; .doc'ta ham metin taramasi). Bir dosyada birden cok Alen kodu varsa hepsine
  *     baglanir. Yalnizca VAR OLAN urun kartlarina baglanir; karti olmayan kod "eslesmedi" olarak listelenir.
  *   - Varsayilan: yalniz resmi / etiketi OLMAYAN urunler eslenir. Olana dokunulmaz (elle yuklenmis eski resimler ve is emri resimleri de "var" sayilir).
- *     `update`: klasorden eslenmis dosyalar yeniden okunur, icerik degistiyse (yeni revizyon) yenisiyle degistirilir; elle eklenenlere dokunulmaz.
+ *     `update`: klasorden eslenmis dosyalar yeniden okunur, icerik degistiyse (yeni revizyon) eskisi SILINMEZ, "onceki
+ *     revizyon" olarak arsivlenir (en fazla 1 nesil gecmis tutulur) ve yenisi aktif dosya olur; elle eklenenlere dokunulmaz.
  *   - Yeni baglanan teknik resimler, ayni urunun BITMEMIS (planlandi / uretimde) ve resimsiz is emirlerine de baglanir.
  *   - 'cizim' dosyasi basariyla eklendiginde (yeni VEYA revizyon) `drawingTracking.recordDrawingChange()` cagrilir
  *     (TEKNIK RESIM TAKIP, EYS.LS.007): ilk dijital esleme rev_no'yu artirmaz, gercek revizyon +1 artirir.
@@ -345,7 +346,11 @@ export class DocFolder {
           for (const f of entry.files) { try { loaded.push({ ...f, data: readFileRetry(f.path) }); } catch (err) { reject(f.rel, readErrorMessage(err)); } }
           const same = mine.length === loaded.length && loaded.every((l) => mine.some((m) => m.relPath === l.rel && m.sha === sha256(l.data)));
           if (same) { result.unchanged += 1; continue; }
-          for (const m of mine) this.#quality.removeProductFile(m.id);
+          // SILINMEZ, "onceki revizyon" olarak ARSIVLENIR (2026-12-09, kullanici istegi: "yeni resmi yukleyince
+          // eskiyi silmesin, bir oncekine de bakabilsinler") - en fazla 1 nesil gecmis tutulur, ondan oncesi
+          // (varsa) ilk once TAMAMEN silinir.
+          this.#quality.purgeArchivedProductFiles(key, kind);
+          for (const m of mine) this.#quality.archiveProductFile(m.id, { now });
           names = attach(key, loaded, MAX_PRODUCT_FILES - (existing.length - mine.length));
           updated = true;
         } else { result.alreadyHad += 1; continue; }

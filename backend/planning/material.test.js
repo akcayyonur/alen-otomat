@@ -10,6 +10,7 @@ import http from 'node:http';
 import { Planning } from './planning.js';
 import { createPlanningRoutes } from './routes.js';
 import { consumptionOf, groupByMaterial, materialKey, realConsumptionOf } from './material.js';
+import { MERKEZ_DEPO_NO } from './product-depot.js';
 
 const day = (h, m = 0, s = 0, d = 12) => new Date(2026, 9, d, h, m, s).getTime();
 const NOW = day(10);
@@ -146,23 +147,425 @@ test('sarfiyat: bitis tarih araligi, dondurulmus adet, hammadde bazinda toplam, 
   assert.throws(() => p.materialConsumption({ from: '2024-01-01', to: '2026-10-12', now: NOW }), /400 gün/);
 });
 
-test('fis takibi: yalniz biten is emri, cift fis yok, kg varsayilan hesaplanan / tek is emrinde elle, toplu evrak no, geri al, gecmis', () => {
+test('sayim sonrasi yakalama (2026-12-14): sayimdan ONCE baslayip SONRA biten is emrinde yalniz SONRAKI uretilen adet sayilir (TOPLAM degil); SONRA baslayan TAM sayilir; sayimdan ONCE TAMAMEN biten HIC dahil edilmez', () => {
+  const { p, st } = kur();
+  const cutoff = day(0, 0, 0, 22); // "1 Aralik sayimi"nin esdegeri: 22. gunun gece yarisi
+  const NOW2 = day(12, 0, 0, 24);
+
+  // C: TAMAMI sayimdan ONCE bitti (gun 19, cutoff'tan 3 gun once) - catch-up'a hic girmemeli. (A ile AYNI tezgah - CNC-01 -
+  // once bu biter, sonra A baslar: tezgah zaman cizelgesi tek yonlu artan olmali, yoksa "overlap" reddi gelir.)
+  const c = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 100, machineId: 'CNC-01' }, { now: NOW2 });
+  p.startWorkOrder(c.no, { startAt: day(7, 0, 0, 19) }, { now: day(7, 5, 0, 19) });
+  st.events.push(ev('CNC-01', day(8, 0, 0, 19), 99));
+  p.finishWorkOrder(c.no, { endAt: day(9, 0, 0, 19) }, { now: NOW2 });
+
+  // A: sayimdan ONCE basladi (gun 21), SONRA bitti (gun 23); 20 parca ONCE (gun 21), 10 parca SONRA (gun 22, 02:00) uretildi.
+  // Kullanicinin kendi ornegi: toplam 30 parca ama yalniz 10'u sayimdan SONRA - Merkez'den yalniz o 10'un kg'i dusulmeli, 30'un degil.
+  const a = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 40, machineId: 'CNC-01', lengthMm: 13 }, { now: NOW2 });
+  p.startWorkOrder(a.no, { startAt: day(8, 0, 0, 21) }, { now: day(8, 5, 0, 21) }); // 72 saat sinirini asmasin diye baslangica yakin "now"
+  st.events.push(ev('CNC-01', day(9, 0, 0, 21), 20)); // cutoff'tan ONCE - ikinci kez dusulmemeli
+  st.events.push(ev('CNC-01', day(2, 0, 0, 22), 10)); // cutoff'tan SONRA - gercekten yeni tuketim
+  const fa = p.finishWorkOrder(a.no, { endAt: day(10, 0, 0, 23) }, { now: NOW2 });
+  assert.equal(fa.result.produced, 30, 'dondurulmus TOPLAM 30 (20+10) - ama catch-up bunu kullanmamali');
+
+  // B: sayimdan SONRA basladi (gun 23) ve bitti; TUM 15 parca zaten SONRA - TOPLAMLA birebir ayni cikmali.
+  const b = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 30, machineId: 'CNC-03', lengthMm: 13 }, { now: NOW2 });
+  p.startWorkOrder(b.no, { startAt: day(1, 0, 0, 23) }, { now: day(1, 5, 0, 23) });
+  st.events.push(ev('CNC-03', day(2, 0, 0, 23), 15));
+  st.events.push({ machineId: 'CNC-03', ts: day(2, 30, 0, 23), program: 'X', qty: 999, cycleSec: 24, gapMs: 0, suspect: true }); // supheli sicrama: sayilmamali
+  p.finishWorkOrder(b.no, { endAt: day(3, 0, 0, 23) }, { now: NOW2 });
+
+  const r = p.materialCatchUp({ cutoffMs: cutoff, now: NOW2 });
+  assert.equal(r.rows.length, 2, 'C (cutoff\'tan tamamen once bitmis) hic dahil edilmedi');
+  const ra = r.rows.find((x) => x.no === a.no);
+  const rb = r.rows.find((x) => x.no === b.no);
+  assert.deepEqual([ra.totalProduced, ra.sinceCutoffQty, ra.spansCutoff, ra.kg], [30, 10, true, 0.39], 'A: toplam 30 ama yalniz cutoff SONRASI 10 parca -> 10 x 0,039');
+  assert.deepEqual([rb.totalProduced, rb.sinceCutoffQty, rb.spansCutoff, rb.kg], [15, 15, false, 0.585], 'B: hepsi zaten SONRA basladi, supheli olay sayilmadi -> TOPLAMLA ayni');
+  assert.deepEqual([r.totals.orders, r.totals.spanning, r.totals.kg], [2, 1, 0.975]);
+  const g = r.byMaterial.find((x) => x.material === 'HM614.YU23.00');
+  assert.deepEqual([g.orders, g.kg], [2, 0.975], 'ayni hammadde iki is emrinden toplanir: 0,39 + 0,585');
+  assert.deepEqual([g.stockKg, g.shortKg], [null, null], 'hic Mikro senkronu yoksa stok bilinmiyor -> null (0 degil)');
+  assert.equal(r.totals.insufficient, 0, 'stok bilinmiyorsa "yetersiz" sayilmaz');
+
+  // Kullanicinin gercek sorusu (2026-12-15): yakalanacak kg, Merkez'deki GUNCEL bilinen Mikro stogunu asarsa
+  // gorunur olmali (virman muhtemelen reddedilecek) - asmiyorsa shortKg=0 (yeterli).
+  p.db.replaceMaterialStock(
+    [{ stockCode: 'HM614.YU23.00', depotNo: MERKEZ_DEPO_NO, materialKey: materialKey('HM614.YU23.00'), name: null, onHandKg: 0.5 }],
+    { depotNos: [MERKEZ_DEPO_NO], now: NOW2 },
+  );
+  const r2 = p.materialCatchUp({ cutoffMs: cutoff, now: NOW2 });
+  const g2 = r2.byMaterial.find((x) => x.material === 'HM614.YU23.00');
+  assert.deepEqual([g2.stockKg, g2.shortKg], [0.5, 0.475], '0,975 kg gerekiyor ama Merkez\'de yalniz 0,5 kg var -> 0,475 kg eksik');
+  assert.equal(r2.totals.insufficient, 1);
+
+  p.db.replaceMaterialStock(
+    [{ stockCode: 'HM614.YU23.00', depotNo: MERKEZ_DEPO_NO, materialKey: materialKey('HM614.YU23.00'), name: null, onHandKg: 50 }],
+    { depotNos: [MERKEZ_DEPO_NO], now: NOW2 },
+  );
+  const r3 = p.materialCatchUp({ cutoffMs: cutoff, now: NOW2 });
+  const g3 = r3.byMaterial.find((x) => x.material === 'HM614.YU23.00');
+  assert.deepEqual([g3.stockKg, g3.shortKg], [50, 0], 'yeterli stok varsa eksik 0 (negatif degil)');
+  assert.equal(r3.totals.insufficient, 0);
+
+  assert.throws(() => p.materialCatchUp({ cutoffMs: NaN, now: NOW2 }), /kesim/i);
+  assert.throws(() => p.materialCatchUp({ cutoffMs: 0, now: NOW2 }), /kesim/i);
+  assert.throws(() => p.materialCatchUp({ cutoffMs: NOW2 + 1, now: NOW2 }), /kesim/i, 'gelecekte bir kesim ani kabul edilmez');
+});
+
+/** GERÇEK AĞ YOK: `p.mikro.client.call`'ı sahte bir fonksiyonla DEĞİŞTİRİR (product-depot.test.js'teki `kur({call})` ile
+ * AYNI amaç, bu dosyanın kendi `kur()`'u mikroClient almadığı için burada doğrudan patch'leniyor). */
+function sahteMikro(p, call = async () => ({ Data: { list: [{ evrakno_seri: 'CNCT', evrakno_sira: '1' }] } })) {
+  p.mikroStock.writeEnabled = () => true;
+  p.mikro.client.configured = () => true;
+  const calls = [];
+  p.mikro.client.call = async (endpoint, body, opts) => { calls.push({ endpoint, body, opts }); return call(endpoint, body); };
+  return calls;
+}
+
+/** `SqlVeriOkuV2`'ye (yani `findUnmatchedSends`'in Mikro okumasına) sahte satırlar döner — `sahteMikro`'nun
+ * yazma-odaklı mock'undan AYRI, çünkü `sqlQuery`'nin beklediği gövde şekli (`{Data:[{SQLResult1}]}`) farklı. */
+function sahteMikroSql(p, rows) {
+  p.mikro.client.configured = () => true;
+  const calls = [];
+  p.mikro.client.call = async (endpoint, body) => {
+    calls.push({ endpoint, body });
+    if (endpoint === 'SqlVeriOkuV2') return { Data: [{ SQLResult1: rows }] };
+    return { Data: { list: [{ evrakno_seri: 'CNCT', evrakno_sira: '1' }] } };
+  };
+  return calls;
+}
+
+test('sayim sonrasi yakalama: GÖNDERİM TAKİBİ (material-catchup.js, 2026-12-15, kullanıcı isteği) — sentKg/remainingKg, shortKg artık KALAN ile kıyaslanır, AYNI (cutoff,hammadde) için delta doğru düşülür, FARKLI cutoff bağımsız defter', async () => {
+  const { p, st } = kur();
+  const cutoff = day(0, 0, 0, 22);
+  const NOW2 = day(12, 0, 0, 24);
+  const a = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 40, machineId: 'CNC-01', lengthMm: 13 }, { now: NOW2 });
+  p.startWorkOrder(a.no, { startAt: day(1, 0, 0, 23) }, { now: day(1, 5, 0, 23) });
+  st.events.push(ev('CNC-01', day(2, 0, 0, 23), 20)); // sayımdan sonra, 20 parça -> kg = 20 x 0,039 = 0,78
+  p.finishWorkOrder(a.no, { endAt: day(3, 0, 0, 23) }, { now: NOW2 });
+
+  const r0 = p.materialCatchUp({ cutoffMs: cutoff, now: NOW2 });
+  const g0 = r0.byMaterial.find((x) => x.material === 'HM614.YU23.00');
+  assert.deepEqual([g0.kg, g0.sentKg, g0.remainingKg], [0.78, 0, 0.78], 'hiç gönderim yokken remainingKg = kg (gross)');
+  assert.deepEqual([r0.totals.kg, r0.totals.sentKg, r0.totals.remainingKg], [0.78, 0, 0.78]);
+
+  const calls = sahteMikro(p);
+  // Kısmi gönderim: 0,5 kg (0,78'in tamamı değil) - delta kalsın.
+  const s1 = await p.materialCatchupSends.sendVirman({ cutoffMs: cutoff, material: 'HM614.YU23.00', kg: 0.5 }, { by: 'ortak', now: NOW2 });
+  assert.equal(s1.sentKg, 0.5);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].opts, { nestInMikro: true });
+  const satir = calls[0].body.evraklar[0].satirlar[0];
+  assert.deepEqual(
+    [satir.sth_stok_kod, satir.sth_miktar, satir.sth_cikis_depo_no, satir.sth_giris_depo_no, satir.sth_evraktip, satir.sth_tip, satir.sth_cins],
+    ['HM614.YU23.00', 0.5, MERKEZ_DEPO_NO, MERKEZ_DEPO_NO, 6, 1, 3],
+    'ÇIKAN (sarfiyat) virmanı, her zaman Merkez - admin hangi depo/yönü seçerse seçsin (panel bunu kilitler, bkz. dashboard)',
+  );
+  const r1 = p.materialCatchUp({ cutoffMs: cutoff, now: NOW2 });
+  const g1 = r1.byMaterial.find((x) => x.material === 'HM614.YU23.00');
+  assert.deepEqual([g1.kg, g1.sentKg, g1.remainingKg], [0.78, 0.5, 0.28], '0,78 - 0,5 = 0,28 kaldı (gross kg DEĞİŞMEDİ)');
+
+  // Kalanı gönder: tam karşılanınca remainingKg 0'a düşer.
+  await p.materialCatchupSends.sendVirman({ cutoffMs: cutoff, material: 'HM614.YU23.00', kg: 0.28 }, { now: NOW2 });
+  const r2 = p.materialCatchUp({ cutoffMs: cutoff, now: NOW2 });
+  const g2 = r2.byMaterial.find((x) => x.material === 'HM614.YU23.00');
+  assert.deepEqual([g2.sentKg, g2.remainingKg], [0.78, 0]);
+  assert.equal(calls.length, 2, 'iki ayrı (kısmi) gönderim, Mikro\'ya iki ayrı istek');
+
+  // shortKg artık REMAINING ile kıyaslanır (gross kg ile DEĞİL): tamamı gönderildikten sonra Merkez'de 0 kg
+  // bilinse bile "eksik" denmemeli (gönderilecek bir şey kalmadı).
+  p.db.replaceMaterialStock(
+    [{ stockCode: 'HM614.YU23.00', depotNo: MERKEZ_DEPO_NO, materialKey: materialKey('HM614.YU23.00'), name: null, onHandKg: 0 }],
+    { depotNos: [MERKEZ_DEPO_NO], now: NOW2 },
+  );
+  const r3 = p.materialCatchUp({ cutoffMs: cutoff, now: NOW2 });
+  const g3 = r3.byMaterial.find((x) => x.material === 'HM614.YU23.00');
+  assert.deepEqual([g3.remainingKg, g3.shortKg], [0, 0], 'kalan 0 ise Merkez 0 kg bilinse bile eksik DEĞİL');
+
+  // FARKLI bir cutoff'ta bu gönderimler HİÇ GÖRÜNMEZ - her sayım kendi defterini tutar.
+  assert.equal(p.materialCatchupSends.sentKgFor(day(0, 0, 0, 21), materialKey('HM614.YU23.00')), 0, 'farklı cutoff, hiç gönderim görmemiş olmalı');
+});
+
+test('sendVirman: doğrulama hataları (geçersiz cutoff, kg<=0, boş hammadde) - Mikro\'ya hiç gidilmez', async () => {
+  const { p } = kur();
+  const calls = sahteMikro(p);
+  await assert.rejects(() => p.materialCatchupSends.sendVirman({ cutoffMs: NaN, material: 'HM614.YU23.00', kg: 1 }));
+  await assert.rejects(() => p.materialCatchupSends.sendVirman({ cutoffMs: 0, material: 'HM614.YU23.00', kg: 1 }));
+  await assert.rejects(() => p.materialCatchupSends.sendVirman({ cutoffMs: NOW, material: 'HM614.YU23.00', kg: 0 }));
+  await assert.rejects(() => p.materialCatchupSends.sendVirman({ cutoffMs: NOW, material: 'HM614.YU23.00', kg: -1 }));
+  await assert.rejects(() => p.materialCatchupSends.sendVirman({ cutoffMs: NOW, material: '', kg: 1 }));
+  assert.equal(calls.length, 0);
+});
+
+test('sendVirman: yazma KAPALIYKEN 409 mikro-write-disabled, Mikro\'ya hiçbir istek gitmez, hiçbir kayıt YAZILMAZ', async () => {
+  const { p } = kur();
+  const calls = sahteMikro(p);
+  p.mikroStock.writeEnabled = () => false; // sahteMikro() zaten acik yapmisti, burada tekrar kapatiyoruz
+  await assert.rejects(() => p.materialCatchupSends.sendVirman({ cutoffMs: NOW, material: 'HM614.YU23.00', kg: 1 }), (e) => e.status === 409 && e.code === 'mikro-write-disabled');
+  assert.equal(calls.length, 0);
+  assert.equal(p.materialCatchupSends.sentKgFor(NOW, materialKey('HM614.YU23.00')), 0, 'denenmedi: gecmise kaydedilmemis olmali');
+});
+
+test('sendVirman: Mikro hata dönerse BAŞARISIZ kaydedilir, remainingKg HÂLÂ gross kg (düşülmedi), yeniden denenebilir ve ikinci deneme başarıyla kapanır', async () => {
+  const { p } = kur();
+  let attempt = 0;
+  sahteMikro(p, async () => { attempt += 1; if (attempt === 1) throw new Error('MikroAPI\'ye ulaşılamadı'); return { Data: { list: [{ evrakno_seri: 'CNCT', evrakno_sira: '9' }] } }; });
+  await assert.rejects(() => p.materialCatchupSends.sendVirman({ cutoffMs: NOW, material: 'HM614.YU23.00', kg: 2 }), /ulaşılamadı/);
+  assert.equal(p.materialCatchupSends.sentKgFor(NOW, materialKey('HM614.YU23.00')), 0);
+  const r2 = await p.materialCatchupSends.sendVirman({ cutoffMs: NOW, material: 'HM614.YU23.00', kg: 2 }, { now: NOW });
+  assert.equal(r2.sentKg, 2);
+  assert.equal(r2.history.length, 2, 'başarısız deneme de tarihçede kalır');
+});
+
+test('HTTP: POST /api/planning/material/catch-up/virman-send', async () => {
+  const { p } = kur();
+  sahteMikro(p);
+  const routes = createPlanningRoutes({ planning: p });
+  const srv = http.createServer(async (req, res) => { if (!(await routes(req, res, new URL(req.url, 'http://x')))) res.writeHead(404).end(); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const r = await fetch(`${base}/api/planning/material/catch-up/virman-send`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cutoffMs: NOW, material: 'HM614.YU23.00', kg: 1.5 }),
+    });
+    const j = await r.json();
+    assert.deepEqual([r.status, j.sentKg], [200, 1.5]);
+  } finally {
+    await new Promise((r) => srv.close(r));
+    p.close();
+  }
+});
+
+test('mergeCutoff: iki FARKLI cutoff\'ta ayri ayri birikmis gonderim gecmisi TEK cutoff altinda birlesir, AYNI hammaddenin iki kismi TOPLANIR - SAF SQL re-key, Mikro\'ya HICBIR ISTEK GITMEZ (2026-12-15, kullanicinin "Sayim ani sifirlandigi icin bazilarini 12:01den bazilarini 15:07den kestik" senaryosu)', async () => {
+  const { p } = kur();
+  const calls = sahteMikro(p);
+  const cutoffA = day(0, 0, 0, 1); // "01.12 12:01" karsiligi, sembolik
+  const cutoffB = day(3, 0, 0, 1); // "01.12 15:07" karsiligi, sembolik - FARKLI bir cutoff
+  // Ayni hammadde (HM614.YU23.00) HER IKI cutoff'ta da ayri ayri gonderilmis olsun (kullanicinin gercek senaryosu).
+  await p.materialCatchupSends.sendVirman({ cutoffMs: cutoffA, material: 'HM614.YU23.00', kg: 0.5 }, { now: NOW });
+  await p.materialCatchupSends.sendVirman({ cutoffMs: cutoffB, material: 'HM614.YU23.00', kg: 0.3 }, { now: NOW });
+  // Baska bir hammadde yalniz cutoffA'da gonderilmis olsun (tek-bucket, dokunulmamali diye kontrol icin).
+  await p.materialCatchupSends.sendVirman({ cutoffMs: cutoffA, material: 'HM617.YU18.00', kg: 2 }, { now: NOW });
+  assert.equal(calls.length, 3);
+
+  const r = p.materialCatchupSends.mergeCutoff(cutoffB, cutoffA);
+  assert.equal(r.movedRows, 1, 'yalniz cutoffB altindaki TEK satir tasinmali');
+  assert.deepEqual(r.materials, ['HM614.YU23.00']);
+
+  // cutoffA artik HER IKI gonderimin TOPLAMINI gormeli (0.5 + 0.3 = 0.8).
+  assert.equal(p.materialCatchupSends.sentKgFor(cutoffA, materialKey('HM614.YU23.00')), 0.8);
+  // cutoffB'de artik HICBIR SEY kalmamali (tasindi).
+  assert.equal(p.materialCatchupSends.sentKgFor(cutoffB, materialKey('HM614.YU23.00')), 0);
+  // Dokunulmamasi gereken hammadde etkilenmemis olmali.
+  assert.equal(p.materialCatchupSends.sentKgFor(cutoffA, materialKey('HM617.YU18.00')), 2);
+  assert.equal(calls.length, 3, 'merge Mikro\'ya HICBIR yeni istek atmamali - SAF SQL');
+});
+
+test('mergeCutoff: dogrulama hatalari (gecersiz/ayni cutoff) - Mikro\'ya hic gidilmez, hicbir satir tasinmaz', async () => {
+  const { p } = kur();
+  const calls = sahteMikro(p);
+  assert.throws(() => p.materialCatchupSends.mergeCutoff(NaN, NOW), /sayım anı/i);
+  assert.throws(() => p.materialCatchupSends.mergeCutoff(NOW, 0), /sayım anı/i);
+  assert.throws(() => p.materialCatchupSends.mergeCutoff(NOW, NOW), /aynı olamaz/i);
+  assert.equal(calls.length, 0);
+});
+
+test('HTTP: POST /api/planning/material/catch-up/merge-cutoff', async () => {
+  const { p } = kur();
+  sahteMikro(p);
+  const cutoffA = day(0, 0, 0, 1);
+  const cutoffB = day(3, 0, 0, 1);
+  await p.materialCatchupSends.sendVirman({ cutoffMs: cutoffB, material: 'HM614.YU23.00', kg: 0.3 }, { now: NOW });
+  const routes = createPlanningRoutes({ planning: p });
+  const srv = http.createServer(async (req, res) => { if (!(await routes(req, res, new URL(req.url, 'http://x')))) res.writeHead(404).end(); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const r = await fetch(`${base}/api/planning/material/catch-up/merge-cutoff`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ fromCutoffMs: cutoffB, toCutoffMs: cutoffA }),
+    });
+    const j = await r.json();
+    assert.deepEqual([r.status, j.movedRows, j.materials], [200, 1, ['HM614.YU23.00']]);
+    assert.equal(p.materialCatchupSends.sentKgFor(cutoffA, materialKey('HM614.YU23.00')), 0.3);
+  } finally {
+    await new Promise((r) => srv.close(r));
+    p.close();
+  }
+});
+
+test('findUnmatchedSends/applyReconciliation: Mikro\'da GERÇEKTEN gönderilmiş ama hiçbir satıra bağlanmamış virman (farklı/ikame hammadde ile), kg\'ya göre doğru satıra eşleşir; onaylanınca kalan 0 olur; AYNI eşleşme ikinci kez uygulanamaz (idempotent) — 2026-12-15, kullanıcının "hammadde değiştirip gönderdik ama sistemde görünmüyor" bulgusu', async () => {
+  const { p, st } = kur();
+  const cutoff = day(0, 0, 0, 10);
+  bitmis(p, st, { start: day(1, 0, 0, 10), end: day(3, 0, 0, 10), qty: 20 }); // SR001.013 -> HM614.YU23.00, 20*0.039=0.78 kg
+  const r0 = p.materialCatchUp({ cutoffMs: cutoff, now: NOW });
+  const g0 = r0.byMaterial.find((x) => x.material === 'HM614.YU23.00');
+  assert.deepEqual([g0.kg, g0.remainingKg], [0.78, 0.78]);
+  assert.deepEqual(g0.sentMaterials, []);
+
+  const sqlCalls = sahteMikroSql(p, [
+    { stok_kod: 'HM614.YU99.00', sth_miktar: 0.78, sth_evrakno_seri: 'CNCT', sth_evrakno_sira: '42', sth_create_date: '2026-12-15 10:00:00' },
+  ]);
+  const found = await p.materialCatchupSends.findUnmatchedSends(cutoff, { now: NOW });
+  assert.match(sqlCalls[0].body.SQLSorgu, /sth_evraktip = 6/);
+  assert.match(sqlCalls[0].body.SQLSorgu, /sth_cikis_depo_no = 1/);
+  assert.deepEqual(found.candidates, [{
+    nominalMaterial: 'HM614.YU23.00', nominalKg: 0.78, sentMaterial: 'HM614.YU99.00',
+    kg: 0.78, evrakSeri: 'CNCT', evrakSira: '42', at: '2026-12-15 10:00:00',
+  }]);
+  assert.deepEqual([found.ambiguousSends, found.ambiguousRows], [[], []]);
+
+  const applied = p.materialCatchupSends.applyReconciliation({ cutoffMs: cutoff, matches: found.candidates }, { by: 'ortak', now: NOW });
+  assert.deepEqual(applied, { applied: 1, skipped: 0 });
+
+  const r1 = p.materialCatchUp({ cutoffMs: cutoff, now: NOW });
+  const g1 = r1.byMaterial.find((x) => x.material === 'HM614.YU23.00');
+  assert.deepEqual([g1.sentKg, g1.remainingKg], [0.78, 0]);
+  assert.deepEqual(g1.sentMaterials, ['HM614.YU99.00']);
+
+  const applied2 = p.materialCatchupSends.applyReconciliation({ cutoffMs: cutoff, matches: found.candidates }, { by: 'ortak', now: NOW });
+  assert.deepEqual(applied2, { applied: 0, skipped: 1 }, 'ayni evrak ikinci kez eklenmez');
+  p.close();
+});
+
+test('findUnmatchedSends: zaten BU cutoff\'ta dogru kayitli bir gonderim aday listesine hic GİRMEZ', async () => {
+  const { p, st } = kur();
+  const cutoff = day(0, 0, 0, 10);
+  bitmis(p, st, { start: day(1, 0, 0, 10), end: day(3, 0, 0, 10), qty: 20 });
+  sahteMikro(p, async () => ({ Data: { list: [{ evrakno_seri: 'CNCT', evrakno_sira: '7' }] } }));
+  await p.materialCatchupSends.sendVirman({ cutoffMs: cutoff, material: 'HM614.YU23.00', kg: 0.78 }, { now: NOW });
+
+  // SqlVeriOkuV2 artik AYNI (CNCT-7) evraki geri dondursun.
+  p.mikro.client.call = async (endpoint) => {
+    if (endpoint === 'SqlVeriOkuV2') {
+      return { Data: [{ SQLResult1: [{ stok_kod: 'HM614.YU23.00', sth_miktar: 0.78, sth_evrakno_seri: 'CNCT', sth_evrakno_sira: '7', sth_create_date: 'x' }] }] };
+    }
+    throw new Error('beklenmeyen endpoint: ' + endpoint);
+  };
+  const found = await p.materialCatchupSends.findUnmatchedSends(cutoff, { now: NOW });
+  assert.deepEqual([found.candidates, found.ambiguousSends, found.ambiguousRows], [[], [], []]);
+  p.close();
+});
+
+test('findUnmatchedSends: ayni kg\'a esit IKI gonderim TEK satirla eslesirse belirsiz sayilir, candidates\'e KONMAZ', async () => {
+  const { p, st } = kur();
+  const cutoff = day(0, 0, 0, 10);
+  bitmis(p, st, { start: day(1, 0, 0, 10), end: day(3, 0, 0, 10), qty: 20 }); // 0.78 kg
+  sahteMikroSql(p, [
+    { stok_kod: 'HM614.YU99.00', sth_miktar: 0.78, sth_evrakno_seri: 'CNCT', sth_evrakno_sira: '1', sth_create_date: 'x' },
+    { stok_kod: 'HM614.YU88.00', sth_miktar: 0.78, sth_evrakno_seri: 'CNCT', sth_evrakno_sira: '2', sth_create_date: 'y' },
+  ]);
+  const found = await p.materialCatchupSends.findUnmatchedSends(cutoff, { now: NOW });
+  assert.equal(found.candidates.length, 0);
+  assert.equal(found.ambiguousRows.length, 1);
+  assert.equal(found.ambiguousRows[0].nominalMaterial, 'HM614.YU23.00');
+  assert.equal(found.ambiguousRows[0].candidateSends.length, 2);
+  p.close();
+});
+
+test('findUnmatchedSends: tek bir gonderimin kg\'i IKI FARKLI satirla eslesirse belirsiz sayilir, candidates\'e KONMAZ (tekrarli girdi de olusmaz)', async () => {
+  const { p, st } = kur();
+  const cutoff = day(0, 0, 0, 10);
+  bitmis(p, st, { machine: 'CNC-01', start: day(1, 0, 0, 10), end: day(3, 0, 0, 10), qty: 20 }); // HM614.YU23.00, 0.78 kg
+  bitmis(p, st, { machine: 'CNC-03', start: day(1, 0, 0, 10), end: day(3, 0, 0, 10), qty: 20, used: 'HM614.YU77.00' }); // farkli materyal, AYNI 0.78 kg
+  sahteMikroSql(p, [
+    { stok_kod: 'HM614.YU99.00', sth_miktar: 0.78, sth_evrakno_seri: 'CNCT', sth_evrakno_sira: '1', sth_create_date: 'x' },
+  ]);
+  const found = await p.materialCatchupSends.findUnmatchedSends(cutoff, { now: NOW });
+  assert.equal(found.candidates.length, 0);
+  assert.equal(found.ambiguousSends.length, 1, 'ayni gonderim IKI satirla eslesse de TEK satirda gorunur (tekrarlanmaz)');
+  assert.equal(found.ambiguousSends[0].evrakSira, '1');
+  assert.deepEqual(found.ambiguousSends[0].candidateMaterials.sort(), ['HM614.YU23.00', 'HM614.YU77.00']);
+  p.close();
+});
+
+test('findUnmatchedSends/applyReconciliation: dogrulama hatalari', async () => {
+  const { p } = kur();
+  await assert.rejects(() => p.materialCatchupSends.findUnmatchedSends(NaN), /sayım anı/i);
+  p.mikro.client.configured = () => false;
+  await assert.rejects(() => p.materialCatchupSends.findUnmatchedSends(NOW), /yapılandırılmadı/i);
+  assert.throws(() => p.materialCatchupSends.applyReconciliation({ cutoffMs: NOW, matches: [] }), /matches/i);
+  assert.throws(
+    () => p.materialCatchupSends.applyReconciliation({ cutoffMs: NOW, matches: [{ nominalMaterial: 'X', kg: -1, evrakSeri: 'A', evrakSira: '1' }] }),
+    /nominalMaterial, kg, evrakSeri, evrakSira/,
+  );
+  p.close();
+});
+
+test('sendVirman: actualMaterial verilince Mikro\'ya GERCEK/ikame kod gider, defter NOMINAL materyalin altinda kalir, sentMaterial gorunur', async () => {
+  const { p } = kur();
+  const cutoff = day(0, 0, 0, 10);
+  const calls = sahteMikro(p);
+  const s = await p.materialCatchupSends.sendVirman(
+    { cutoffMs: cutoff, material: 'HM614.AA30.00XYU19.00', kg: 0.78, actualMaterial: 'HM614.AA30.00XYU18.00' },
+    { now: NOW },
+  );
+  assert.equal(calls[0].body.evraklar[0].satirlar[0].sth_stok_kod, 'HM614.AA30.00XYU18.00', 'Mikro\'ya GERCEK/ikame kod gitmeli');
+  assert.equal(s.sentKg, 0.78);
+  const status = p.materialCatchupSends.statusFor(cutoff, materialKey('HM614.AA30.00XYU19.00'));
+  assert.equal(status.history[0].sentMaterial, 'HM614.AA30.00XYU18.00');
+  assert.equal(status.history[0].material, 'HM614.AA30.00XYU19.00', 'nominal kod ledger key\'inde degismez');
+  assert.deepEqual(p.materialCatchupSends.sentMaterialsFor(cutoff, materialKey('HM614.AA30.00XYU19.00')), ['HM614.AA30.00XYU18.00']);
+
+  // actualMaterial VERİLMEZSE (eski davranış) sentMaterial null kalir.
+  const s2 = await p.materialCatchupSends.sendVirman({ cutoffMs: cutoff, material: 'HM617.YU18.00', kg: 0.3 }, { now: NOW });
+  const status2 = p.materialCatchupSends.statusFor(cutoff, materialKey('HM617.YU18.00'));
+  assert.equal(status2.history[0].sentMaterial, null);
+  assert.deepEqual(p.materialCatchupSends.sentMaterialsFor(cutoff, materialKey('HM617.YU18.00')), []);
+  assert.equal(calls[1].body.evraklar[0].satirlar[0].sth_stok_kod, 'HM617.YU18.00');
+  p.close();
+});
+
+test('HTTP: GET/POST /api/planning/material/catch-up/reconcile', async () => {
+  const { p, st } = kur();
+  const cutoff = day(0, 0, 0, 10);
+  bitmis(p, st, { start: day(1, 0, 0, 10), end: day(3, 0, 0, 10), qty: 20 });
+  sahteMikroSql(p, [
+    { stok_kod: 'HM614.YU99.00', sth_miktar: 0.78, sth_evrakno_seri: 'CNCT', sth_evrakno_sira: '5', sth_create_date: 'x' },
+  ]);
+  const routes = createPlanningRoutes({ planning: p });
+  const srv = http.createServer(async (req, res) => { if (!(await routes(req, res, new URL(req.url, 'http://x')))) res.writeHead(404).end(); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const rGet = await fetch(`${base}/api/planning/material/catch-up/reconcile?cutoffMs=${cutoff}`);
+    const jGet = await rGet.json();
+    assert.equal(rGet.status, 200);
+    assert.equal(jGet.candidates.length, 1);
+    assert.equal(jGet.candidates[0].sentMaterial, 'HM614.YU99.00');
+
+    const rPost = await fetch(`${base}/api/planning/material/catch-up/reconcile`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cutoffMs: cutoff, matches: jGet.candidates }),
+    });
+    const jPost = await rPost.json();
+    assert.deepEqual([rPost.status, jPost.applied, jPost.skipped], [200, 1, 0]);
+  } finally {
+    await new Promise((r) => srv.close(r));
+    p.close();
+  }
+});
+
+test('fis takibi: yalniz biten is emri, cift fis yok, kg varsayilan hesaplanan / tek is emrinde elle, toplu evrak no, geri al, gecmis', async () => {
   const { p, st } = kur();
   const d = bitmis(p, st, { stock: 'Nİ002.001', machine: 'CNC-03', start: day(7, 0, 0, 11), end: day(8, 0, 0, 11), qty: 4 }); // dun (zaman cakismasi olmasin diye ilk)
   const a = bitmis(p, st, { start: day(7), end: day(9), qty: 30 });
   const b = bitmis(p, st, { stock: 'Nİ002.001', machine: 'CNC-03', start: day(7), end: day(10), qty: 20 });
   const c = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 40, machineId: 'CNC-01' }, { now: NOW });
-  assert.throws(() => p.markFis({ orders: [c.no] }), (e) => e.code === 'bad-status');
-  assert.throws(() => p.markFis({ orders: [] }), /1–200/);
-  assert.throws(() => p.markFis({ orders: ['2026999999'] }), (e) => e.status === 404);
-  assert.throws(() => p.markFis({ orders: [a.no, b.no], kg: 5 }), /tek iş emri/);
+  // `sendVirman: false` - bu test SALT YEREL isaretleme/bookkeeping mantigini sinar; Mikro'ya GERCEKTEN gonderme
+  // akisi (varsayilan sendVirman:true) ayri testlerde (asagida) sahte bir Mikro istemcisiyle sinanir.
+  await assert.rejects(p.markFis({ orders: [c.no], sendVirman: false }), (e) => e.code === 'bad-status');
+  await assert.rejects(p.markFis({ orders: [], sendVirman: false }), /1–200/);
+  await assert.rejects(p.markFis({ orders: ['2026999999'], sendVirman: false }), (e) => e.status === 404);
+  await assert.rejects(p.markFis({ orders: [a.no, b.no], kg: 5, sendVirman: false }), /tek iş emri/);
 
-  const r = p.markFis({ orders: [a.no, b.no], docNo: 'SF-0042', note: 'ekim' }, { by: 'ofis', now: NOW });
+  const r = await p.markFis({ orders: [a.no, b.no], docNo: 'SF-0042', note: 'ekim', sendVirman: false }, { by: 'ofis', now: NOW });
   assert.deepEqual(r, { marked: 2, kg: 3.3 });
   const g = p.getWorkOrder(a.no, { now: NOW });
   assert.deepEqual([g.consumption.fis.status, g.consumption.fis.docNo, g.consumption.fis.kg, g.consumption.fis.by, g.consumption.kg], ['girildi', 'SF-0042', 1.17, 'ofis', 1.17]);
   assert.match(g.events.at(-1).detail, /1.17 kg · evrak SF-0042 · ekim/);
-  assert.throws(() => p.markFis({ orders: [a.no] }), (e) => e.status === 409 && e.code === 'fis-exists' && /SF-0042/.test(e.message));
+  await assert.rejects(p.markFis({ orders: [a.no], sendVirman: false }), (e) => e.status === 409 && e.code === 'fis-exists' && /SF-0042/.test(e.message));
 
   assert.deepEqual(p.materialConsumption({ from: '2026-10-12', to: '2026-10-12', fis: 'bekleyen', now: NOW }).rows, []);
   assert.equal(p.materialConsumption({ from: '2026-10-12', to: '2026-10-12', fis: 'girildi', now: NOW }).rows.length, 2);
@@ -171,21 +574,120 @@ test('fis takibi: yalniz biten is emri, cift fis yok, kg varsayilan hesaplanan /
   assert.deepEqual(p.clearFis({ orders: [b.no] }, { now: NOW }), { cleared: 1 });
   assert.throws(() => p.clearFis({ orders: [b.no] }), (e) => e.code === 'no-fis');
   // tek is emrinde Mikro'ya yazilan fiili kg elle girilebilir
-  assert.deepEqual(p.markFis({ orders: [b.no], kg: '2,2', docNo: 'SF-0043' }, { now: NOW }), { marked: 1, kg: 2.2 });
+  assert.deepEqual(await p.markFis({ orders: [b.no], kg: '2,2', docNo: 'SF-0043', sendVirman: false }, { now: NOW }), { marked: 1, kg: 2.2 });
   assert.equal(p.getWorkOrder(b.no, { now: NOW }).consumption.fis.kg, 2.2);
 
   // brut agirligi olmayan is emri: hesaplanamaz -> kg elle girilmeden fis kesilmez
   p.updateWorkOrder(d.no, { grossKg: 0.1065 }, { now: NOW }); // once agirlik var
   p.db.updateWorkOrder(d.no, { gross_kg: null }, { now: NOW }); // sonra silindi (eski/eksik kayit)
-  assert.throws(() => p.markFis({ orders: [d.no] }), (e) => e.code === 'no-weight');
-  assert.equal(p.markFis({ orders: [d.no], kg: 0.4 }, { now: NOW }).kg, 0.4);
+  await assert.rejects(p.markFis({ orders: [d.no], sendVirman: false }), (e) => e.code === 'no-weight');
+  assert.equal((await p.markFis({ orders: [d.no], kg: 0.4, sendVirman: false }, { now: NOW })).kg, 0.4);
 });
 
-test('sarfiyat gizleme: iş emri KAYDI SİLİNMEZ, yalnız rapordan/toplamlardan çıkar; yalnız fişi bekleyen gizlenebilir; geri getirilebilir', () => {
+/* ============================== markFis: sendVirman VARSAYILAN (true) - hem virman GONDERIR hem isaretler (2026-12-21, kullanici istegi) */
+
+test('markFis: sendVirman VARSAYILAN (true) - once Merkez\'den CIKAN sarfiyat virman fisi GONDERILIR, SONRA fis girildi isaretlenir', async () => {
+  const { p, st } = kur();
+  const calls = sahteMikro(p);
+  p.materialDepot.reserveOnCreate = async () => null; // bu dosyanin konusu DEGIL - ayni sahte client/calls sayacini paylasiyor (bkz. product-depot.test.js'teki ayni desen)
+  const a = bitmis(p, st, { start: day(7), end: day(9), qty: 30 }); // SR001.013, HM614.YU23.00, 1.17 kg
+  const r = await p.markFis({ orders: [a.no] }, { by: 'ofis', now: NOW }); // sendVirman hic verilmedi -> varsayilan true
+  assert.deepEqual(r, { marked: 1, kg: 1.17, failed: [] });
+  assert.equal(calls.length, 1, 'Mikro\'ya GERCEKTEN TEK bir virman cagrisi gider');
+  const satir = calls[0].body.evraklar[0].satirlar[0];
+  assert.deepEqual([satir.sth_stok_kod, satir.sth_miktar, satir.sth_cikis_depo_no, satir.sth_giris_depo_no, satir.sth_evraktip, satir.sth_tip, satir.sth_cins], ['HM614.YU23.00', 1.17, MERKEZ_DEPO_NO, MERKEZ_DEPO_NO, 6, 1, 3]);
+  assert.equal(satir.sth_belge_no, a.no, 'is emri numarasi otomatik olarak Mikro\'nun Belge No (sth_belge_no) alanina yazilir (2026-12-21, kullanici istegi)');
+  const g = p.getWorkOrder(a.no, { now: NOW });
+  assert.equal(g.consumption.fis.status, 'girildi');
+  assert.equal(g.consumption.fis.docNo, 'CNCT-1', 'docNo elle verilmediyse Mikro\'nun gercek evrak no\'suna dusuyor');
+  assert.match(g.events.at(-1).detail, /1.17 kg · evrak CNCT-1 · Mikro'ya virman gönderildi/);
+});
+
+test('markFis: toplu gonderimde HER iş emri KENDI numarasiyla sth_belge_no gonderir (tek bir docNo kutusuna sigmayan N farkli deger)', async () => {
+  const { p, st } = kur();
+  const calls = sahteMikro(p);
+  p.materialDepot.reserveOnCreate = async () => null;
+  const a = bitmis(p, st, { start: day(2), end: day(4), qty: 30 });
+  const b = bitmis(p, st, { start: day(6), end: day(8), qty: 10 });
+  await p.markFis({ orders: [a.no, b.no], docNo: 'TOPLU-ORTAK' }, { now: NOW });
+  assert.equal(calls.length, 2);
+  const belgeNolar = calls.map((c) => c.body.evraklar[0].satirlar[0].sth_belge_no).sort();
+  assert.deepEqual(belgeNolar, [a.no, b.no].sort(), 'docNo ORTAK kutuda ayni yazilsa bile, Mikroya giden belge no HER satirda KENDI is emri numarasidir');
+});
+
+test('markFis: docNo ELLE verilirse Mikro\'nun gercek evrak no\'sunun ONUNE GECER (fis_doc_no kullanicinin yazdigi kalir)', async () => {
+  const { p, st } = kur();
+  sahteMikro(p);
+  p.materialDepot.reserveOnCreate = async () => null;
+  const a = bitmis(p, st, { start: day(7), end: day(9), qty: 30 });
+  await p.markFis({ orders: [a.no], docNo: 'SF-ELLE-1' }, { now: NOW });
+  assert.equal(p.getWorkOrder(a.no, { now: NOW }).consumption.fis.docNo, 'SF-ELLE-1');
+});
+
+test('markFis: virman BASARISIZ olursa (TEK is emri) hata firlatilir, GIRILDI ISARETLENMEZ, pending kalir', async () => {
+  const { p, st } = kur();
+  const calls = sahteMikro(p, async () => { throw new Error('Mikro\'ya ulaşılamadı: zaman aşımı'); });
+  p.materialDepot.reserveOnCreate = async () => null;
+  const a = bitmis(p, st, { start: day(7), end: day(9), qty: 30 });
+  await assert.rejects(p.markFis({ orders: [a.no] }, { now: NOW }), /zaman aşımı/);
+  assert.equal(calls.length, 1, 'deneme GERCEKTEN yapildi (Mikro cagrisi gitti)');
+  assert.equal(p.getWorkOrder(a.no, { now: NOW }).consumption.fis.status, 'bekliyor', 'basarisiz virman is emrini GIRILDI isaretlemez');
+});
+
+test('markFis: MIKRO_WRITE_ENABLED kapaliyken (varsayilan test ortami) sendVirman:true hic Mikro\'ya GITMEDEN reddeder, isaretlemez', async () => {
+  const { p, st } = kur(); // sahteMikro HIC cagrilmadi - writeEnabled varsayilan false
+  const a = bitmis(p, st, { start: day(7), end: day(9), qty: 30 });
+  await assert.rejects(p.markFis({ orders: [a.no] }, { now: NOW }), (e) => e.code === 'mikro-write-disabled');
+  assert.equal(p.getWorkOrder(a.no, { now: NOW }).consumption.fis.status, 'bekliyor');
+});
+
+test('markFis: TOPLU gonderimde biri BASARISIZ olursa YALNIZ o isaretlenmez, digerleri basariyla isaretlenir - hata FIRLATILMAZ, failed[] doner', async () => {
+  const { p, st } = kur();
+  const calls = sahteMikro(p, async (endpoint, body) => {
+    const kod = body.evraklar[0].satirlar[0].sth_stok_kod;
+    if (kod === 'HM617.YU18.00') throw new Error('Nİ002.001\'in hammaddesi reddedildi (test)');
+    return { Data: { list: [{ evrakno_seri: 'CNCT', evrakno_sira: '7' }] } };
+  });
+  p.materialDepot.reserveOnCreate = async () => null;
+  const a = bitmis(p, st, { start: day(7), end: day(9), qty: 30 }); // SR001.013, HM614.YU23.00 -> BASARILI
+  const b = bitmis(p, st, { stock: 'Nİ002.001', machine: 'CNC-03', start: day(7), end: day(10), qty: 20 }); // HM617.YU18.00 -> BASARISIZ
+  const r = await p.markFis({ orders: [a.no, b.no] }, { now: NOW });
+  assert.equal(calls.length, 2, 'iki is emri de DENENDI, biri basarisiz oldu diye digeri atlanmadi');
+  assert.deepEqual([r.marked, r.failed.length, r.failed[0].no], [1, 1, b.no]);
+  assert.match(r.failed[0].error, /reddedildi/);
+  assert.deepEqual(
+    [p.getWorkOrder(a.no, { now: NOW }).consumption.fis.status, p.getWorkOrder(b.no, { now: NOW }).consumption.fis.status],
+    ['girildi', 'bekliyor'],
+    'basarili (a) girildi isaretlendi, basarisiz (b) pending kaldi - admin "Girildi…"yi b icin TEKRAR deneyebilir',
+  );
+});
+
+test('markFis: hammadde yazili degilse (sendVirman varsayilan true) Mikro\'ya HIC GIDILMEDEN "no-material" hatasi verir', async () => {
+  const { p, st } = kur();
+  const calls = sahteMikro(p);
+  p.materialDepot.reserveOnCreate = async () => null;
+  const a = bitmis(p, st, { start: day(7), end: day(9), qty: 30 });
+  p.db.updateWorkOrder(a.no, { material: null, used_material: null }, { now: NOW }); // hammadde hic yazili degil (eski/eksik kayit)
+  await assert.rejects(p.markFis({ orders: [a.no] }, { now: NOW }), (e) => e.code === 'no-material');
+  assert.equal(calls.length, 0, 'hammadde eksikse Mikro\'ya hic istek gitmez');
+});
+
+test('markFis: sendVirman:false ELLE zaten "Virman fişi kes (Mikro)…" ile gonderilmis bir is emri icin Mikro\'ya HIC GITMEDEN yalniz isaretler', async () => {
+  const { p, st } = kur();
+  const calls = sahteMikro(p); // yazma ACIK ve basarili olurdu - ama sendVirman:false hic cagirmamali
+  p.materialDepot.reserveOnCreate = async () => null;
+  const a = bitmis(p, st, { start: day(7), end: day(9), qty: 30 });
+  const r = await p.markFis({ orders: [a.no], sendVirman: false, docNo: 'ELLE-GIRILDI-1' }, { now: NOW });
+  assert.deepEqual(r, { marked: 1, kg: 1.17 }, 'eski kisiti olmayan [marked,kg] sekli, failed alani YOK');
+  assert.equal(calls.length, 0, 'virman fisini zaten elle gonderdigini soyleyen admin icin Mikro\'ya IKINCI bir istek gitmemeli');
+  assert.equal(p.getWorkOrder(a.no, { now: NOW }).consumption.fis.docNo, 'ELLE-GIRILDI-1');
+});
+
+test('sarfiyat gizleme: iş emri KAYDI SİLİNMEZ, yalnız rapordan/toplamlardan çıkar; yalnız fişi bekleyen gizlenebilir; geri getirilebilir', async () => {
   const { p, st } = kur();
   const a = bitmis(p, st, { start: day(7), end: day(9), qty: 30 }); // 1,17 kg, fisi bekliyor
   const b = bitmis(p, st, { stock: 'Nİ002.001', machine: 'CNC-03', start: day(7), end: day(10), qty: 20 }); // 2,13 kg
-  p.markFis({ orders: [b.no] }, { now: NOW }); // b'nin fisi zaten girildi
+  await p.markFis({ orders: [b.no], sendVirman: false }, { now: NOW }); // b'nin fisi zaten girildi
 
   assert.throws(() => p.hideConsumption({ orders: [] }), /1–200/);
   assert.throws(() => p.hideConsumption({ orders: ['2026999999'] }), (e) => e.status === 404);
@@ -214,11 +716,11 @@ test('sarfiyat gizleme: iş emri KAYDI SİLİNMEZ, yalnız rapordan/toplamlardan
   assert.equal(p.materialConsumption({ from: '2026-10-12', to: '2026-10-12', now: NOW }).rows.length, 2, 'geri getirilince normal listede tekrar gorunur');
 });
 
-test('CSV: Excel uyumlu (BOM, sep=;, ondalik virgul), is emri bazli ve hammadde bazli', () => {
+test('CSV: Excel uyumlu (BOM, sep=;, ondalik virgul), is emri bazli ve hammadde bazli', async () => {
   const { p, st } = kur();
   bitmis(p, st, { start: day(7), end: day(9), qty: 30, used: 'HM614.YU23.00' });
   bitmis(p, st, { stock: 'Nİ002.001', machine: 'CNC-03', start: day(7), end: day(10), qty: 20 });
-  p.markFis({ orders: [p.listWorkOrders({ status: 'bitti' }).items.find((w) => w.stockCode === 'SR001.013').no], docNo: 'SF-1' }, { now: NOW });
+  await p.markFis({ orders: [p.listWorkOrders({ status: 'bitti' }).items.find((w) => w.stockCode === 'SR001.013').no], docNo: 'SF-1', sendVirman: false }, { now: NOW });
 
   const is = p.materialCsv({ from: '2026-10-12', to: '2026-10-12', now: NOW }, 'is-emri');
   assert.equal(is.filename, 'sarfiyat-is-emirleri-2026-10-12_2026-10-12.csv');
@@ -236,7 +738,8 @@ test('CSV: Excel uyumlu (BOM, sep=;, ondalik virgul), is emri bazli ve hammadde 
   assert.match(h.text, /HM617.YU18.00;1;20;2,13;/);
 });
 
-test('serbest stok (F, uctan uca): stok ice al -> baslat (duser) -> bitir fissiz (hala duser) -> fis isaretle (geri doner) -> geri al (yine duser)', () => {
+test('depo stogu (F): "serbest" artik DOGRUDAN Mikro\'daki guncel stoktur - acik rezervasyon ve fis-girilmemis tuketim artik CIKARILMAZ ' +
+  '(2026-12-14, kullanici "Girildi tusu hic kullanilmadi" dedi: eski cikarma gercek fis zaten girilmis stoktan ikinci kez dusuyordu)', async () => {
   const { p, st } = kur();
   // Yalniz MERKEZ (depotNo:1) sayilir (2026-12-01, kullanici karari: GECICI depo hammadde icin degil, bitmis
   // urun akisinin kendi deposu - bkz. planning.js#materialStock doc-comment); eskiden MERKEZ(150)+GECICI(50)=200
@@ -246,21 +749,21 @@ test('serbest stok (F, uctan uca): stok ice al -> baslat (duser) -> bitir fissiz
   ], { depotNos: [1], now: NOW });
 
   const bos = p.materialStock({ now: NOW });
-  assert.deepEqual(bos.rows, [{ materialKey: materialKey('HM614.YU23.00'), name: 'Pirinç çubuk', stockKg: 200, reservedKg: 0, unenteredKg: 0, freeKg: 200 }]);
+  assert.deepEqual(bos.rows, [{ materialKey: materialKey('HM614.YU23.00'), name: 'Pirinç çubuk', stockKg: 200, stockCodes: ['HM614.YU23.00'], freeKg: 200 }]);
 
   const w = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 100, machineId: 'CNC-01' }, { now: NOW });
   p.startWorkOrder(w.no, { startAt: day(7) }, { now: NOW });
-  assert.equal(p.materialStock({ now: NOW }).rows[0].freeKg, 196.1, '200 - 100 x 0,039 (ayrildi)');
+  assert.equal(p.materialStock({ now: NOW }).rows[0].freeKg, 200, 'uretime baslamak artik stoktan hic dusmuyor');
 
   st.events.push(ev('CNC-01', day(7, 30), 100));
   p.finishWorkOrder(w.no, { endAt: day(8) }, { now: NOW });
-  assert.equal(p.materialStock({ now: NOW }).rows[0].freeKg, 196.1, 'bitti ama fis girilmedi: hala dusuk (girilmemisKg uzerinden)');
+  assert.equal(p.materialStock({ now: NOW }).rows[0].freeKg, 200, 'bitti, fis Mikro\'ya GIRILMEDI (girildi tusu hic kullanilmiyor) - yine de dusmuyor');
 
-  p.markFis({ orders: [w.no] }, { now: NOW });
-  assert.equal(p.materialStock({ now: NOW }).rows[0].freeKg, 200, 'fis Mikro\'ya girildi: bir sonraki Mikro goruntusu dusecegi icin bizim tarafta artik dusulmez');
+  await p.markFis({ orders: [w.no], sendVirman: false }, { now: NOW });
+  assert.equal(p.materialStock({ now: NOW }).rows[0].freeKg, 200, 'fis isaretlemek de etkilemiyor (artik hicbir rezervasyon/fis durumu bu sayiyi degistirmiyor)');
 
   p.clearFis({ orders: [w.no] }, { now: NOW });
-  assert.equal(p.materialStock({ now: NOW }).rows[0].freeKg, 196.1, 'fis geri alinirsa dusme yeniden baslar');
+  assert.equal(p.materialStock({ now: NOW }).rows[0].freeKg, 200, 'geri alinca da degismez - tek kaynak Mikro\'daki stok');
 });
 
 test('HTTP: ihtiyac, sarfiyat (json ve csv), fis isaretle ve geri al', async () => {
@@ -291,9 +794,9 @@ test('HTTP: ihtiyac, sarfiyat (json ve csv), fis isaretle ve geri al', async () 
     assert.match(csv.headers.get('content-disposition'), /hammadde-sarfiyat-2026-10-12_2026-10-12\.csv/);
     assert.match(await csv.text(), /HM614.YU23.00;1;30;1,17;/);
 
-    assert.equal((await j('/api/planning/material/fis', 'POST', { orders: [w.no], docNo: 'SF-9' })).json.kg, 1.17);
-    assert.equal((await j('/api/planning/material/fis', 'POST', { orders: [w.no] })).json.code, 'fis-exists');
-    assert.equal((await j('/api/planning/material/fis', 'POST', { orders: 'x' })).status, 400);
+    assert.equal((await j('/api/planning/material/fis', 'POST', { orders: [w.no], docNo: 'SF-9', sendVirman: false })).json.kg, 1.17);
+    assert.equal((await j('/api/planning/material/fis', 'POST', { orders: [w.no], sendVirman: false })).json.code, 'fis-exists');
+    assert.equal((await j('/api/planning/material/fis', 'POST', { orders: 'x', sendVirman: false })).status, 400);
     assert.equal((await j('/api/planning/material/fis/undo', 'POST', { orders: [w.no] })).json.cleared, 1);
     assert.equal((await j(`/api/planning/work-orders/${w.no}`)).json.consumption.fis.status, 'bekliyor');
 
@@ -303,6 +806,11 @@ test('HTTP: ihtiyac, sarfiyat (json ve csv), fis isaretle ve geri al', async () 
     assert.equal((await j(`/api/planning/work-orders/${w.no}`)).json.status, 'bitti', 'is emri KAYDI silinmedi');
     assert.equal((await j('/api/planning/material/consumption/unhide', 'POST', { orders: [w.no] })).json.unhidden, 1);
     assert.equal((await j(`/api/planning/material/consumption${q}`)).json.rows.length, 1, 'geri getirilince tekrar goruluyor');
+
+    const cu = await j(`/api/planning/material/catch-up?cutoffMs=${day(0)}`);
+    assert.equal(cu.status, 200);
+    assert.deepEqual(cu.json.rows.map((x) => [x.no, x.sinceCutoffQty, x.spansCutoff]), [[w.no, 30, false]], 'cutoff is emrinden once -> TAM adet, is emri sayimdan sonra basladigi icin spansCutoff=false');
+    assert.equal((await j('/api/planning/material/catch-up?cutoffMs=abc')).status, 400, 'gecersiz cutoffMs reddedilir');
   } finally {
     await new Promise((r) => srv.close(r));
     p.close();

@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { Planning } from './planning.js';
 import { createPlanningRoutes } from './routes.js';
-import { splitByShift, orderSegments, summarize, matrixRows, productRows, applyExtraProcessCorrection, ABSURD_EFFICIENCY, EXTRA_PROCESS_DIVISOR } from './efficiency.js';
+import { splitByShift, orderSegments, summarize, matrixRows, productRows, productDayRows, applyExtraProcessCorrection, ABSURD_EFFICIENCY, EXTRA_PROCESS_DIVISOR } from './efficiency.js';
 import { excludePauses } from './progress.js';
 
 const day = (h, m = 0, s = 0, d = 12) => new Date(2026, 9, d, h, m, s).getTime();
@@ -148,6 +148,28 @@ test('matris: atanmamis sure (vardiya - ayrilan); urun satiri: planlanan / olcul
   assert.equal(productRows(az)[0].suggestion, null, 'az sure/adetten oneri cikmaz');
 });
 
+test('urun x gun (cevrim karsilastirma): planlanan/olculen cevrim gun gun kirilir; farkli urun/gun ayri satir, tarihe ve stok koduna gore siralanir', () => {
+  const s1 = orderSegments({ wo: wo(), from: day(7), to: day(13), events: [ev(day(10), 600, { cycleSec: 20 })], spans: [] });
+  const s2 = orderSegments({
+    wo: wo({ no: '2026000002', stockCode: 'NI002.001', productName: 'TEST2' }),
+    from: day(7, 0, 0, 13), to: day(13, 0, 0, 13), events: [ev(day(10, 0, 0, 13), 300, { cycleSec: 40, machineId: 'CNC-01' })], spans: [],
+  });
+  const rows = productDayRows([...s1, ...s2]);
+  assert.equal(rows.length, 2, 'iki ayri (tarih, stok kodu) cifti');
+  assert.deepEqual(rows.map((r) => `${r.date}|${r.stockCode}`), ['2026-10-12|SR001.013', '2026-10-13|NI002.001'], 'tarih artan sirada');
+  const r1 = rows.find((r) => r.stockCode === 'SR001.013');
+  assert.deepEqual([r1.qty, r1.plannedSec, r1.measuredCycleSec, r1.productName], [600, 30, 20, 'TEST']);
+  const r2 = rows.find((r) => r.stockCode === 'NI002.001');
+  assert.deepEqual([r2.qty, r2.plannedSec, r2.measuredCycleSec, r2.productName], [300, 30, 40, 'TEST2']);
+
+  const sameDay = orderSegments({
+    wo: wo({ no: '2026000002', stockCode: 'NI002.001', productName: 'TEST2' }),
+    from: day(7), to: day(13), events: [ev(day(11), 50, { cycleSec: 12 })], spans: [],
+  });
+  const both = productDayRows([...s1, ...sameDay]);
+  assert.deepEqual(both.map((r) => r.stockCode), ['NI002.001', 'SR001.013'], 'ayni tarihte stok koduna gore alfabetik');
+});
+
 /** `applyExtraProcessCorrection` icin ham segment (orderSegments ciktisinin alt kumesi, dogrudan kurulur). */
 const rawSeg = (stockCode, plannedSec, qty, allottedSec, o = {}) => ({
   stockCode, plannedSec, earnedSec: plannedSec == null ? null : qty * plannedSec, allottedSec, qty,
@@ -279,6 +301,43 @@ test('verimlilik CSV: stockCode query parametresi efficiencyCsv\'ye de gecer (gu
   const { text } = p.efficiencyCsv({ from: '2026-10-12', to: '2026-10-12', stockCode: 'SR001.013' }, 'gunluk');
   assert.ok(text.includes('SR001.013'));
   assert.ok(!text.includes('Nİ002.001'), 'diger urunun satiri CSVde yok');
+});
+
+test('cevrim karsilastirma raporu: stockCodes bos ise TUM urunler (gun-bazli secim icin kaynak) ama gun kirilimi hesaplanmaz; stockCodes verilince ikisi de o urunlere daralir', () => {
+  const { p, st } = kur();
+  uretim(p, st);
+  const all = p.cycleCompareReport({ from: '2026-10-12', to: '2026-10-12', now: NOW });
+  assert.deepEqual(all.stockCodes, []);
+  assert.equal(all.products.length, 2, 'SR001.013 + Nİ002.001');
+  assert.deepEqual(all.days, [], 'urun secilmeden gun kirilimi BOSUNA hesaplanmaz');
+
+  const r = p.cycleCompareReport({ from: '2026-10-12', to: '2026-10-12', stockCodes: ['SR001.013'], now: NOW });
+  assert.deepEqual(r.stockCodes, ['SR001.013']);
+  assert.deepEqual(r.products.map((x) => x.stockCode), ['SR001.013']);
+  assert.ok(r.days.length > 0 && r.days.every((d) => d.stockCode === 'SR001.013'));
+
+  const iki = p.cycleCompareReport({ from: '2026-10-12', to: '2026-10-12', stockCodes: ['SR001.013', ' Nİ002.001 ', ''], now: NOW });
+  assert.deepEqual(new Set(iki.stockCodes), new Set(['SR001.013', 'Nİ002.001']), 'bosluklar kirpilir, bos deger atilir');
+  assert.equal(iki.products.length, 2);
+
+  const bos = p.cycleCompareReport({ from: '2026-10-12', to: '2026-10-12', stockCodes: ['HICOLMAYANKOD'], now: NOW });
+  assert.deepEqual([bos.products, bos.days], [[], []], 'eslesen urun yoksa bos (hatali degil)');
+});
+
+test('cevrim karsilastirma CSV: urun ve gun gorunumu, Excel uyumlu (BOM, sep=;, ondalik virgul), fark (sn) ve fark (%) dogru isaretli', () => {
+  const { p, st } = kur();
+  uretim(p, st);
+  const u = p.cycleCompareCsv({ from: '2026-10-12', to: '2026-10-12' }, 'urun');
+  assert.equal(u.filename, 'cevrim-karsilastirma-urun-2026-10-12_2026-10-12.csv');
+  const ulines = u.text.split('\r\n');
+  assert.equal(ulines[0], '﻿sep=;');
+  assert.match(ulines[1], /^Stok kodu;Ürün;Adet;Planlanan çevrim \(sn\);Ölçülen çevrim \(sn\);Fark \(sn\);Fark \(%\)/);
+  assert.match(ulines.find((l) => l.startsWith('SR001.013')), /^SR001\.013;TEST SOMUN A;1000;27;24;-3;-11,1/, 'olculen (24) planlanandan (27) kisa: fark negatif');
+
+  const g = p.cycleCompareCsv({ from: '2026-10-12', to: '2026-10-12', stockCodes: ['SR001.013'] }, 'gun');
+  assert.equal(g.filename, 'cevrim-karsilastirma-gun-2026-10-12_2026-10-12.csv');
+  assert.match(g.text.split('\r\n')[1], /^Tarih;Stok kodu;Ürün;Adet;Planlanan çevrim \(sn\);Ölçülen çevrim \(sn\);Fark \(sn\);Fark \(%\)/);
+  assert.match(g.text, /2026-10-12;SR001\.013;TEST SOMUN A;1000;27;24;-3;-11,1/);
 });
 
 test('verimlilik raporu: "Urun degisikligi" (D1) durusu allottedSec\'ten cikarilir ve uyari verilir; baska kod etkilemez', () => {
@@ -459,6 +518,19 @@ test('HTTP: verimlilik ve durus raporu (json ve csv), gecersiz tarih 400, bilinm
     assert.match(csv.headers.get('content-disposition'), /uretim-karti-gunluk-2020-01-01_2020-01-02\.csv/, 'bilinmeyen gorunum gunluk olur');
     const d = await fetch(`${base}/api/planning/downtime-report.csv${gecmis}&view=durus-kod-gun`);
     assert.match(d.headers.get('content-disposition'), /durus-kod-gun-2020-01-01_2020-01-02\.csv/);
+
+    const cc = await j('/api/planning/cycle-compare?from=2026-10-12&to=2026-10-12&stockCodes=SR001.013,Nİ002.001');
+    assert.deepEqual(new Set(cc.json.stockCodes), new Set(['SR001.013', 'Nİ002.001']), 'virgulle ayrilmis liste rotadan gecer');
+    assert.equal(cc.json.products.length, 2);
+    assert.equal((await j('/api/planning/cycle-compare?from=abc')).status, 400, 'ayni #dayRange dogrulamasi gecerli');
+    const ccCsv = await fetch(`${base}/api/planning/cycle-compare.csv${gecmis}&view=gun`);
+    assert.equal(ccCsv.status, 200);
+    // UTF-16LE + BOM (2026-12-11, bkz. routes.js#sendCsvUtf16): Excel'in CSV'yi cift tiklayip acarken UTF-8 BOM'u
+    // guvenilir tanimamasi yuzunden bulunan gercek bir mojibake'in duzeltmesi. `.text()` HER ZAMAN UTF-8 cozer
+    // (Fetch spesifikasyonu), bu yuzden ham baytlar elle UTF-16LE'ye cevrilir.
+    assert.equal(ccCsv.headers.get('content-type'), 'text/csv; charset=utf-16le');
+    assert.match(ccCsv.headers.get('content-disposition'), /cevrim-karsilastirma-gun-2020-01-01_2020-01-02\.csv/);
+    assert.match(Buffer.from(await ccCsv.arrayBuffer()).toString('utf16le'), /^﻿sep=;/, 'UTF-16LE BOM + sep=;');
   } finally {
     await new Promise((r) => srv.close(r));
     p.close();

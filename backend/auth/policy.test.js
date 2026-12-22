@@ -122,7 +122,7 @@ test('ekran: is emirleri - HER ZAMAN salt okunur, hic yazma rotasi yok', () => {
   ]) assert.equal(K(m, p), 'admin', `${m} ${p}`);
 });
 
-test('ekran: siparis fisi (atolye malzeme/takim talebi) - olustur/duzenle/durum role\'e; silme kayitsiz -> admin', () => {
+test('ekran: satin alma fisi (atolye malzeme/takim talebi, ekran id\'si siparisfisi) - olustur/duzenle/durum role\'e; silme kayitsiz -> admin', () => {
   S('GET', '/api/planning/supply-requests', 'siparisfisi', 'read');
   S('POST', '/api/planning/supply-requests', 'siparisfisi', 'write');
   S('GET', '/api/planning/supply-requests/5', 'siparisfisi', 'read');
@@ -150,14 +150,14 @@ test('ekran: ilk onay raporu - okuma herkese, usta numara ALABILIR; duzelt/sil/t
   ]) assert.equal(K(m, p), 'admin', `${m} ${p}`);
 });
 
-test('ekran: GKK kalite raporu PDF\'leri (rapor numarasina gore) - okuma herkese; ekleme (klasorden ve elle) + klasor ayari/esleme "gkk" yazanlara acik (2026-11-25/12-03, kalite rolu); kaldirma yonetici', () => {
+test('ekran: GKK kalite raporu PDF\'leri (rapor numarasina gore) - okuma herkese; ekleme (klasorden ve elle) + klasor ayari/esleme + kaldirma "gkk" yazanlara acik (2026-11-25/12-03/12-09, kalite rolu)', () => {
   S('GET', '/api/planning/gkk/5/files', 'gkk', 'read');
   S('POST', '/api/planning/gkk/5/files', 'gkk', 'write');
   S('GET', '/api/planning/gkk-files/5', 'gkk', 'read');
+  S('DELETE', '/api/planning/gkk-files/5', 'gkk', 'write');
   S('GET', '/api/planning/gkk-folder', 'gkk', 'write');
   S('PUT', '/api/planning/gkk-folder/dir', 'gkk', 'write');
   S('POST', '/api/planning/gkk-folder/match', 'gkk', 'write');
-  assert.equal(K('DELETE', '/api/planning/gkk-files/5'), 'admin');
 });
 
 test('ekran: GKK kalite kontrol onayi (EYS.FR.006, dijital) - okuma herkese, kaydetme "gkk" yazanlara acik', () => {
@@ -175,7 +175,7 @@ test('ekran: takim ve pens takip (EYS.LS.026) - okuma/ekleme/duzenleme role\'e; 
   for (const [m, p] of [['DELETE', '/api/planning/tool-items/5'], ['POST', '/api/planning/tool-items/import']]) assert.equal(K(m, p), 'admin', `${m} ${p}`);
 });
 
-test('ekran: bakim (EYS.FR.016 + Bakim Sicil Kartlari) - genel gorunum okuma + tik/log yazma role\'e; tip/kalem/makine CRUD, Excel iceri aktarma, log silme ve otomatik tik anahtari kayitsiz -> admin', () => {
+test('ekran: bakim (EYS.FR.016 + Bakim Sicil Kartlari) - genel gorunum okuma + tik/log yazma role\'e; tip/kalem/makine CRUD, Excel iceri aktarma, log silme, otomatik tik anahtari ve vardiya kadrosu kayitsiz -> admin', () => {
   S('GET', '/api/planning/maintenance', 'bakim', 'read');
   S('GET', '/api/planning/maintenance/assets/5/logs', 'bakim', 'read');
   S('POST', '/api/planning/maintenance/assets/5/logs', 'bakim', 'write');
@@ -187,6 +187,7 @@ test('ekran: bakim (EYS.FR.016 + Bakim Sicil Kartlari) - genel gorunum okuma + t
     ['POST', '/api/planning/maintenance/assets'], ['PUT', '/api/planning/maintenance/assets/5'], ['DELETE', '/api/planning/maintenance/assets/5'],
     ['DELETE', '/api/planning/maintenance/logs/5'],
     ['GET', '/api/planning/maintenance/auto-tick'], ['PUT', '/api/planning/maintenance/auto-tick'],
+    ['GET', '/api/planning/maintenance/shift-roster'], ['PUT', '/api/planning/maintenance/shift-roster'],
   ]) assert.equal(K(m, p), 'admin', `${m} ${p}`);
 });
 
@@ -199,6 +200,7 @@ test('ekran: yeni siparisler (mail/PDF taslak) - taslak okuma/olusturma/karar ro
   S('PUT', '/api/planning/incoming-orders/lines/5', 'yenisiparis', 'write');
   S('POST', '/api/planning/incoming-orders/lines/5/approve', 'yenisiparis', 'write');
   S('POST', '/api/planning/incoming-orders/lines/5/reject', 'yenisiparis', 'write');
+  S('POST', '/api/planning/incoming-orders/5/approve-matched', 'yenisiparis', 'write');
   for (const [m, p] of [
     ['GET', '/api/planning/incoming-orders/mikro/customers'], ['GET', '/api/planning/incoming-orders/lines/5/mikro-customer'],
     ['POST', '/api/planning/incoming-orders/lines/5/mikro-preview'], ['POST', '/api/planning/incoming-orders/lines/5/mikro-send'],
@@ -297,9 +299,19 @@ test('ekran: urun kartlari / siparisler / hammadde / verimlilik / cizelgeleme / 
   S('DELETE', '/api/planning/material/stock-count/5', 'hammadde', 'write');
   S('PUT', '/api/planning/material/stock-count/lines/5', 'hammadde', 'write');
   S('POST', '/api/planning/material/mikro/virman-send', 'hammadde', 'write');
+  S('POST', '/api/planning/material/catch-up/virman-send', 'hammadde', 'write');
+  S('POST', '/api/planning/material/catch-up/merge-cutoff', 'hammadde', 'write');
+  S('GET', '/api/planning/material/catch-up/reconcile', 'hammadde', 'read'); // material/* joker izniyle (satır 226)
+  S('POST', '/api/planning/material/catch-up/reconcile', 'hammadde', 'write');
   S('GET', '/api/planning/efficiency', 'verimlilik', 'read');
   S('GET', '/api/planning/efficiency.csv', 'verimlilik', 'read');
   S('GET', '/api/planning/downtime-report', 'verimlilik', 'read');
+  S('GET', '/api/planning/cycle-compare', 'cevrimkarsilastirma', 'read');
+  S('GET', '/api/planning/cycle-compare.csv', 'cevrimkarsilastirma', 'read');
+  S('GET', '/api/planning/scrap-report', 'hurdaanalizi', 'read');
+  S('GET', '/api/planning/scrap-report.csv', 'hurdaanalizi', 'read');
+  S('GET', '/api/planning/scrap-quantities', 'hurdaanalizi', 'read');
+  S('GET', '/api/planning/scrap-quantities.csv', 'hurdaanalizi', 'read');
   S('POST', '/api/planning/schedule/suggest', 'cizelgeleme', 'read');
   S('POST', '/api/planning/schedule/apply', 'cizelgeleme', 'write');
   S('GET', '/api/planning/price-studies', 'fiyat', 'read');

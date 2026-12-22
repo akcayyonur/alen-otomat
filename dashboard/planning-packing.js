@@ -8,7 +8,7 @@
  */
 import { escapeHtml } from './format.js';
 import { api, post } from './lib-common.js';
-import { cellText, fmtNum, dateTimeText, rememberedPerson, rememberPerson, truncCell } from './planning-common.js';
+import { cellText, fmtNum, dateTimeText, rememberedPerson, rememberPerson, truncCell, debounce } from './planning-common.js';
 import { openFormDialog } from './auth-view.js';
 import { openCrateCard, crateStateChip, stepsCell } from './planning-card.js';
 import { openMeasureSheet } from './planning-measure.js';
@@ -45,11 +45,12 @@ export async function renderPacking(host) {
 async function renderCrates(host) {
   const token = Symbol('packing');
   host.__packToken = token;
-  const st = { state: 'kapali', items: [], total: 0, seq: 0 };
+  const st = { q: '', state: 'kapali', items: [], total: 0, seq: 0 };
   host.innerHTML =
     '<p class="hint">Kasayla gelen <b>ürün tanıtım kartındaki KART NO</b>\'yu listede bulun, paketlenen <b>kesin adedi</b> girin. "Sayılan" tezgah sayacından hesaplanan tahmindir; fark gizlenmez. ' +
     '<b>Kartta ÜRÜN RET tikli kasalar paketlemeye gitmez</b> (tekrar işleme ya da hurdaya ayrılır): bu listede çıkmaz, "Ret edilenler"de görünür.</p>' +
-    '<div class="pl-bar"><div class="seg" role="group" aria-label="Kasa durumu" data-role="filters"></div>' +
+    '<div class="pl-bar"><input type="search" class="pl-search" data-role="q" placeholder="Kart no ile ara (K000012 ya da 12 - her durumda bulur, ret/iptal dahil)…" aria-label="Kart no ara" autocomplete="off">' +
+    '<div class="seg" role="group" aria-label="Kasa durumu" data-role="filters"></div>' +
     '<label class="fld-inline">Paketleyen kişi <input data-role="person" maxlength="60" autocomplete="off" placeholder="isteğe bağlı"></label></div>' +
     '<p class="notice" data-role="msg" hidden></p><p class="hint" data-role="count"></p>' +
     '<div class="table-wrap table-wrap-tall" data-role="list"></div>';
@@ -57,13 +58,17 @@ async function renderCrates(host) {
   $('person').value = rememberedPerson();
 
   function drawFilters() {
-    $('filters').innerHTML = FILTERS.map((f) => `<button type="button" data-filter="${f.key}" aria-pressed="${f.key === st.state}"${f.key === st.state ? ' class="is-on"' : ''}>${escapeHtml(f.label)}</button>`).join('');
+    // kart no ile ararken durum suzgeci GORMEZDEN GELINIR (backend tarafinda da oyle): dugmeler devre disi,
+    // arama kutusu temizlenince normal filtreli gorunume doner.
+    $('filters').innerHTML = FILTERS.map((f) =>
+      `<button type="button" data-filter="${f.key}" aria-pressed="${f.key === st.state}"${f.key === st.state && !st.q ? ' class="is-on"' : ''}${st.q ? ' disabled' : ''}>${escapeHtml(f.label)}</button>`).join('');
   }
 
   function draw() {
     $('count').textContent = st.total === 0
-      ? (st.state === 'kapali' ? 'Paketleme bekleyen kasa yok.' : st.state === 'ret' ? 'Ret edilen kasa yok.' : 'Kasa yok.')
-      : `${fmtNum(st.total)} kasa${st.items.length < st.total ? ` (ilk ${fmtNum(st.items.length)} gösteriliyor)` : ''}`;
+      ? (st.q ? `"${st.q}" numaralı kasa yok.` : st.state === 'kapali' ? 'Paketleme bekleyen kasa yok.' : st.state === 'ret' ? 'Ret edilen kasa yok.' : 'Kasa yok.')
+      : st.q ? `${fmtNum(st.total)} kasa bulundu (durumdan bağımsız arama)`
+        : `${fmtNum(st.total)} kasa${st.items.length < st.total ? ` (ilk ${fmtNum(st.items.length)} gösteriliyor)` : ''}`;
     $('list').innerHTML = st.items.length === 0 ? '' :
       '<table class="tbl tbl-pl"><thead><tr><th>Kart no</th><th>İş emri</th><th>Ürün</th><th>Tezgah</th><th>Kart basıldı</th><th class="num">Sayılan (tahmin)</th><th>Paketlenen (kesin)</th><th class="num">Fark</th><th>İşlem</th><th>Durum</th><th></th></tr></thead><tbody>' +
       st.items.map((k) => {
@@ -85,7 +90,7 @@ async function renderCrates(host) {
   async function load() {
     const my = ++st.seq;
     try {
-      const r = await api(`/api/planning/crates?${new URLSearchParams({ state: st.state, limit: 100 })}`);
+      const r = await api(`/api/planning/crates?${new URLSearchParams({ q: st.q, state: st.state, limit: 100 })}`);
       if (my !== st.seq) return;
       st.total = r.total;
       st.items = r.items;
@@ -102,8 +107,11 @@ async function renderCrates(host) {
     el.hidden = false;
   }
 
+  const search = debounce((value) => { st.q = value.trim(); load(); }, 250);
+  host.oninput = (ev) => { if (ev.target.dataset?.role === 'q') search(ev.target.value); };
+
   host.onclick = async (ev) => {
-    const filter = ev.target.closest('[data-filter]')?.dataset.filter;
+    const filter = ev.target.closest('[data-filter]:not([disabled])')?.dataset.filter;
     if (filter) { st.state = filter; await load(); return; }
     const btn = ev.target.closest('[data-act]');
     const row = btn?.closest('tr[data-id]');

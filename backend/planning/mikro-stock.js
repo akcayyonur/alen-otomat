@@ -104,6 +104,21 @@ function noteOf(v) {
 }
 
 /**
+ * `sth_belge_no` (resmi "Tablo Alan Yapıları", `dbo.belgeno_str`, "Hareket Belge No") — Mikro'nun KENDİ stok
+ * hareketi ekranındaki (Depolar Arası Sevk Fişi / Stok Virman Fişi) "Belge No" alanı: `sip_belgeno`'nun
+ * (`mikro-order.js`, müşterinin PO numarasını taşır) STOK_HAREKETLERI karşılığı — Mikro'nun OTOMATİK
+ * numaraladığı `sth_evrakno_seri`/`sth_evrakno_sira`'dan AYRI, serbest metin bir referans alanı.
+ * 2026-12-21, kullanıcı isteği: buraya o fişin kesildiği İŞ EMRİ NUMARASI yazılır — böylece Mikro'dan
+ * bakılırken bir sarfiyatın hangi iş emrinden geldiği görülebilir. GERÇEK Mikro'ya karşı HENÜZ DENENMEDİ
+ * (alan resmi olarak var, ama bu projede ilk kez kullanılıyor).
+ */
+function belgeNoOf(v) {
+  const s = String(v ?? '').trim();
+  if (s.length > 40) throw new PlanningError('Mikro belge no en fazla 40 karakter olabilir.', 400, 'bad-belge-no');
+  return s || null;
+}
+
+/**
  * DahiliStokHareketKaydetV2'nin bir tek satırı (ortak alanlar; evraktip/tip/cins çağıran ekler). `miktar`: hammaddede kg, bitmiş üründe adet.
  *
  * `sth_tutar: 0`, `sth_miktar2` (= miktar), `sth_birim_pntr: '1'` ARTIK AÇIKÇA gönderiliyor (2026-11-04, SR040.013
@@ -121,8 +136,8 @@ function noteOf(v) {
  * tanım listesi evrak tipine/yönüne göre ayrı tutuluyor) — yalnız GİRİŞ için boş gönderiliyor, ÇIKAN/TRANSFER
  * kanıtlanmış "CNCT"yi korur (kendi yazdığımız kayıtları ayırt etmeye yarıyor).
  */
-function baseSatir({ stockCode, miktar, cikisDepoNo, girisDepoNo, now, evrakSeri = EVRAK_SERI }) {
-  return {
+function baseSatir({ stockCode, miktar, cikisDepoNo, girisDepoNo, now, evrakSeri = EVRAK_SERI, belgeNo }) {
+  const satir = {
     sth_stok_kod: stockCode,
     sth_miktar: miktar,
     sth_miktar2: miktar,
@@ -133,6 +148,8 @@ function baseSatir({ stockCode, miktar, cikisDepoNo, girisDepoNo, now, evrakSeri
     sth_evrakno_seri: evrakSeri,
     sth_tarih: isoDate(now),
   };
+  if (belgeNo) satir.sth_belge_no = belgeNo;
+  return satir;
 }
 
 /** `evraklar[]` sarmalayıcısı: `evrak_aciklamalari` EVRAK düzeyinde (satırın İÇİNDE değil) — dokümandaki örnek gövdeyle birebir. */
@@ -182,11 +199,11 @@ export class MikroStock {
    * (2026-10-29, 1 kg, yönetici onayıyla) yine de 400 (boş hata mesajıyla) reddedildi — tip/cins kombinasyonu
    * DOĞRU görünüyor, şüpheli olan eksik bir zorunlu alan (`sth_tutar`, aşağıya bakın).
    */
-  previewTransfer({ fromDepotNo, toDepotNo, stockCode, kg, note } = {}, { now = Date.now() } = {}) {
+  previewTransfer({ fromDepotNo, toDepotNo, stockCode, kg, note, belgeNo } = {}, { now = Date.now() } = {}) {
     const from = positiveInt(fromDepotNo, 'Kaynak depo');
     const to = positiveInt(toDepotNo, 'Hedef depo');
     if (from === to) throw new PlanningError('Kaynak ve hedef depo aynı olamaz.', 400, 'same-depot');
-    const satir = { ...baseSatir({ stockCode: stockCodeOf(stockCode), miktar: kgAmount(kg), cikisDepoNo: from, girisDepoNo: to, now }), sth_evraktip: 2, sth_tip: 2, sth_cins: 6 };
+    const satir = { ...baseSatir({ stockCode: stockCodeOf(stockCode), miktar: kgAmount(kg), cikisDepoNo: from, girisDepoNo: to, now, belgeNo: belgeNoOf(belgeNo) }), sth_evraktip: 2, sth_tip: 2, sth_cins: 6 };
     const body = wrapEvrak(satir, noteOf(note));
     return { kind: 'transfer', endpoint: 'DahiliStokHareketKaydetV2', body, writeEnabled: this.writeEnabled(), assumed: ['sth_tutar'] };
   }
@@ -199,11 +216,11 @@ export class MikroStock {
    * olarak doğrulandı ve mekanik olarak hammaddeyle birebir aynı, ama ürün stok kartlarının STOKLAR'daki gerçek
    * davranışı (varsa farklı bir kısıt) sahada ilk denemede görülecek.
    */
-  previewProductTransfer({ fromDepotNo, toDepotNo, stockCode, qty, note } = {}, { now = Date.now() } = {}) {
+  previewProductTransfer({ fromDepotNo, toDepotNo, stockCode, qty, note, belgeNo } = {}, { now = Date.now() } = {}) {
     const from = positiveInt(fromDepotNo, 'Kaynak depo');
     const to = positiveInt(toDepotNo, 'Hedef depo');
     if (from === to) throw new PlanningError('Kaynak ve hedef depo aynı olamaz.', 400, 'same-depot');
-    const satir = { ...baseSatir({ stockCode: stockCodeOf(stockCode), miktar: pieceCount(qty), cikisDepoNo: from, girisDepoNo: to, now }), sth_evraktip: 2, sth_tip: 2, sth_cins: 6 };
+    const satir = { ...baseSatir({ stockCode: stockCodeOf(stockCode), miktar: pieceCount(qty), cikisDepoNo: from, girisDepoNo: to, now, belgeNo: belgeNoOf(belgeNo) }), sth_evraktip: 2, sth_tip: 2, sth_cins: 6 };
     const body = wrapEvrak(satir, noteOf(note));
     return { kind: 'urun-transfer', endpoint: 'DahiliStokHareketKaydetV2', body, writeEnabled: this.writeEnabled(), assumed: ['sth_tutar'] };
   }
@@ -219,11 +236,11 @@ export class MikroStock {
    * `baseSatir`): GİREN'de evrak serisi BOŞ olmalı, bu fonksiyon da aynı kuralı uygular. `sth_tutar` (maliyet)
    * HÂLÂ doğrulanmadı (0 kabul ediliyor, "doğru" değer bu mu bilinmiyor).
    */
-  previewVirman({ depotNo, stockCode, kg, note, direction = 'cikan' } = {}, { now = Date.now() } = {}) {
+  previewVirman({ depotNo, stockCode, kg, note, direction = 'cikan', belgeNo } = {}, { now = Date.now() } = {}) {
     const dep = positiveInt(depotNo, 'Depo');
     if (direction !== 'cikan' && direction !== 'giren') throw new PlanningError('Yön "çıkan" ya da "giren" olmalı.', 400, 'bad-direction');
     // GIRIS'te evrak serisi BOS olmali (bkz. baseSatir'deki not, 2026-11-04 kok neden bulgusu); CIKAN kanitlanmis "CNCT"yi korur.
-    const satir = { ...baseSatir({ stockCode: stockCodeOf(stockCode), miktar: kgAmount(kg), cikisDepoNo: dep, girisDepoNo: dep, now, evrakSeri: direction === 'giren' ? '' : undefined }), sth_evraktip: 6, sth_tip: direction === 'cikan' ? 1 : 0, sth_cins: 3 };
+    const satir = { ...baseSatir({ stockCode: stockCodeOf(stockCode), miktar: kgAmount(kg), cikisDepoNo: dep, girisDepoNo: dep, now, evrakSeri: direction === 'giren' ? '' : undefined, belgeNo: belgeNoOf(belgeNo) }), sth_evraktip: 6, sth_tip: direction === 'cikan' ? 1 : 0, sth_cins: 3 };
     const body = wrapEvrak(satir, noteOf(note));
     return { kind: 'virman', direction, endpoint: 'DahiliStokHareketKaydetV2', body, writeEnabled: this.writeEnabled(), assumed: ['sth_tutar'] };
   }
@@ -235,11 +252,11 @@ export class MikroStock {
    * yansımayacak kalan farkı (sayım/hurda) Geçici depodan düşmek (`clearRemaining`, henüz gerçek üründe
    * denenmedi ama hammaddede 2026-10-29'da ÇIKAN yönüyle doğrulanmış AYNI mekanizma).
    */
-  previewProductVirman({ depotNo, stockCode, qty, note, direction = 'cikan' } = {}, { now = Date.now() } = {}) {
+  previewProductVirman({ depotNo, stockCode, qty, note, direction = 'cikan', belgeNo } = {}, { now = Date.now() } = {}) {
     const dep = positiveInt(depotNo, 'Depo');
     if (direction !== 'cikan' && direction !== 'giren') throw new PlanningError('Yön "çıkan" ya da "giren" olmalı.', 400, 'bad-direction');
     // GIRIS'te evrak serisi BOS olmali (bkz. baseSatir'deki not, 2026-11-04 kok neden bulgusu, SR040.013 ile GERCEK yazmayla dogrulandi).
-    const satir = { ...baseSatir({ stockCode: stockCodeOf(stockCode), miktar: pieceCount(qty), cikisDepoNo: dep, girisDepoNo: dep, now, evrakSeri: direction === 'giren' ? '' : undefined }), sth_evraktip: 6, sth_tip: direction === 'cikan' ? 1 : 0, sth_cins: 3 };
+    const satir = { ...baseSatir({ stockCode: stockCodeOf(stockCode), miktar: pieceCount(qty), cikisDepoNo: dep, girisDepoNo: dep, now, evrakSeri: direction === 'giren' ? '' : undefined, belgeNo: belgeNoOf(belgeNo) }), sth_evraktip: 6, sth_tip: direction === 'cikan' ? 1 : 0, sth_cins: 3 };
     const body = wrapEvrak(satir, noteOf(note));
     return { kind: 'urun-virman', direction, endpoint: 'DahiliStokHareketKaydetV2', body, writeEnabled: this.writeEnabled(), assumed: ['sth_tutar'] };
   }
@@ -278,7 +295,13 @@ export class MikroStock {
   previewCreateProduct({ stockCode, name, unit = 'AD', hammadde, tamBoy, makina, alisim } = {}) {
     const code = stockCodeOf(stockCode);
     const isim = (String(name ?? '').trim() || code).slice(0, 50);
-    const stok = { sto_kod: code, sto_isim: isim, sto_kisa_ismi: isim.slice(0, 20), sto_birim1_ad: unit, sto_cins: 4 };
+    // sto_kisa_ismi: GERÇEK HATA bulunup düzeltildi (2026-12-09, kullanıcı gerçek Mikro kaydında "eksik yazmış"
+    // diye bulup bildirdi) — eskiden `isim.slice(0, 20)` idi; gerçek ürün adları (Mikro'nun kendi isim alanından
+    // gelen descriptive metinler, ör. "2076628 PİRİNÇ 26,4X15,5X14,5 CW510L", 36 karakter) neredeyse HER ZAMAN
+    // 20 karakterden uzun, yani bu alan HER GERÇEK KAYITTA anlamsız bir noktada kesilip bilgi kaybediyordu
+    // ("2076628 PİRİNÇ 26,4X" gibi). Kodun kendisi (`code`, ör. "SR146.011") zaten doğası gereği kısa ve anlamlı
+    // bir kısa isim adayı — bilgi kaybeden bir kırpma yerine bu kullanılıyor artık.
+    const stok = { sto_kod: code, sto_isim: isim, sto_kisa_ismi: code, sto_birim1_ad: unit, sto_cins: 4 };
     const userTablo = {};
     if (makina != null && makina !== '') userTablo.MAKINA = String(makina);
     if (hammadde != null && hammadde !== '') userTablo.HAMMADDE = String(hammadde);

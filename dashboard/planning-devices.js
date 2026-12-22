@@ -16,6 +16,12 @@
  * `/api/planning/devices/names`/`departments`). Düzenleme penceresindeki "Benzer cihazlar (olası yedek)" bölümü
  * aynı kategori+tanım+marka+ölçüm aralığı+çözünürlük+mastar özelliğini paylaşan başka cihazları listeler —
  * kalibrasyona giden bir cihazın yerine bakılacak bir yedeği olup olmadığını görmek için.
+ *
+ * **Liste sütunlarına "Mastar özelliği" ve "Ölçüm aralığı" eklendi (2026-12-09, kullanıcı isteği):** mastarda
+ * halka mı tampon mu, ölçüm aralığında konik mi geçer/geçmez mi — ikisi de önceden yalnız düzenleme penceresinde
+ * görünüyordu, artık listede ve basılan listede de sütun. **Aynı oturumda "Bölüm" filtresindeki yinelenen kayıt
+ * (yazım farkı: boşluk/tire/büyük-küçük harf) düzeltildi** — bkz. `backend/planning/measuring-devices.js`
+ * `deptKey`/`departments`.
  */
 import { escapeHtml } from './format.js';
 import { api, post } from './lib-common.js';
@@ -50,7 +56,7 @@ const plusOneYear = (isoDateStr) => {
 /** @param {HTMLElement} host */
 export async function renderDevices(host) {
   const canEdit = canWrite('olcucihazlari');
-  const st = { q: '', active: 'aktif', calibration: '', name: '', department: '', items: [], total: 0, seq: 0 };
+  const st = { q: '', active: 'aktif', calibration: '', category: '', name: '', department: '', items: [], total: 0, seq: 0 };
   host.innerHTML =
     '<div class="pl-bar"><input type="search" class="pl-search" data-role="q" placeholder="Takip no, cihaz tanımı, seri no ara…" aria-label="Ölçüm cihazı ara">' +
     '<button type="button" class="icon-btn" data-act="filter" data-role="filter-btn">Filtre</button>' +
@@ -60,10 +66,10 @@ export async function renderDevices(host) {
     '<p class="hint" data-role="count"></p>' +
     '<div class="table-wrap table-wrap-tall" data-role="list"></div>';
   const $ = (r) => host.querySelector(`[data-role="${r}"]`);
-  const hasFilter = () => st.active !== 'aktif' || st.calibration !== '' || st.name !== '' || st.department !== '';
+  const hasFilter = () => st.active !== 'aktif' || st.calibration !== '' || st.category !== '' || st.name !== '' || st.department !== '';
 
   function updateFilterButton() {
-    const n = [st.active !== 'aktif', st.calibration !== '', st.name !== '', st.department !== ''].filter(Boolean).length;
+    const n = [st.active !== 'aktif', st.calibration !== '', st.category !== '', st.name !== '', st.department !== ''].filter(Boolean).length;
     $('filter-btn').textContent = n > 0 ? `Filtre (${n})` : 'Filtre';
   }
 
@@ -72,11 +78,13 @@ export async function renderDevices(host) {
       ? (st.q || hasFilter() ? 'Eşleşen ölçüm cihazı yok.' : `Henüz ölçüm cihazı yok.${canEdit ? ' "Yeni ölçüm cihazı ekle" ile başlayın.' : ''}`)
       : `${fmtNum(st.total)} ölçüm cihazı`;
     $('list').innerHTML = st.items.length === 0 ? '' :
-      '<table class="tbl tbl-pl"><thead><tr><th>Kategori</th><th>Takip no</th><th>Cihaz tanımı</th><th>Seri no</th><th>Bölüm</th><th>Kalibrasyon</th><th>Gelecek tarih</th><th>Cihaz durumu</th>' +
+      '<table class="tbl tbl-pl"><thead><tr><th>Kategori</th><th>Takip no</th><th>Cihaz tanımı</th><th>Seri no</th><th>Mastar özelliği</th><th>Ölçüm aralığı</th><th>Bölüm</th><th>Kalibrasyon</th><th>Gelecek tarih</th><th>Cihaz durumu</th>' +
       '<th class="ctr">Not</th><th class="ctr">Hata</th><th>Dosya</th></tr></thead><tbody>' +
       st.items.map((d) =>
         `<tr class="pl-row${rowClass(d.calibration)}" data-id="${d.id}" tabindex="0"><td>${cellText(d.category)}</td><td class="mono">${cellText(d.trackingNo)}</td>` +
-        `<td class="trunc"${truncCell(d.name)}>${cellText(d.name)}</td><td class="mono">${cellText(d.serialNo)}</td><td class="trunc-wide"${truncCell(d.department)}>${cellText(d.department)}</td>` +
+        `<td class="trunc"${truncCell(d.name)}>${cellText(d.name)}</td><td class="mono">${cellText(d.serialNo)}</td>` +
+        `<td>${cellText(d.gaugeType)}</td><td>${cellText(d.measureRange)}</td>` +
+        `<td class="trunc-wide"${truncCell(d.department)}>${cellText(d.department)}</td>` +
         `<td>${CAL_CHIP[d.calibration] ?? d.calibration}</td><td>${dateText(d.nextCalibrationOn)}</td>` +
         `<td>${d.usable === 'kullanilamaz' ? chip('bad', '✕', 'kullanılamaz') : cellText(USABLE_LABEL[d.usable])}</td>` +
         `<td class="ctr"${d.note ? ` title="${escapeHtml(d.note)}"` : ''}>${d.note ? '✓' : '<span class="is-null">—</span>'}</td>` +
@@ -90,7 +98,7 @@ export async function renderDevices(host) {
     $('count').innerHTML = 'Yükleniyor…';
     try {
       const r = await api(`/api/planning/devices?${new URLSearchParams({
-        q: st.q, active: st.active, calibration: st.calibration, name: st.name, department: st.department, limit: 1000,
+        q: st.q, active: st.active, calibration: st.calibration, category: st.category, name: st.name, department: st.department, limit: 1000,
       })}`);
       if (seq !== st.seq) return;
       st.total = r.total; st.items = r.items;
@@ -114,8 +122,8 @@ export async function renderDevices(host) {
     if (ev.target.closest('[data-act="print"]')) {
       openListPrint({
         title: 'Ölçüm Cihazları Takip Listesi', formNo: 'EYS.LS.006',
-        heads: ['Kategori', 'Takip no', 'Cihaz tanımı', 'Seri no', 'Bölüm', 'Kalibrasyon', 'Gelecek tarih', 'Cihaz durumu'],
-        rows: st.items.map((d) => [d.category, d.trackingNo, d.name, d.serialNo, d.department,
+        heads: ['Kategori', 'Takip no', 'Cihaz tanımı', 'Seri no', 'Mastar özelliği', 'Ölçüm aralığı', 'Bölüm', 'Kalibrasyon', 'Gelecek tarih', 'Cihaz durumu'],
+        rows: st.items.map((d) => [d.category, d.trackingNo, d.name, d.serialNo, d.gaugeType, d.measureRange, d.department,
           CAL_LABEL[d.calibration] ?? d.calibration, dateText(d.nextCalibrationOn).replace(/<[^>]+>/g, ''), USABLE_LABEL[d.usable] ?? d.usable]),
       });
       return;
@@ -130,17 +138,19 @@ export async function renderDevices(host) {
 /* ============================================================================================== filtre */
 
 /**
- * Durum + Cihaz tanımı + Bölüm + Kalibrasyon — tek pencerede 4 alan (kullanıcı isteği, 2026-12-03).
- * Cihaz tanımı/Bölüm açılır kutuları var olan DISTINCT değerlerden gelir (serbest metin değil, seçilir).
- * @param {{active: string, calibration: string, name: string, department: string}} st @param {() => void} onApply
+ * Durum + Kategori + Cihaz tanımı + Bölüm + Kalibrasyon — tek pencerede 5 alan (kullanıcı isteği, 2026-12-03;
+ * Kategori 2026-12-09'da eklendi). Kategori/Cihaz tanımı/Bölüm açılır kutuları var olan DISTINCT değerlerden
+ * gelir (serbest metin değil, seçilir).
+ * @param {{active: string, calibration: string, category: string, name: string, department: string}} st @param {() => void} onApply
  */
 function openFilterDialog(st, onApply) {
   const m = openModal({ title: 'Ölçüm cihazı filtrele' });
   m.body.innerHTML = '<p class="empty">Yükleniyor…</p>';
   Promise.all([
+    api('/api/planning/devices/categories').catch(() => ({ items: [] })),
     api('/api/planning/devices/names').catch(() => ({ items: [] })),
     api('/api/planning/devices/departments').catch(() => ({ items: [] })),
-  ]).then(([{ items: names }, { items: departments }]) => {
+  ]).then(([{ items: categories }, { items: names }, { items: departments }]) => {
     const opts = (list, cur) => '<option value="">Tümü</option>' +
       list.map((v) => `<option value="${escapeHtml(v)}"${v === cur ? ' selected' : ''}>${escapeHtml(v)}</option>`).join('');
     const calOpts = Object.entries(CAL_LABEL).filter(([k]) => k !== 'pasif')
@@ -151,6 +161,7 @@ function openFilterDialog(st, onApply) {
       `<option value="aktif"${st.active === 'aktif' ? ' selected' : ''}>Aktif</option>` +
       `<option value="pasif"${st.active === 'pasif' ? ' selected' : ''}>Pasif</option>` +
       `<option value=""${st.active === '' ? ' selected' : ''}>Tümü</option></select></label>` +
+      `<label class="fld"><span>Kategori</span><select name="category">${opts(categories, st.category)}</select></label>` +
       `<label class="fld"><span>Cihaz tanımı</span><select name="name">${opts(names, st.name)}</select></label>` +
       `<label class="fld"><span>Bölüm</span><select name="department">${opts(departments, st.department)}</select></label>` +
       `<label class="fld"><span>Kalibrasyon</span><select name="calibration"><option value=""${st.calibration === '' ? ' selected' : ''}>Tümü</option>${calOpts}</select></label>` +
@@ -160,7 +171,7 @@ function openFilterDialog(st, onApply) {
   });
   m.body.addEventListener('click', (ev) => {
     if (!ev.target.closest('[data-act="clear"]')) return;
-    st.active = 'aktif'; st.calibration = ''; st.name = ''; st.department = '';
+    st.active = 'aktif'; st.calibration = ''; st.category = ''; st.name = ''; st.department = '';
     m.close();
     onApply();
   });
@@ -169,6 +180,7 @@ function openFilterDialog(st, onApply) {
     const f = ev.target;
     st.active = f.elements.active.value;
     st.calibration = f.elements.calibration.value;
+    st.category = f.elements.category.value;
     st.name = f.elements.name.value;
     st.department = f.elements.department.value;
     m.close();

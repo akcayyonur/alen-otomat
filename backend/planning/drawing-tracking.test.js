@@ -122,13 +122,53 @@ test('addProductDrawing: urune yeni baglanan resim, henuz resmi olmayan BITMEMIS
 test('productDrawingFiles: DAR uc yalniz cizim dosyalarini doner (etiket haric), "urunler" ekranina bagimli degil; urun karti yoksa 404', () => {
   const p = kur();
   assert.throws(() => p.productDrawingFiles('OLMAYAN-URUN'), /bulunamadı/);
-  assert.deepEqual(p.productDrawingFiles('SR001.013'), []);
+  assert.deepEqual(p.productDrawingFiles('SR001.013'), { items: [], previous: [] });
   p.addProductDrawing('SR001.013', { name: 'a.pdf', data: pdf('a') }, { now: at(9) });
   const codeKey = p.getProduct('SR001.013').codeKey;
   p.quality.addProductFile(codeKey, 'etiket', { name: 'etiket.docx', data: Buffer.from([0x50, 0x4b, 3, 4, 0, 0]) });
-  const files = p.productDrawingFiles('SR001.013');
+  const { items: files, previous } = p.productDrawingFiles('SR001.013');
   assert.equal(files.length, 1, 'yalniz cizim donuyor, etiket yok');
   assert.equal(files[0].name, 'a.pdf');
+  assert.deepEqual(previous, [], 'henuz hic revizyon yok');
+  p.close();
+});
+
+test('klasorden guncellenen teknik resim SILINMEZ, "onceki revizyon" olarak arsivlenir; en fazla 1 nesil gecmis tutulur (2026-12-09, kullanici istegi)', () => {
+  const p = kur();
+  const codeKey = p.getProduct('SR001.013').codeKey;
+  // v1
+  p.addProductDrawing('SR001.013', { name: 'v1.pdf', data: pdf('v1') }, { now: at(1) });
+  let { items, previous } = p.productDrawingFiles('SR001.013');
+  assert.deepEqual([items.map((f) => f.name), previous], [['v1.pdf'], []]);
+
+  // v1 "elle" eklendigi icin klasorden guncelleme onu etkilemez; klasor-kaynakli bir dosyayla simule edelim
+  p.quality.db.addProductFile(codeKey, 'cizim', { name: 'klasor-v1.pdf', sha: 'sha-v1', size: 10, pages: 1, data: Buffer.from('v1'), source: 'klasor', relPath: 'klasor-v1.pdf' }, { now: at(2) });
+  const klasorV1Id = p.quality.db.productFiles(codeKey, 'cizim').find((f) => f.name === 'klasor-v1.pdf').id;
+
+  // v2: ayni (relPath) klasor dosyasi degisince eskisi SILINMEZ, arsivlenir
+  p.quality.purgeArchivedProductFiles(codeKey, 'cizim');
+  p.quality.archiveProductFile(klasorV1Id, { now: at(3) });
+  p.quality.db.addProductFile(codeKey, 'cizim', { name: 'klasor-v2.pdf', sha: 'sha-v2', size: 10, pages: 1, data: Buffer.from('v2'), source: 'klasor', relPath: 'klasor-v1.pdf' }, { now: at(3) });
+
+  ({ items, previous } = p.productDrawingFiles('SR001.013'));
+  assert.deepEqual(items.map((f) => f.name).sort(), ['klasor-v2.pdf', 'v1.pdf'], 'aktif: yeni klasor dosyasi + elle eklenen v1');
+  assert.deepEqual(previous.map((f) => f.name), ['klasor-v1.pdf'], 'arsiv: bir onceki klasor revizyonu SILINMEDI');
+  assert.equal(previous[0].archivedAt, at(3));
+
+  // v3: ikinci bir guncelleme - en fazla 1 nesil tutulur, v1 arsivi TAMAMEN silinir (v2 arsivlenir)
+  const klasorV2Id = p.quality.db.productFiles(codeKey, 'cizim').find((f) => f.name === 'klasor-v2.pdf').id;
+  p.quality.purgeArchivedProductFiles(codeKey, 'cizim');
+  p.quality.archiveProductFile(klasorV2Id, { now: at(4) });
+  p.quality.db.addProductFile(codeKey, 'cizim', { name: 'klasor-v3.pdf', sha: 'sha-v3', size: 10, pages: 1, data: Buffer.from('v3'), source: 'klasor', relPath: 'klasor-v1.pdf' }, { now: at(4) });
+
+  ({ previous } = p.productDrawingFiles('SR001.013'));
+  assert.deepEqual(previous.map((f) => f.name), ['klasor-v2.pdf'], 'yalniz EN SON nesil arsivde kalir, v1 tamamen silinmis');
+  // aktif dosya sayaci (fileCount/productFileCounts) arsivlenenleri SAYMAZ
+  assert.equal(p.quality.db.productFileCounts([codeKey]).get(codeKey).cizim, 2, 'v1.pdf (elle) + klasor-v3.pdf, arsiv sayilmaz');
+
+  // arsivlenen dosya icerigi hala indirilebilir (ayni /product-files/:id ucu, archived_at filtrelenmez)
+  const arsivId = p.quality.db.archivedProductFiles(codeKey, 'cizim')[0].id;
+  assert.equal(p.quality.productFileData(arsivId).name, 'klasor-v2.pdf');
   p.close();
 });
 

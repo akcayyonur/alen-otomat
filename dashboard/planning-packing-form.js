@@ -11,9 +11,9 @@
  *
  * Hesaplar sunucuda (backend/planning/packing.js); burasi yalniz gosterir. Gunluk akis: tarih/vardiya secili gelir, hava basincini girin, satirlari ekleyin.
  */
-import { escapeHtml } from './format.js';
+import { escapeHtml, matchesSearch } from './format.js';
 import { api, post } from './lib-common.js';
-import { put, del, cellText, fmtNum, openModal, rememberedPerson, rememberPerson, debounce, printModal, sizeText, chip, truncCell } from './planning-common.js';
+import { put, del, cellText, fmtNum, openModal, rememberedPerson, rememberPerson, debounce, printModal, sizeText, chip, truncCell, RANGE_PRESETS } from './planning-common.js';
 
 const REFRESH_MS = 30_000;
 const SHIFTS = Object.freeze([['gunduz', 'Gündüz'], ['gece', 'Gece']]);
@@ -25,9 +25,47 @@ const num = (v) => { const s = String(v ?? '').trim(); return s === '' ? null : 
 const dayText = (key) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key ?? ''); return m ? `${m[3]}.${m[2]}.${m[1]}` : ''; };
 const ORDER_STATE = Object.freeze({ uretimde: 'üretimde', bitti: 'bitti', planlandi: 'bekliyor' });
 const CARD_STATE = Object.freeze({ acik: 'açık', kapali: 'kapandı, paketleme bekliyor', paketlendi: 'paketlendi', ret: 'ürün ret' });
+/** IZLENEBILIRLIK: bir satirin bagli oldugu urun tanitim karti/kartlari (Gun gun VE Aralik gorunumunde AYNI hucre). */
+const cardsCell = (cards) => (!cards || cards.length === 0 ? cellText(null) :
+  cards.map((c) => `<span class="mono"${c.machineId ? ` title="${escapeHtml(c.machineId)}"` : ''}>${escapeHtml(c.cardNo ?? '?')}</span>`).join(', '));
 
-/** @param {HTMLElement} host */
+/**
+ * Paketleme formu (EYS.FR.007): "Gün gün" (TEK gün+vardiya sayfası, varsayılan, aşağıdaki `renderPackingDay`) ve
+ * "Aralık" (seçili tarih aralığındaki TÜM satırlar + günlük özet, 2026-12-17 - kullanıcı isteği: "paketleme de
+ * hem gün gün hem interval olarak bakılabilsin") arasındaki ÜST DÜZEY geçiş. "Hurda analizi"nin "Analiz"/
+ * "Miktarlar" sekme geçişiyle AYNI desen: üst düğmeler AYRI bir kapsayıcıda dinlenir (iç görünümlerin kendi
+ * `host.onclick=`/`host.onchange=` ATAMALARIYLA çakışmasın diye), her geçişte TAZE bir alt-bölme kurulur (eski
+ * görünümün zamanlayıcısı kapsız kalınca kendiliğinden durur).
+ * @param {HTMLElement} host
+ */
 export async function renderPackingForm(host) {
+  const st = { view: 'gun' };
+  host.innerHTML =
+    '<div class="seg pl-tabs" role="group" aria-label="Paketleme formu görünümü" data-role="pk-top">' +
+    '<button type="button" data-pkview="gun">Gün gün</button><button type="button" data-pkview="aralik">Aralık</button></div>' +
+    '<div data-role="pk-body"></div>';
+  const top = host.querySelector('[data-role="pk-top"]');
+  const body = host.querySelector('[data-role="pk-body"]');
+  function paint() {
+    for (const b of top.querySelectorAll('[data-pkview]')) { const on = b.dataset.pkview === st.view; b.classList.toggle('is-on', on); b.setAttribute('aria-pressed', String(on)); }
+  }
+  async function mount() {
+    paint();
+    const slot = document.createElement('div');
+    body.replaceChildren(slot);
+    return st.view === 'aralik' ? renderPackingRange(slot) : renderPackingDay(slot);
+  }
+  top.addEventListener('click', async (ev) => {
+    const v = ev.target.closest('[data-pkview]')?.dataset.pkview;
+    if (!v || v === st.view) return;
+    st.view = v;
+    await mount();
+  });
+  await mount();
+}
+
+/** "Gün gün" — TEK gün+vardiya sayfası (eskisiyle BİREBİR aynı, yalnız ad değişti: `renderPackingForm`'dan taşındı). @param {HTMLElement} host */
+async function renderPackingDay(host) {
   const token = Symbol('packing-form');
   host.__pkToken = token;
   const st = { day: null, shift: null, sheet: null, product: null, suggest: null, editing: null, seq: 0, cards: [], cardSel: new Set() };
@@ -84,8 +122,6 @@ export async function renderPackingForm(host) {
     for (const b of host.querySelectorAll('[data-shift]')) { const on = b.dataset.shift === s.shift; b.classList.toggle('is-on', on); b.setAttribute('aria-pressed', String(on)); }
     if (document.activeElement !== $('air')) $('air').value = s.airBar == null ? '' : String(s.airBar).replace('.', ',');
     $('sheet-title').textContent = `${dayText(s.day)} · ${s.shiftLabel} vardiyası · ${fmtNum(s.totals.rows)} satır · ${fmtNum(s.totals.boxes)} koli · ${fmtNum(s.totals.pieces)} adet${s.totals.scrap > 0 ? ` · hurda ${fmtNum(s.totals.scrap)}` : ''}`;
-    const cardsCell = (cards) => !cards || cards.length === 0 ? cellText(null) :
-      cards.map((c) => `<span class="mono"${c.machineId ? ` title="${escapeHtml(c.machineId)}"` : ''}>${escapeHtml(c.cardNo ?? '?')}</span>`).join(', ');
     $('table').innerHTML = s.rows.length === 0 ? '<p class="empty">Bu vardiyada henüz paketleme satırı yok.</p>' :
       '<table class="tbl tbl-pl"><thead><tr><th>Operatör</th><th>Alen ürün kodu</th><th>Müşteri ürün kodu</th><th>Ürün tanımı</th><th>İş emri</th>' +
       '<th>Kart no <span class="hint">(izlenebilirlik)</span></th><th class="num">Koli</th><th class="num">Koli içi</th>' +
@@ -337,6 +373,122 @@ export async function renderPackingForm(host) {
     if (host.__pkToken !== token || !host.isConnected) { clearInterval(timer); return; }
     loadSheet();
   }, REFRESH_MS);
+}
+
+/* ================================================================== aralik (interval + gunluk ozet) */
+
+/**
+ * "Aralık" görünümü (2026-12-17, kullanıcı isteği: "paketleme de hem gün gün hem interval olarak bakılabilsin"):
+ * "Gün gün"ün TEK gün+vardiya sayfasının YANINDA, seçili bir tarih aralığındaki TÜM satırları (vardiya sayfasına
+ * bakılmadan) gösterir — "Günlük özet" (gün×vardiya toplamları) ya da "Tüm satırlar" (tek tek, aranabilir) olarak.
+ * Sunucu TEK istekte ikisini de döner (`backend/planning/packing.js#rangeReport`), alt görünüm değişince yeniden
+ * sorgu GEREKMEZ. OKUMA AMAÇLIDIR: satır ekleme/düzenleme/iptal hâlâ yalnız "Gün gün"den yapılır (günlük akışın
+ * tek, net bir giriş noktası kalsın diye — bkz. dosya başı).
+ * @param {HTMLElement} host
+ */
+async function renderPackingRange(host) {
+  const now = new Date();
+  const st = { preset: 'ay', from: RANGE_PRESETS[1].range(now)[0], to: RANGE_PRESETS[1].range(now)[1], sub: 'gun-gun', search: '', data: null };
+  host.innerHTML =
+    '<p class="hint">Seçili tarih aralığındaki TÜM paketleme satırları — günlük özet ya da tek tek satır olarak. ' +
+    'Satır ekleme/düzenleme yalnız <b>Gün gün</b> görünümünden yapılır; burası okuma amaçlıdır.</p>' +
+    '<div data-role="controls"></div>' +
+    '<div class="seg pl-tabs" role="group" aria-label="Aralık alt görünümü" data-role="sub-views">' +
+    '<button type="button" data-sub="gun-gun">Günlük özet</button><button type="button" data-sub="satirlar">Tüm satırlar</button></div>' +
+    '<p class="hint" data-role="totals"></p><div data-role="body"></div>';
+  const $ = (r) => host.querySelector(`[data-role="${r}"]`);
+
+  const qs = () => new URLSearchParams({ from: st.from, to: st.to }).toString();
+
+  function controls() {
+    $('controls').innerHTML =
+      '<div class="pl-bar">' +
+      '<div class="seg" role="group" aria-label="Tarih aralığı">' + RANGE_PRESETS.map((p) => `<button type="button" data-preset="${p.key}" class="${st.preset === p.key ? 'is-on' : ''}">${p.label}</button>`).join('') + '</div>' +
+      `<label class="fld-inline">Başlangıç <input type="date" data-role="from" value="${escapeHtml(st.from)}"></label>` +
+      `<label class="fld-inline">Bitiş <input type="date" data-role="to" value="${escapeHtml(st.to)}"></label>` +
+      `<a class="icon-btn" href="/api/planning/packing/range.csv?${qs()}&view=${st.sub}" download>CSV indir</a>` +
+      '</div>';
+  }
+
+  function paintSub() {
+    for (const b of host.querySelectorAll('[data-sub]')) { const on = b.dataset.sub === st.sub; b.classList.toggle('is-on', on); b.setAttribute('aria-pressed', String(on)); }
+  }
+
+  function gunGun() {
+    const rows = st.data?.byDay ?? [];
+    if (rows.length === 0) return '<p class="empty">Bu aralıkta paketleme satırı yok.</p>';
+    return (
+      '<div class="table-wrap table-wrap-tall"><table class="tbl tbl-pl"><thead><tr><th>Tarih</th><th>Vardiya</th><th class="num">Satır sayısı</th>' +
+      '<th class="num">Koli</th><th class="num">Adet</th><th class="num">Hurda</th></tr></thead><tbody>' +
+      rows.map((d) => `<tr><td>${escapeHtml(dayText(d.day))}</td><td>${escapeHtml(d.shiftLabel)}</td><td class="num">${fmtNum(d.rows)}</td>` +
+        `<td class="num">${fmtNum(d.boxes)}</td><td class="num"><b>${fmtNum(d.pieces)}</b></td><td class="num">${d.scrap > 0 ? fmtNum(d.scrap) : cellText(null)}</td></tr>`).join('') +
+      '</tbody></table></div>'
+    );
+  }
+
+  function satirlar() {
+    const rows = st.data?.rows ?? [];
+    if (rows.length === 0) return '<p class="empty">Bu aralıkta paketleme satırı yok.</p>';
+    return (
+      (rows.length > 1 ? `<div class="pl-bar"><input type="search" class="pl-search" data-role="search" value="${escapeHtml(st.search)}" placeholder="Operatör, ürün ya da iş emri ara…" aria-label="Satırlarda ara" autocomplete="off"></div>` : '') +
+      '<div class="table-wrap table-wrap-tall"><table class="tbl tbl-pl"><thead><tr><th>Tarih</th><th>Vardiya</th><th>Operatör</th><th>Alen ürün kodu</th><th>Ürün tanımı</th>' +
+      '<th>İş emri</th><th>Kart no</th><th class="num">Koli</th><th class="num">Koli içi</th><th class="num">Yarım koli</th><th class="num">Hurda</th><th class="num">Toplam adet</th></tr></thead><tbody>' +
+      rows.map((r) => {
+        const key = `${r.operator} ${r.stockCode} ${r.productName ?? ''} ${r.woNo ?? ''}`;
+        return `<tr data-fkey="${escapeHtml(key)}"${st.search && !matchesSearch(key, st.search) ? ' hidden' : ''}><td>${escapeHtml(dayText(r.day))}</td><td>${escapeHtml(r.shiftLabel)}</td>` +
+          `<td class="trunc"${truncCell(r.operator)}>${cellText(r.operator)}</td><td class="mono"><b>${escapeHtml(r.stockCode)}</b></td><td class="trunc"${truncCell(r.productName)}>${cellText(r.productName)}</td>` +
+          `<td class="mono">${cellText(r.woNo)}</td><td>${cardsCell(r.crateCards)}</td><td class="num">${fmtNum(r.boxes)}</td><td class="num">${fmtNum(r.boxQty)}</td>` +
+          `<td class="num">${r.halfQty == null ? cellText(null) : fmtNum(r.halfQty)}</td><td class="num">${r.scrapQty == null ? cellText(null) : fmtNum(r.scrapQty)}</td><td class="num"><b>${fmtNum(r.total)}</b></td></tr>`;
+      }).join('') + '</tbody></table></div>'
+    );
+  }
+
+  function drawBody() { $('body').innerHTML = st.sub === 'satirlar' ? satirlar() : gunGun(); }
+
+  function drawTotals() {
+    const t = st.data?.totals;
+    $('totals').textContent = !t ? '' : `Toplam: ${fmtNum(t.rows)} satır · ${fmtNum(t.boxes)} koli · ${fmtNum(t.pieces)} adet${t.scrap > 0 ? ` · hurda ${fmtNum(t.scrap)}` : ''}`;
+  }
+
+  async function load() {
+    controls();
+    paintSub();
+    $('body').innerHTML = '<p class="empty">Yükleniyor…</p>';
+    try {
+      st.data = await api(`/api/planning/packing/range?${qs()}`);
+      drawTotals();
+      drawBody();
+    } catch (err) {
+      $('body').innerHTML = `<p class="notice notice-sim">Rapor alınamadı: ${escapeHtml(err.message)}</p>`;
+    }
+  }
+
+  host.onclick = async (ev) => {
+    const sub = ev.target.closest('[data-sub]')?.dataset.sub;
+    if (sub && sub !== st.sub) { st.sub = sub; paintSub(); controls(); drawBody(); return; }
+    const preset = ev.target.closest('[data-preset]')?.dataset.preset;
+    if (preset) {
+      const p = RANGE_PRESETS.find((x) => x.key === preset);
+      [st.from, st.to] = p.range(new Date());
+      st.preset = preset;
+      await load();
+    }
+  };
+  host.onchange = async (ev) => {
+    const role = ev.target.dataset?.role;
+    if (role !== 'from' && role !== 'to') return;
+    if (role === 'from') st.from = ev.target.value; else st.to = ev.target.value;
+    st.preset = '';
+    if (st.from && st.to) await load();
+  };
+  // Zaten yuklu satirlar uzerinde suzer (sunucuya gitmez; Hurda analizi'ndeki AYNI desen).
+  host.oninput = (ev) => {
+    if (ev.target.dataset?.role !== 'search') return;
+    st.search = ev.target.value;
+    for (const tr of host.querySelectorAll('[data-fkey]')) tr.hidden = !matchesSearch(tr.dataset.fkey, st.search);
+  };
+
+  await load();
 }
 
 /* ================================================================== yazdir */

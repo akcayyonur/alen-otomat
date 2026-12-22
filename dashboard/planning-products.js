@@ -147,7 +147,7 @@ export async function openProductDialog(code, onSaved = () => {}) {
     '<div class="fld-grid">' +
     field('stockCode', 'Stok kodu (Mikro)', p?.stockCode ?? '', isNew ? ' required maxlength="40" placeholder="ör. SR001.013"' : ' readonly') +
     `<label class="fld pl-wide"><span>Ürün adı</span><input name="name" value="${escapeHtml(p?.name ?? '')}" maxlength="200" autocomplete="off"></label>` +
-    field('customerCode', 'Müşteri ürün kodu', p?.customerCode ?? '', ' maxlength="40"') +
+    field('customerCode', 'Müşteri ürün kodu', p?.customerCode ?? '', ' maxlength="60"') +
     field('material', 'Hammadde', p?.material ?? '', ' maxlength="80" placeholder="ör. HM614.YU38.00XYU28.00"') +
     field('altMaterial', 'Alternatif hammadde', p?.altMaterial ?? '', ' maxlength="80"') +
     field('lengthMm', 'Tam boy (mm, teknik resimden)', v(p?.lengthMm), ' inputmode="decimal"') +

@@ -74,12 +74,15 @@ test('ilk onay rapor no OLMADAN baslatilabilir; sonra Tezgah basindan (operator 
   assert.equal(b.status, 'uretimde');
   assert.equal(b.firstApprovalNo, null);
   assert.equal(b.measuredNetKg, null);
+  assert.equal(b.measuredCycleSec, null);
 
-  const g = p.updateWorkOrderFields(w.no, { firstApprovalNo: 'IO-26-77', measuredNetKg: 0.0079, note: 'ilk parca olculdu', usedMaterial: 'HM614.AA12.00' }, { by: 'fabrika', now: NOW + 1000 });
-  assert.deepEqual([g.firstApprovalNo, g.measuredNetKg, g.note, g.usedMaterial, g.updatedBy], ['IO-26-77', 0.0079, 'ilk parca olculdu', 'HM614.AA12.00', 'fabrika']);
+  const g = p.updateWorkOrderFields(w.no, { firstApprovalNo: 'IO-26-77', measuredNetKg: 0.0079, measuredCycleSec: 24.5, note: 'ilk parca olculdu', usedMaterial: 'HM614.AA12.00' }, { by: 'fabrika', now: NOW + 1000 });
+  assert.deepEqual([g.firstApprovalNo, g.measuredNetKg, g.measuredCycleSec, g.note, g.usedMaterial, g.updatedBy], ['IO-26-77', 0.0079, 24.5, 'ilk parca olculdu', 'HM614.AA12.00', 'fabrika']);
   const ev = p.getWorkOrder(w.no, { now: NOW }).events.find((e) => e.kind === 'guncellendi' && /ilk onay rapor no: — → IO-26-77/.test(e.detail));
   assert.ok(ev, 'gecmise "ilk onay rapor no: — → ..." yazildi');
   assert.match(ev.detail, /ölçülen net gramaj \(g\): — → 7\.9/);
+  assert.match(ev.detail, /ölçülen üretim süresi \(sn\): — → 24\.5/);
+  assert.throws(() => p.updateWorkOrderFields(w.no, { measuredCycleSec: 999_999 }), /Ölçülen üretim süresi/, 'ust sinir asilirsa reddedilir');
 
   // planlama alanlari buradan degismez
   for (const k of ['targetQty', 'machineId', 'grossKg', 'material', 'plannedSec', 'dueDate', 'sampleQty']) {
@@ -112,8 +115,8 @@ test('HTTP: POST /work-orders/:no/fields (200, 403 yasak alan, 400 gecersiz) ve 
     assert.equal(w.json.machineId, null);
     assert.equal((await j(`/api/planning/work-orders/${w.json.no}/start`, 'POST', {})).json.code, 'no-machine');
     assert.equal((await j(`/api/planning/work-orders/${w.json.no}/start`, 'POST', { machineId: 'CNC-01' })).status, 200);
-    const f = await j(`/api/planning/work-orders/${w.json.no}/fields`, 'POST', { fields: { firstApprovalNo: 'A-1', measuredNetKg: 0.008 } });
-    assert.deepEqual([f.status, f.json.firstApprovalNo, f.json.measuredNetKg], [200, 'A-1', 0.008]);
+    const f = await j(`/api/planning/work-orders/${w.json.no}/fields`, 'POST', { fields: { firstApprovalNo: 'A-1', measuredNetKg: 0.008, measuredCycleSec: 26.1 } });
+    assert.deepEqual([f.status, f.json.firstApprovalNo, f.json.measuredNetKg, f.json.measuredCycleSec], [200, 'A-1', 0.008, 26.1]);
     assert.equal((await j(`/api/planning/work-orders/${w.json.no}/fields`, 'POST', { fields: { targetQty: 5 } })).status, 403);
     assert.equal((await j(`/api/planning/work-orders/${w.json.no}/fields`, 'POST', { fields: { measuredNetKg: 'abc' } })).status, 400);
     assert.equal((await j('/api/planning/work-orders/0000000000/fields', 'POST', { fields: {} })).status, 404);

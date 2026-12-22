@@ -260,22 +260,37 @@ export function extractOrderTable(runs) {
 }
 
 // Belgenin KENDI sipariş numarası (tablo İÇİNDEKİ her satırda tekrar eden bir sütun DEĞİL — sayfanın üst
-// METADATA bloğunda BİR KEZ yazılan müşteri PO numarası). Yalnız GERÇEK Konveyör/SAP sipariş formunda
-// görülen etiket (2026-11-19, gerçek `4100018539.PDF`: "Satınalma Siparişi / Eba Numarası" sütun başlığı,
-// altındaki satırda değeri) — TANINMAYAN bir belgede bu etiket hiç aranmaz/bulunmaz, null döner.
-const DOC_ORDER_NO_KEYWORDS = ['SATINALMASIPARISI', 'EBANUMARASI'];
+// METADATA bloğunda BİR KEZ yazılan müşteri PO numarası). Konveyör/SAP sipariş formunda "Satınalma Siparişi /
+// Eba Numarası" (2026-11-19, gerçek `4100018539.PDF`); Ayvaz'ın "Satınalma Belgesi" formunda düz "Sipariş No"
+// (2026-12-10, gerçek "Satınalma Belgesi.pdf") — TANINMAYAN bir belgede bu etiketler hiç aranmaz/bulunmaz, null döner.
+const DOC_ORDER_NO_KEYWORDS = ['SATINALMASIPARISI', 'EBANUMARASI', 'SIPARISNO'];
+
+// Deger bicimi: kisa bir harf oneki + rakamlar ("SAS0250141") YA DA salt rakam ("4100018539") - en az 4 rakam.
+const DOC_ORDER_NO_VALUE_RE = /^[A-Z]{0,6}\d{4,}$/;
 
 /**
  * `extractOrderTable`'ın aksine SAYFANIN TÜM satırlarına bakar (ürün tablosuyla sınırlı değil — bu etiket
- * tablonun ÜSTÜNDE, sayfa başlığı civarında). Etiket satırı bulununca SONRAKİ birkaç satırda "6+ rakamla
- * başlayan" İLK hücre PO numarası sayılır: aynı satırda görülen tarih (`11.11.2026`, noktalarla bölündüğü
- * için hiçbir parçası 6 rakama ulaşmaz) ve revizyon no (`01`, 1-2 hane) biçimce doğal olarak elenir — ayrıca
- * bir sütun hizalaması GEREKMEDİ (gerçek belgede doğrulandı).
+ * tablonun ÜSTÜNDE, sayfa başlığı civarında). İKİ FARKLI gerçek yerleşim görüldü:
+ *   1) Ayvaz: etiket KENDİ hücresinde TEK BAŞINA, değer AYNI satırdaki BİR SONRAKİ hücrede ("Sipariş No" |
+ *      "SAS0250141") — bu ÖNCE denenir (daha kesin: etiket hücresi saf, karışık metinle fuzyonlu değil).
+ *   2) Konveyör/SAP: etiket başka metinle aynı satırda/hücrede karışık, değer SONRAKİ birkaç satırda (bazen
+ *      tarihle fuze) — (1) hiçbir şey bulamazsa YEDEK olarak denenir (eski, doğrulanmış davranış DEĞİŞMEDİ).
  * @param {{x:number,y:number,size:number,text:(string|null)}[]} runs
  * @returns {string|null}
  */
 export function extractDocOrderNo(runs) {
   const lines = groupRunsIntoLines(runs).map((l) => ({ ...l, cells: mergeCharacterCells(l.cells) }));
+
+  // 1) Ayvaz tarzi: etiket hucresi TEK BASINA bir anahtar kelimeye esit, deger AYNI satirda HEMEN SONRAKI hucrede.
+  for (const line of lines) {
+    for (let i = 0; i < line.cells.length - 1; i += 1) {
+      if (!DOC_ORDER_NO_KEYWORDS.includes(fold(line.cells[i].text))) continue;
+      const raw = String(line.cells[i + 1].text ?? '').trim();
+      if (DOC_ORDER_NO_VALUE_RE.test(foldTr(raw).replace(/\s+/g, ''))) return raw;
+    }
+  }
+
+  // 2) Konveyor/SAP tarzi (YEDEK, eski davranis): etiket SATIRI bulunur, deger SONRAKI birkac satirda aranir.
   const labelIdx = lines.findIndex((l) => {
     const flat = fold(l.cells.map((c) => c.text).join(''));
     return DOC_ORDER_NO_KEYWORDS.some((k) => flat.includes(k));

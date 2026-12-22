@@ -8,7 +8,7 @@
  */
 import { escapeHtml } from './format.js';
 import { api, post } from './lib-common.js';
-import { put, del, cellText, fmtNum, dateText, debounce, openModal, chip, canWrite, isAdminRole, isoDate, printModal } from './planning-common.js';
+import { put, del, cellText, fmtNum, dateText, dateTimeText, debounce, openModal, chip, canWrite, isAdminRole, isoDate, printModal } from './planning-common.js';
 
 const FORM_NO = 'EYS.FR.016';
 
@@ -58,6 +58,10 @@ export async function renderMaintenance(host) {
     (isAdminRole() ? '<button type="button" class="icon-btn" data-act="import-maintenance">Excel\'den içeri aktar…</button>' : '') +
     (isAdminRole() ? '<button type="button" class="icon-btn" data-act="new-type">Yeni tip ekle…</button>' : '') +
     (isAdminRole() ? '<button type="button" class="icon-btn btn-primary" data-act="new-asset">Yeni makine ekle…</button>' : '') +
+    // Vardiya belirle (2026-12-11, kullanici istegi): "tik atan kisi" admin yerine o anki vardiyanin GERCEK
+    // isim(ler)inden gelsin - bkz. maintenance.js#personForShift. Otomatik tik anahtarinin aksine BU ekranda
+    // (kullanicinin acikca istedigi yer).
+    (isAdminRole() ? '<button type="button" class="icon-btn" data-act="shift-roster">Vardiya belirle…</button>' : '') +
     '</div>' +
     // Otomatik tik anahtari artik burada DEGIL: Telemetri > Ayarlar ekranina tasindi (2026-11-24, kullanici istegi)
     // - orasi zaten tek "yonetici ayarlari" sayfasi, bu ekranin kendi ayri bir Ayarlar'i yok (bkz. config-view.js).
@@ -150,6 +154,7 @@ export async function renderMaintenance(host) {
     if (ev.target.closest('[data-act="retry"]')) { load(); return; }
     if (ev.target.closest('[data-act="import-maintenance"]')) { openImportDialog(load); return; }
     if (ev.target.closest('[data-act="new-type"]')) { openTypeCreateDialog(load); return; }
+    if (ev.target.closest('[data-act="shift-roster"]')) { openShiftRosterDialog(); return; }
     const newAssetBtn = ev.target.closest('[data-act="new-asset"]');
     if (newAssetBtn) { openAssetDialog(null, st.types, load, { defaultTypeId: newAssetBtn.dataset.type ? Number(newAssetBtn.dataset.type) : null }); return; }
     const editPlanBtn = ev.target.closest('[data-act="edit-plan"]');
@@ -164,6 +169,56 @@ export async function renderMaintenance(host) {
     if (freeLogBtn) { const hit = findAsset(Number(freeLogBtn.dataset.asset)); if (hit) openFreeLogDialog(hit.asset, freeLogBtn.dataset.kind, load); }
   };
   await load();
+}
+
+/* ============================================================================================== vardiya kadrosu */
+
+/**
+ * "Vardiya belirle…" (yalnız admin, 2026-12-11, kullanıcı isteği): her 2 haftada bir, admin önümüzdeki dönemde
+ * gündüz/gece vardiyasında kimlerin çalıştığını buraya yazar (her satıra bir isim). "Kontrol" tiki atılırken
+ * "Kim" alanı artık bu kadrodan, o anki vardiyaya göre otomatik doldurulur — hiçbir form ayrıca isim SORMAZ
+ * (ortak/paylaşılan hesapta gerçekte kim tıkladığı bilinemediği için en iyi yaklaşıklık budur). AYNI GÜN
+ * düzeltme: bir vardiyadaki TÜM isimler birden gösterilmiyor (kullanıcı: "hepsi çıkıyor, biri çıkmalı sadece") —
+ * her tikte o vardiyanın kadrosundan RASTGELE TEK bir isim seçilir (`backend/planning/maintenance.js#personForShift`).
+ */
+function openShiftRosterDialog() {
+  const m = openModal({ title: 'Vardiya belirle' });
+  m.body.innerHTML = '<p class="empty">Yükleniyor…</p>';
+  let roster = null;
+  let busy = false;
+  let error = null;
+
+  function draw() {
+    const ta = (name, label, names) =>
+      `<label class="fld pl-wide"><span>${label}</span><textarea name="${name}" rows="5" placeholder="Her satıra bir isim…" ${busy ? 'disabled' : ''}>${escapeHtml((names ?? []).join('\n'))}</textarea></label>`;
+    m.body.innerHTML =
+      '<p class="hint">Önümüzdeki dönemde gündüz ve gece vardiyasında kimler çalışıyorsa buraya (her satıra bir isim) yazın. "Kontrol" tiki atılırken "Kim" alanı artık bu kadrodan, o anki vardiyaya göre otomatik doldurulur (birden fazla isim varsa her tikte o vardiyadan rastgele biri seçilir).</p>' +
+      '<form autocomplete="off">' +
+      ta('gunduz', 'Gündüz vardiyası (07–19)', roster.gunduz) +
+      ta('gece', 'Gece vardiyası (19–07)', roster.gece) +
+      (roster.updatedAt ? `<p class="hint">Son güncelleme: ${dateTimeText(roster.updatedAt)}${roster.updatedBy ? ` · ${escapeHtml(roster.updatedBy)}` : ''}</p>` : '') +
+      (error ? `<p class="notice notice-sim">${escapeHtml(error)}</p>` : '') +
+      '<div class="dt-actions"><button type="button" class="icon-btn" data-act="close">Kapat</button>' +
+      `<button type="submit" class="icon-btn btn-primary"${busy ? ' disabled' : ''}>Kaydet</button></div></form>`;
+  }
+
+  api('/api/planning/maintenance/shift-roster')
+    .then((r) => { roster = r; draw(); })
+    .catch((err) => { roster = { gunduz: [], gece: [] }; error = err.message; draw(); });
+
+  m.body.addEventListener('click', (ev) => { if (ev.target.closest('[data-act="close"]')) m.close(); });
+  m.body.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    const lines = (v) => v.split('\n').map((s) => s.trim()).filter(Boolean);
+    busy = true; error = null; draw();
+    try {
+      roster = await put('/api/planning/maintenance/shift-roster', { gunduz: lines(f.elements.gunduz.value), gece: lines(f.elements.gece.value) });
+      m.close();
+    } catch (err) {
+      busy = false; error = err.message; draw();
+    }
+  });
 }
 
 /* ============================================================================================== tik at / rutin-arizi */

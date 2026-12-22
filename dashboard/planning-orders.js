@@ -78,6 +78,11 @@ export function renderOrders(host) {
       const { lines } = await api(`/api/planning/orders/lines?${new URLSearchParams({ customerKey: order.customerKey, custOrderKey: order.custOrderKey, docKey: order.docKey })}`);
       if (st.selected !== groupKey(order)) return;
       st.lines = lines;
+      // `.table-wrap` kendi ic kaydirmasini tasir (cok satirli siparislerde asagi kaydirilir); innerHTML TAMAMEN
+      // yeniden yazilinca yeni DOM dugumunun scrollTop'u hep 0'dan basladigi icin eski konum kayboluyordu -
+      // "Is emri ac" ile tazelemeden sonra kullanici her seferinde en basa atilmis gibi goruyordu (39 satirlik
+      // siparişte asagidaki urunlere tek tek is emri acarken her seferinde yeniden asagi kaydirmak gerekiyordu).
+      const prevScroll = refreshing ? (box.querySelector('.table-wrap')?.scrollTop ?? 0) : 0;
       box.dataset.order = groupKey(order);
       box.innerHTML =
         `<h4 class="sub">${escapeHtml(order.customer || '—')} · müşteri sip. no ${escapeHtml(order.custOrderNo || '—')} · evrak ${escapeHtml(order.docNo || '—')} — ${lines.length} satır</h4>` +
@@ -94,6 +99,10 @@ export function renderOrders(host) {
           `<td class="nowrap">${l.hasProduct ? `<button type="button" class="icon-btn icon-btn-sm" data-act="wo" data-line="${l.id}">İş emri aç</button>` : ''}</td></tr>`;
         }).join('') +
         '</tbody></table></div>';
+      if (prevScroll > 0) {
+        const wrap = box.querySelector('.table-wrap');
+        if (wrap) wrap.scrollTop = prevScroll;
+      }
     } catch (err) {
       box.innerHTML = `<p class="notice notice-sim">Satırlar alınamadı: ${escapeHtml(err.message)}</p>`;
     }

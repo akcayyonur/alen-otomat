@@ -93,6 +93,23 @@ test('previewVirman: gecersiz yon reddedilir', () => {
   assert.throws(() => s.previewVirman({ depotNo: 4, stockCode: 'HM1', kg: 1, direction: 'yana' }), (e) => e.code === 'bad-direction');
 });
 
+test('previewVirman/previewTransfer: belgeNo verilirse sth_belge_no gonderilir (2026-12-21, kullanicinin "hangi is emrinden geldigi Mikrodan da gorulsun" istegi, resmi alan dbo.belgeno_str "Hareket Belge No"); verilmezse alan HIC gonderilmez', () => {
+  const { s } = kur();
+  const ile = s.previewVirman({ depotNo: 4, stockCode: 'HM1', kg: 1, belgeNo: '2026001199' }).body.evraklar[0].satirlar[0];
+  assert.equal(ile.sth_belge_no, '2026001199');
+  const siz = s.previewVirman({ depotNo: 4, stockCode: 'HM1', kg: 1 }).body.evraklar[0].satirlar[0];
+  assert.equal('sth_belge_no' in siz, false, 'belgeNo verilmezse alan hic eklenmemeli (bos string de degil)');
+  const bos = s.previewVirman({ depotNo: 4, stockCode: 'HM1', kg: 1, belgeNo: '  ' }).body.evraklar[0].satirlar[0];
+  assert.equal('sth_belge_no' in bos, false, 'yalniz bosluktan olusan belgeNo da yok sayilmali (trim sonrasi bos)');
+  const transfer = s.previewTransfer({ fromDepotNo: 1, toDepotNo: 2, stockCode: 'HM1', kg: 1, belgeNo: '2026001199' }).body.evraklar[0].satirlar[0];
+  assert.equal(transfer.sth_belge_no, '2026001199', 'transfer fisi de ayni mekanizmayi paylasir');
+});
+
+test('previewVirman: belgeNo 40 karakterden uzunsa reddedilir', () => {
+  const { s } = kur();
+  assert.throws(() => s.previewVirman({ depotNo: 4, stockCode: 'HM1', kg: 1, belgeNo: '1'.repeat(41) }), (e) => e.code === 'bad-belge-no');
+});
+
 test('previewProductVirman: previewVirman ile AYNI evrak turu, miktar ADET (tam sayi); cikis=giris=depotNo', () => {
   const { s } = kur();
   const p = s.previewProductVirman({ depotNo: 2, stockCode: 'SR001.013', qty: 200, note: 'is emri 2026000001: paketlenmeyen fark' }, { now: Date.now() });
@@ -182,8 +199,9 @@ test('HTTP: depo/hammadde listesi (GET) ve onizleme (POST) calisir; gonderme kap
     assert.deepEqual([d.status, d.json.items], [200, [{ depotNo: 4, name: 'REZERV HAMMADDE' }]]);
     const m = await j('/api/planning/material/mikro/materials?q=piri');
     assert.deepEqual([m.status, m.json.items[0].stockCode], [200, 'HM1']);
-    const pv = await j('/api/planning/material/mikro/virman-preview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ depotNo: 4, stockCode: 'HM1', kg: 1 }) });
+    const pv = await j('/api/planning/material/mikro/virman-preview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ depotNo: 4, stockCode: 'HM1', kg: 1, belgeNo: '2026001199' }) });
     assert.deepEqual([pv.status, pv.json.writeEnabled], [200, false]);
+    assert.equal(pv.json.body.evraklar[0].satirlar[0].sth_belge_no, '2026001199', 'route zaten tam pass-through, belgeNo ekstra kod gerekmeden ucuca gidiyor');
     const sd = await j('/api/planning/material/mikro/virman-send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ depotNo: 4, stockCode: 'HM1', kg: 1 }) });
     assert.deepEqual([sd.status, sd.json.code], [409, 'mikro-write-disabled']);
   } finally {

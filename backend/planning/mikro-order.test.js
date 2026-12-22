@@ -250,6 +250,103 @@ test('HTTP: onaylanmış taslak satırdan müşteri çözümleme + önizleme ça
   }
 });
 
+test('HTTP: GERCEKTEN gonderilen satir mikroSentAt ile isaretlenir, AYNI satir IKINCI KEZ gonderilemez (409 already-sent) ama onizleme HALA calisir', async () => {
+  const http = await import('node:http');
+  const { createPlanningRoutes } = await import('./routes.js');
+  const { Planning } = await import('./planning.js');
+  const client = {
+    configured: () => true,
+    sqlQuery: async (sql) => {
+      if (sql.includes('CARI_HESAPLAR')) return [{ cari_odemeplan_no: -90 }];
+      if (sql.includes('MAX(sip_evrakno_sira)')) return [{ son: 754 }];
+      return [{ sip_musteri_kod: '120.10.0002', ad: 'HACI AYVAZ' }];
+    },
+    call: async () => ({ IsError: false, StatusCode: 200 }),
+  };
+  const p = new Planning({ dbFile: ':memory:', listMachines: () => [], productionEvents: () => [], liveMachine: () => null, mikroClient: client });
+  // writeEnabled gercek kurulumda hep env degiskeninden gelir; testte yazmayi ACMAK icin p.mikroOrders'i AYNI
+  // client'i paylasan, yalniz writeEnabled'i true yapan bir ornekle degistiriyoruz (process.env global degil).
+  p.mikroOrders = new (await import('./mikro-order.js')).MikroOrders({ client, writeEnabled: () => true });
+  p.createProduct({ stockCode: 'SR018.002', name: 'İÇ PARÇA', customerCode: '140100109' });
+  const html = `<table><tr><th>TESLİM TARİHİ</th><th>SİPARİŞ NUMARASI</th><th>MALZEME KODU</th><th>MALZEME AÇIKLAMASI</th><th>KALAN MİKTAR</th></tr>
+    <tr><td>20.11.2026</td><td>SAS0249226</td><td>140100109</td><td>İÇ PARÇA</td><td>200</td></tr></table>`;
+  const batch = p.incomingOrders.importEmailTable(html);
+  const lineId = batch.lines[0].id;
+
+  const routes = createPlanningRoutes({ planning: p });
+  const srv = http.default.createServer(async (req, res) => { if (!(await routes(req, res, new URL(req.url, 'http://x')))) res.writeHead(404).end(); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const j = async (yol, init) => { const r = await fetch(base + yol, init); return { status: r.status, json: await r.json() }; };
+  const post = (yol, body = {}) => j(yol, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    await post(`/api/planning/incoming-orders/lines/${lineId}/approve`);
+    assert.equal((await j(`/api/planning/incoming-orders/${batch.id}`)).json.lines[0].mikroSentAt, null, 'henuz gonderilmedi');
+
+    const sd1 = await post(`/api/planning/incoming-orders/lines/${lineId}/mikro-send`);
+    assert.equal(sd1.status, 200, 'yazma ACIK, ilk gonderim basarili');
+
+    const sonra = (await j(`/api/planning/incoming-orders/${batch.id}`)).json.lines[0];
+    assert.ok(typeof sonra.mikroSentAt === 'number' && sonra.mikroSentAt > 0, 'gonderim sonrasi mikroSentAt ISARETLENDI');
+
+    const sd2 = await post(`/api/planning/incoming-orders/lines/${lineId}/mikro-send`);
+    assert.deepEqual([sd2.status, sd2.json.code], [409, 'already-sent'], 'AYNI satir IKINCI KEZ gonderilemez');
+
+    const pv2 = await post(`/api/planning/incoming-orders/lines/${lineId}/mikro-preview`);
+    assert.equal(pv2.status, 200, 'onizleme (yazmaz) gonderildikten SONRA da calismaya devam eder');
+  } finally {
+    await new Promise((r) => srv.close(r));
+    p.close();
+  }
+});
+
+test('HTTP: toplu ("tek siparişte") gonderim BASARILI olunca TUM onayli satirlar isaretlenir, AYNI taslak IKINCI KEZ toplu gonderilemez', async () => {
+  const http = await import('node:http');
+  const { createPlanningRoutes } = await import('./routes.js');
+  const { Planning } = await import('./planning.js');
+  const client = {
+    configured: () => true,
+    sqlQuery: async (sql) => {
+      if (sql.includes('CARI_HESAPLAR')) return [{ cari_odemeplan_no: -90 }];
+      if (sql.includes('MAX(sip_evrakno_sira)')) return [{ son: 754 }];
+      return [{ sip_musteri_kod: '120.10.0007', ad: 'KONVEYÖR' }];
+    },
+    call: async () => ({ IsError: false, StatusCode: 200 }),
+  };
+  const p = new Planning({ dbFile: ':memory:', listMachines: () => [], productionEvents: () => [], liveMachine: () => null, mikroClient: client });
+  p.mikroOrders = new (await import('./mikro-order.js')).MikroOrders({ client, writeEnabled: () => true });
+  p.createProduct({ stockCode: 'SR046.011', name: 'PİRİNÇ SOMUN A', customerCode: '1050100073' });
+  p.createProduct({ stockCode: 'SR041.011', name: 'PİRİNÇ SOMUN B', customerCode: '1050700057' });
+  const html = `<table><tr><th>TESLİM TARİHİ</th><th>SİPARİŞ NUMARASI</th><th>MALZEME KODU</th><th>MALZEME AÇIKLAMASI</th><th>KALAN MİKTAR</th></tr>
+    <tr><td>11.12.2026</td><td>4100018539</td><td>1050100073</td><td>PİRİNÇ SOMUN A</td><td>2000</td></tr>
+    <tr><td>01.12.2026</td><td>4100018539</td><td>1050700057</td><td>PİRİNÇ SOMUN B</td><td>2000</td></tr></table>`;
+  const batch = p.incomingOrders.importEmailTable(html);
+  const [l1, l2] = batch.lines;
+
+  const routes = createPlanningRoutes({ planning: p });
+  const srv = http.default.createServer(async (req, res) => { if (!(await routes(req, res, new URL(req.url, 'http://x')))) res.writeHead(404).end(); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const j = async (yol, init) => { const r = await fetch(base + yol, init); return { status: r.status, json: await r.json() }; };
+  const post = (yol, body = {}) => j(yol, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    await post(`/api/planning/incoming-orders/lines/${l1.id}/approve`);
+    await post(`/api/planning/incoming-orders/lines/${l2.id}/approve`);
+
+    const sd1 = await post(`/api/planning/incoming-orders/${batch.id}/mikro-send`);
+    assert.equal(sd1.status, 200);
+
+    const lines = (await j(`/api/planning/incoming-orders/${batch.id}`)).json.lines;
+    for (const l of lines) assert.ok(typeof l.mikroSentAt === 'number' && l.mikroSentAt > 0, `satir ${l.id} isaretlenmeli`);
+
+    const sd2 = await post(`/api/planning/incoming-orders/${batch.id}/mikro-send`);
+    assert.deepEqual([sd2.status, sd2.json.code], [409, 'already-sent'], 'ayni taslak IKINCI KEZ toplu gonderilemez');
+  } finally {
+    await new Promise((r) => srv.close(r));
+    p.close();
+  }
+});
+
 test('HTTP: onizleme govdesi istek "unitPriceValue" GONDERMEZSE (undefined) taslaktan cikarilan/duzeltilen fiyata DUSER; ACIKCA gonderilen deger onu EZER', async () => {
   const http = await import('node:http');
   const { createPlanningRoutes } = await import('./routes.js');

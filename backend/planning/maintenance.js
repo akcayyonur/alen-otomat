@@ -37,6 +37,42 @@ export const DUE_STATUS = Object.freeze(['tamam', 'yaklasiyor', 'gecikti']);
  */
 export const AUTO_PERSON = 'admin';
 const AUTO_SETTING_KEY = 'bakim.otomatikTik';
+
+/**
+ * VARDİYA KADROSU (2026-12-11, kullanıcı isteği): "tik atan kişi" artık oturumdaki hesabın adı (`admin`) DEĞİL,
+ * o anki vardiyaya (Gündüz 07-19 / Gece 19-07, `shared/shifts.js` — projenin KENDİ, tek kaynak vardiya tanımı)
+ * atanmış GERÇEK isimlerden gelsin isteniyor. Kullanıcının kendi tarifi: "her 2 hafta bir vardiyadaki elemanlar
+ * belirleniyor... usta kişilerin ismini yazacak, önümüzdeki 2 hafta gece bunlar sabah bunlar diye". Sistem bir
+ * "2 haftalık dönem" KAVRAMI tutmaz (ayrı bir tarih-araliği/geçmiş İCAT EDİLMEDİ, bu projedeki "basit tut" ilkesiyle
+ * tutarlı) — yalnız O ANKİ (en son girilen) kadroyu saklar; admin gerçek hayattaki 2 haftalık döngüde "Vardiya
+ * belirle…" ile bu kadroyu GÜNCELLER. Bir vardiyaya BİRDEN FAZLA isim girilebilir (ekip).
+ *
+ * DÜZELTME (2026-12-11, aynı gün, kullanıcı gerçek kullanımda gördükten sonra): ilk sürüm tik atılırken o
+ * vardiyanın TÜM isimlerini birleştirip (", " ile) "Kim" alanına yazıyordu ("Onur K., Salih, Mücahit" gibi) —
+ * kullanıcı bunu canlı ekranda görünce "hepsi çıkıyor, biri çıkmalı sadece" dedi. Netleştirince: "3 isim var ya
+ * random üçünden birini seçecek mesela hepsi farklı satırda zaten" — yani paylaşılan/ortak hesapta GERÇEKTE kimin
+ * tıkladığı hâlâ bilinemiyor (form "Kim" diye ayrıca sormuyor), ama artık o vardiyanın kadrosundan HER TİKTE
+ * BAĞIMSIZ RASTGELE TEK BİR isim seçilip yazılıyor (`personForShift`'in 3. parametresi `random`, test edilebilir
+ * olsun diye `runAutoTick`'teki AYNI enjeksiyon deseniyle).
+ */
+const SHIFT_ROSTER_KEY = 'bakim.vardiyaKadrosu';
+const SHIFT_IDS = Object.freeze(['gunduz', 'gece']);
+const MAX_SHIFT_NAMES = 20;
+
+/**
+ * [ham kadro, an] -> o andaki vardiyaya atanmış kadrodan RASTGELE SEÇİLEN TEK bir isim (2026-12-11 düzeltmesi:
+ * eskiden TÜM isimler ", " ile birleştiriliyordu, kullanıcı gerçek kullanımda "hepsi çıkıyor, biri çıkmalı
+ * sadece" dedi). Kadro BOŞSA (hiç kurulmamış ya da o vardiyada hiç isim yoksa) `null` döner — çağıran kendi
+ * varsayılanına (oturum hesabı, `AUTO_PERSON`) düşsün diye; CLAUDE.md §7 "okunamayan alan null" kuralıyla aynı.
+ * @param {{gunduz?: string[], gece?: string[]}|null} roster @param {number} now @param {() => number} random testlerde enjekte edilebilir (runAutoTick'teki AYNI desen)
+ */
+export function personForShift(roster, now = Date.now(), random = Math.random) {
+  if (!roster) return null;
+  const id = shiftOf(now).id; // 'gunduz' | 'gece'
+  const names = Array.isArray(roster[id]) ? roster[id].filter((n) => typeof n === 'string' && n.trim() !== '') : [];
+  if (names.length === 0) return null;
+  return names[Math.floor(random() * names.length)];
+}
 /** Zaten gecikmiş (grace=0, ör. günlük/vardiya) bir kalem için "şimdiden ne kadar sonraya kadar" rastgele yakalama penceresi. */
 const AUTO_CATCHUP_MAX_MS = 6 * 3_600_000;
 /** Ateşlenmiş kuyruk satırları bu kadar süre sonra silinir (diğer veri saklama sürelerinin BENZERİ — gerçek bilgi `maintenance_logs`'ta kalıcı kalır, bu yalnız planlama kuyruğu). */
@@ -619,9 +655,16 @@ export class Maintenance {
 
   /**
    * Bir tik (`itemId` verilirse, `kind` zorunlu olarak 'kontrol') ya da serbest rutin/arızi kayıt (`itemId` yok,
-   * `kind` 'rutin'|'arizi') ekler. Kağıttaki "imza" yerine oturumdaki kullanıcı (`by`) kullanılır.
+   * `kind` 'rutin'|'arizi') ekler. Kağıttaki "imza" yerine oturumdaki kullanıcı (`by`) kullanılır —
+   * **yalnız 'kontrol' tikinde**, vardiya kadrosu kuruluysa (`setShiftRoster`) o anki vardiyadan RASTGELE SEÇİLEN
+   * TEK bir isim (`personForShift`) `by`'ın YERİNE geçer (2026-12-11, kullanıcı isteği: "tik atan kişi admin
+   * olarak görünüyor, bu vardiyadaki gerçek isimlere göre dönsün"; aynı gün ikinci düzeltme: "hepsi çıkıyor, biri
+   * çıkmalı sadece — random üçünden birini seçecek"). Kadro kurulu değilse (ya da o vardiyada hiç isim yoksa)
+   * davranış AYNEN eskisi gibi kalır — `by` kullanılır (oturum hesabı, otomatik tikte `AUTO_PERSON`). 'rutin'/
+   * 'arizi' serbest kayıtlar BİLEREK bu değişimin dışında (zengin, genelde sonradan admin tarafından girilen
+   * metinler — "o anki vardiya" varsayımı onlar için GEÇERLİ DEĞİL).
    */
-  addLog(assetId, input = {}, { by = null, now = Date.now() } = {}) {
+  addLog(assetId, input = {}, { by = null, now = Date.now(), random = Math.random } = {}) {
     const asset = this.getAsset(assetId);
     const itemId = input.itemId == null || input.itemId === '' ? null : Number(input.itemId);
     let item = null;
@@ -639,10 +682,11 @@ export class Maintenance {
     const company = text(input.company, 'Firma', 120);
     const description = text(input.description, 'Açıklama/not', 500);
     if ((kind === 'rutin' || kind === 'arizi') && !description && !company) throw new PlanningError('Rutin/arızi kayıtta en az firma ya da açıklama girilmeli.');
+    const effectiveBy = kind === 'kontrol' ? (personForShift(this.shiftRoster(), now, random) ?? by) : by;
     const id = Number(this.db.prepare(
       `INSERT INTO maintenance_logs (asset_id, item_id, kind, changed, done_on, company, description, person, created_at, created_by)
        VALUES (?,?,?,?,?,?,?,?,?,?)`,
-    ).run(Number(assetId), itemId, kind, changed ? 1 : 0, doneOn, company ?? null, description ?? null, by, now, by).lastInsertRowid);
+    ).run(Number(assetId), itemId, kind, changed ? 1 : 0, doneOn, company ?? null, description ?? null, effectiveBy, now, effectiveBy).lastInsertRowid);
     return this.#log(this.db.prepare('SELECT * FROM maintenance_logs WHERE id = ?').get(id));
   }
 
@@ -760,6 +804,40 @@ export class Maintenance {
     return { enabled: this.autoTickEnabled() };
   }
 
+  /* ----------------------------------------------------------------------------------- vardiya kadrosu */
+
+  /** @returns {{gunduz: string[], gece: string[], updatedAt: number|null, updatedBy: string|null}} hiç kurulmamışsa ikisi de boş dizi. */
+  shiftRoster() {
+    const empty = () => Object.fromEntries([...SHIFT_IDS.map((id) => [id, []]), ['updatedAt', null], ['updatedBy', null]]);
+    const raw = this.planning.db.getSetting(SHIFT_ROSTER_KEY);
+    if (!raw) return empty();
+    try {
+      const v = JSON.parse(raw);
+      const out = empty();
+      for (const id of SHIFT_IDS) out[id] = Array.isArray(v[id]) ? v[id] : [];
+      out.updatedAt = v.updatedAt ?? null;
+      out.updatedBy = v.updatedBy ?? null;
+      return out;
+    } catch { return empty(); } // bozuk/eski deger: kurulmamis say
+  }
+
+  /**
+   * Bakım ekranının "Vardiya belirle…" penceresinden (admin) çağrılır — `routes.js`'te kayıtsız bırakıldı,
+   * admin'e düşer. Her vardiyaya en çok {@link MAX_SHIFT_NAMES} isim; boş satırlar/isimler atılır.
+   * @param {{gunduz?: string[], gece?: string[]}} input @param {{by?: string|null, now?: number}} [opts]
+   */
+  setShiftRoster(input = {}, { by = null, now = Date.now() } = {}) {
+    const label = { gunduz: 'Gündüz vardiyası ismi', gece: 'Gece vardiyası ismi' };
+    const roster = { updatedAt: now, updatedBy: by };
+    for (const id of SHIFT_IDS) {
+      const names = (Array.isArray(input[id]) ? input[id] : []).map((n) => text(n, label[id], 60)).filter((n) => n != null);
+      if (names.length > MAX_SHIFT_NAMES) throw new PlanningError(`${label[id]} için en çok ${MAX_SHIFT_NAMES} isim girilebilir.`);
+      roster[id] = names;
+    }
+    this.planning.db.setSetting(SHIFT_ROSTER_KEY, JSON.stringify(roster));
+    return this.shiftRoster();
+  }
+
   /**
    * `server.js`'teki periyodik bir `setInterval` tarafından çağrılır (bkz. CLAUDE.md §6 "Bakım: otomatik tik").
    * Anahtar KAPALIYSA hiçbir şey yapmaz (ne yeni bir rastgele an PLANLANIR ne de önceden planlanmış biri
@@ -798,7 +876,7 @@ export class Maintenance {
             scheduled += 1;
           } catch { /* ayni (makine,kalem,pencere) icin es zamanli ikinci bir cagri - benzersizlik index'i reddetti, yoksay */ }
         } else if (!existing.fired_at && Number(existing.target_at) <= now) {
-          this.addLog(asset.id, { itemId: item.id, kind: 'kontrol' }, { by: AUTO_PERSON, now });
+          this.addLog(asset.id, { itemId: item.id, kind: 'kontrol' }, { by: AUTO_PERSON, now, random });
           this.db.prepare('UPDATE maintenance_auto_queue SET fired_at = ? WHERE id = ?').run(now, existing.id);
           fired += 1;
         }

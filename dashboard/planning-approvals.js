@@ -7,7 +7,7 @@
  */
 import { escapeHtml } from './format.js';
 import { api, post } from './lib-common.js';
-import { put, del, cellText, fmtNum, dateText, debounce, openModal, isoDate, isAdminRole, canWrite, rememberedPerson, rememberPerson, openListPrint, printModal, woStatusChip, truncCell } from './planning-common.js';
+import { put, del, cellText, fmtNum, dateText, debounce, openModal, isoDate, isAdminRole, canWrite, rememberedPerson, rememberPerson, openListPrint, printModal, woStatusChip, truncCell, parseInput, gramToKg } from './planning-common.js';
 import { openFormDialog } from './auth-view.js';
 import { openGkkPicker } from './planning-gkk.js';
 
@@ -148,27 +148,72 @@ export async function createFirstApproval(woNo, onDone = () => {}) {
   try { w = await api(`/api/planning/work-orders/${encodeURIComponent(woNo)}`); } catch (err) { m.body.innerHTML = `<p class="notice notice-sim">Alınamadı: ${escapeHtml(err.message)}</p>`; return; }
   if (w.status === 'iptal') { m.body.innerHTML = '<p class="notice notice-sim">İptal edilmiş iş emri için ilk onay alınamaz.</p>'; return; }
   const have = w.approvals ?? [];
+  // Gerçek örnekte (2026-12-09, kullanıcı fabrika PC'sinden ekran görüntüsüyle bildirdi) ölçülen net gramaj hiç
+  // girilmeden ilk onay numarası alınmış: ölçüm atlandığı için kart yanlış/eksik bilgiyle basılmış olabiliyordu.
+  // Bu alan boşsa numara verilmeden ÖNCE buradan istenir (aynı tek adımda hem kaydedilir hem numara alınır) —
+  // "İş emrini düzenle" penceresindeki aynı alanla (measuredNetKg) AYNI uca (fields) yazar, ikinci bir kayıt yolu
+  // İCAT EDİLMEDİ. Zaten doluysa (ya da "yine de yeni numara al" ile tekrar alınıyorsa, çünkü değer kalıcıdır)
+  // bu alan hiç gösterilmez — davranış önceki gibi kalır. Ölçülen üretim süresi (2026-12-11, kullanıcı isteği:
+  // "net gramaj yazmak zorunlu ya üretim süresi yazmak da zorunlu olsun") AYNI gerekçe/desenle eklendi.
+  const needsWeight = w.measuredNetKg == null;
+  const needsCycle = w.measuredCycleSec == null;
   m.body.innerHTML =
     `<p class="pl-wohead"><b class="mono">${escapeHtml(w.no)}</b> · ${escapeHtml(w.stockCode)} ${escapeHtml(w.productName ?? '')} · ${escapeHtml(w.machineId ?? 'tezgah atanmadı')}</p>` +
     '<div class="pl-snap">' +
     `<span>Ürün kodu <b class="mono">${escapeHtml(w.stockCode)}</b></span><span>GK kodu <b class="mono">${cellText(w.gkkReportNo)}</b></span><span>CNC no <b>${w.machineNumber ?? '—'}</b></span></div>` +
     (w.gkkReportNo ? '' : '<p class="hint">Bu iş emrinde GKK rapor no yok: numara yine alınır, GK kodu boş kalır (sonra yönetici düzeltebilir).</p>') +
     (have.length ? `<p class="notice notice-sim"><b>Bu iş emri için zaten ilk onay numarası verilmiş:</b> ${have.map((a) => `<span class="mono">${escapeHtml(a.code)}</span>`).join(', ')}. Yeni bir numara yalnız ilk ürün yeniden onaylanıyorsa alınır (ör. takım/ayar değişimi).</p>` : '') +
-    '<form autocomplete="off"><label class="fld"><span>Operatör (isteğe bağlı)</span><input name="person" maxlength="60" autocomplete="off"></label>' +
+    (needsWeight ? '<p class="notice notice-sim"><b>Ölçülen net gramaj girilmemiş:</b> ilk onay numarası alınmadan önce ilk parçanın ölçülen net gramajı buraya girilmeli.</p>' : '') +
+    (needsCycle ? '<p class="notice notice-sim"><b>Ölçülen üretim süresi girilmemiş:</b> ilk onay numarası alınmadan önce ilk parçanın ölçülen üretim süresi (sn) buraya girilmeli.</p>' : '') +
+    '<form autocomplete="off">' +
+    (needsWeight ? `<label class="fld"><span>Ölçülen net gramaj (gram) *</span><input name="measuredNetG" inputmode="decimal" autocomplete="off" required></label>` : '') +
+    (needsCycle ? `<label class="fld"><span>Ölçülen üretim süresi (sn) *</span><input name="measuredCycle" inputmode="decimal" autocomplete="off" required></label>` : '') +
+    '<label class="fld"><span>Operatör (isteğe bağlı)</span><input name="person" maxlength="60" autocomplete="off"></label>' +
     '<p class="notice notice-sim" data-role="err" hidden></p>' +
-    `<div class="dt-actions"><button type="button" class="icon-btn" data-act="close">Vazgeç</button><button type="submit" class="icon-btn btn-primary">${have.length ? 'Yine de yeni numara al' : 'Numarayı al'}</button></div></form>`;
+    `<div class="dt-actions"><button type="button" class="icon-btn" data-act="close">Vazgeç</button><button type="submit" class="icon-btn btn-primary">${(needsWeight || needsCycle) ? 'Kaydet ve ' : ''}${have.length ? 'yine de yeni numara al' : 'numarayı al'}</button></div></form>`;
   const form = m.body.querySelector('form');
   form.elements.person.value = rememberedPerson();
-  form.elements.person.focus();
+  (needsWeight ? form.elements.measuredNetG : needsCycle ? form.elements.measuredCycle : form.elements.person).focus();
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const err = m.body.querySelector('[data-role="err"]');
     const btn = form.querySelector('[type="submit"]');
     err.hidden = true;
     btn.disabled = true;
+    if (needsWeight) {
+      const g = parseInput(form.elements.measuredNetG.value);
+      if (typeof g !== 'number' || g <= 0) {
+        err.textContent = 'Ölçülen net gramaj gerekli (0\'dan büyük bir sayı).';
+        err.hidden = false;
+        btn.disabled = false;
+        form.elements.measuredNetG.focus();
+        return;
+      }
+    }
+    if (needsCycle) {
+      const s = parseInput(form.elements.measuredCycle.value);
+      if (typeof s !== 'number' || s <= 0) {
+        err.textContent = 'Ölçülen üretim süresi gerekli (0\'dan büyük bir sayı).';
+        err.hidden = false;
+        btn.disabled = false;
+        form.elements.measuredCycle.focus();
+        return;
+      }
+    }
     rememberPerson(form.elements.person.value);
     try {
+      let savedKg = w.measuredNetKg;
+      let savedCycle = w.measuredCycleSec;
+      const fields = {};
+      if (needsWeight) { savedKg = gramToKg(parseInput(form.elements.measuredNetG.value)); fields.measuredNetKg = savedKg; }
+      if (needsCycle) { savedCycle = parseInput(form.elements.measuredCycle.value); fields.measuredCycleSec = savedCycle; }
+      if (Object.keys(fields).length > 0) await post(`/api/planning/work-orders/${encodeURIComponent(woNo)}/fields`, { fields });
       const a = await post('/api/planning/first-approvals', { woNo, person: form.elements.person.value, ...(have.length ? { again: true } : {}) });
+      // caniri formlarda (planning-production.js/planning-workorders.js) ayrica "Olculen net gramaj"/"Olculen
+      // uretim suresi" alanlari da var: oradaki eski/bos deger bu kaydetmeden SONRA tekrar gonderilip yeni kaydi
+      // EZMESIN diye, guncel degerleri cagiran yere burada tasiyoruz (ikinci bir API cagrisi/yeniden-cekme GEREKMEDI).
+      a.measuredNetKg = savedKg;
+      a.measuredCycleSec = savedCycle;
       m.body.innerHTML =
         '<div class="pl-form-actions">' +
         `<div class="notice"><b>İlk onay numarası alındı:</b> <span class="mono">${escapeHtml(a.code)}</span></div>` +

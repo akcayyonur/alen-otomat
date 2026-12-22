@@ -9,31 +9,43 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { Planning } from './planning.js';
 import { createPlanningRoutes } from './routes.js';
-import { MERKEZ_DEPO_NO, GECICI_DEPO_NO } from './product-depot.js';
+import { MERKEZ_DEPO_NO, GECICI_DEPO_NO, SWEEP_CUTOFF_KEY } from './product-depot.js';
 
 const NOW = new Date(2026, 10, 3, 10).getTime();
-const MAKINELER = [{ id: 'CNC-01', name: 'Torna 1' }];
+const MAKINELER = [{ id: 'CNC-01', name: 'Torna 1' }, { id: 'CNC-02', name: 'Torna 2' }];
 const ISEMRI = [
   'ÜRETİM EMRİ NO;TARİH;MAMÜL ADI;ALEN KOD;MÜŞTERİ KODU;MAKİNA NO;ADET;HAMMADDE;ALTERNATİF HM;ÜRETİM SN;HM TOPLAM;BRÜT GR;NET GR',
   '2026000001;02.01.2026;TEST SOMUN A;SR001.013;100000013;CNC;3500;HM614.YU23.00;;27;62,65;0,039;0,0078',
   '',
 ].join('\r\n');
 
-/** @param {{writeEnabled?: boolean, depotEnabled?: boolean, call?: (endpoint, body) => any}} [o] */
-function kur({ writeEnabled = true, depotEnabled = true, call = async () => ({ Data: { list: [{ guid: 'g1', evrakno_seri: 'CNCT', evrakno_sira: '7' }] } }) } = {}) {
+/** Kasim 2026, gunu `d`, saat `h`:`m` - gunluk sweep testleri icin (uretim gunu sinirlari day(d,7) civarinda). */
+const day = (d, h = 10, m = 0) => new Date(2026, 10, d, h, m).getTime();
+
+/** @param {{writeEnabled?: boolean, depotEnabled?: boolean, call?: (endpoint, body) => any, events?: object[]}} [o] */
+function kur({ writeEnabled = true, depotEnabled = true, call = async () => ({ Data: { list: [{ guid: 'g1', evrakno_seri: 'CNCT', evrakno_sira: '7' }] } }), events = [] } = {}) {
   const calls = [];
   const client = {
     configured: () => true,
     sqlQuery: async () => [],
     call: async (endpoint, body, opts) => { calls.push({ endpoint, body, opts }); return call(endpoint, body); },
   };
-  const p = new Planning({ dbFile: ':memory:', listMachines: () => MAKINELER, productionEvents: () => [], liveMachine: () => null, mikroClient: client });
+  const p = new Planning({
+    dbFile: ':memory:', listMachines: () => MAKINELER, liveMachine: () => null, mikroClient: client,
+    // Varsayilan bos; gunluk sweep testleri `events` dizisini (referansla) PAYLASIR ve testte doldurur
+    // (lifecycle.test.js'teki AYNI `st.events` deseni - ayri bir mock gerekmez).
+    productionEvents: (machineId, from, to) => events.filter((e) => e.machineId === machineId && e.ts >= from && e.ts <= to).map(({ machineId: _m, ...e }) => e),
+  });
   p.importCsv(Buffer.from(ISEMRI, 'utf8'));
   p.mikroStock.writeEnabled = () => writeEnabled;
   // PRODUCT_DEPOT_ENABLED varsayilan KAPALI (gercek kurulumda da oyle, bkz. product-depot.js dosya basi); testler
   // davranisi (ayri bir test disinda) ACIK varsayar, ayri kapi testi `depotEnabled:false` ile denenir.
   p.productDepot.enabled = () => depotEnabled;
-  return { p, calls };
+  // material-depot.js: createWorkOrder artik OTOMATIK bir hammadde rezervasyonu dener (bu dosyanin konusu
+  // DEGIL, ama AYNI sahte client/calls sayacini paylasiyor) - bu dosyanin "calls.length" varsayimlarini
+  // bozmasin diye bu test harness'inde devre disi birakilir.
+  p.materialDepot.reserveOnCreate = async () => null;
+  return { p, calls, events };
 }
 
 /** Telemetriden bağımsız: elle, hemen BİTMİŞ bir iş emri (qty adet üretildi). */
@@ -41,6 +53,15 @@ function bitmisIsEmri(p, qty, { machine = 'CNC-01', target = 100 } = {}) {
   const w = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: target, machineId: machine }, { now: NOW });
   return p.finishWorkOrderManually(w.no, { qty, finishedAt: NOW }, { now: NOW }).no;
 }
+
+/** Telemetriye BAĞLI (`events` fixture'inden): yeni ve BAŞLATILMIŞ (üretimde) bir iş emri. */
+function uretimdeIsEmri(p, { machine = 'CNC-01', target = 10000, startAt = day(3, 7, 30) } = {}) {
+  const w = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: target, machineId: machine }, { now: startAt });
+  return p.startWorkOrder(w.no, { startAt }, { now: startAt }).no;
+}
+
+/** Sahte bir üretim olayı (lifecycle.test.js'teki `ev()` ile AYNI şekil). */
+const ev = (ts, qty = 1, o = {}) => ({ machineId: 'CNC-01', ts, program: null, qty, cycleSec: 24, gapMs: 0, suspect: false, ...o });
 
 test('ProductDepot: gerçek varsayılan (test harness override\'ı OLMADAN) PRODUCT_DEPOT_ENABLED=1 verilmedikçe KAPALI - gerçek kurulumun kendisi de böyle', () => {
   assert.notEqual(process.env.PRODUCT_DEPOT_ENABLED, '1', 'bu test ortami yanlislikla PRODUCT_DEPOT_ENABLED=1 ile calismiyor olmali');
@@ -186,17 +207,51 @@ test('sendPackingTransfer: hiç paketlenmemişken 409 nothing-to-send', async ()
 test('sendPackingTransfer: paketlenen ADET Geçici(2)->Merkez(1) gönderilir; sonraki paketlemede yalnız DELTA gönderilir (ikinci kez tam toplam değil)', async () => {
   const { p, calls } = kur();
   const no = bitmisIsEmri(p, 500);
+  await p.productDepot.sendFinishTransfer(no); // Gecici'ye 500 adet GIRIS yapilmis olmali ki paketleme oradan cekebilsin (2026-12-15 duzeltmesi)
   p.packing.addRow({ stockCode: 'SR001.013', operator: 'Ayşe', woNo: no, boxes: 2, boxQty: 100 }, { now: NOW }); // 200 adet
 
   const r1 = await p.productDepot.sendPackingTransfer(no);
   assert.deepEqual([r1.paketleme.sent, r1.paketleme.pending], [200, 0]);
-  assert.deepEqual([calls[0].body.evraklar[0].satirlar[0].sth_miktar, calls[0].body.evraklar[0].satirlar[0].sth_cikis_depo_no, calls[0].body.evraklar[0].satirlar[0].sth_giris_depo_no], [200, GECICI_DEPO_NO, MERKEZ_DEPO_NO]);
+  assert.deepEqual([calls[1].body.evraklar[0].satirlar[0].sth_miktar, calls[1].body.evraklar[0].satirlar[0].sth_cikis_depo_no, calls[1].body.evraklar[0].satirlar[0].sth_giris_depo_no], [200, GECICI_DEPO_NO, MERKEZ_DEPO_NO]);
 
   // Daha sonra (ör. ertesi gün) 150 adet daha paketlendi: toplam 350, DELTA = 150 gonderilmeli.
   p.packing.addRow({ stockCode: 'SR001.013', operator: 'Ayşe', woNo: no, boxes: 1, boxQty: 150 }, { now: NOW });
   const r2 = await p.productDepot.sendPackingTransfer(no);
-  assert.equal(calls[1].body.evraklar[0].satirlar[0].sth_miktar, 150, 'ikinci sevk yalnizca YENI paketlenen (delta) adedi tasimali');
+  assert.equal(calls[2].body.evraklar[0].satirlar[0].sth_miktar, 150, 'ikinci sevk yalnizca YENI paketlenen (delta) adedi tasimali');
   assert.deepEqual([r2.paketleme.packedTotal, r2.paketleme.sent, r2.paketleme.pending], [350, 350, 0]);
+});
+
+test('sendPackingTransfer: is emri henuz BITMEDEN (uretimde), ILK uretim gununde - gunluk sweep henuz hic Geciciye girmediyse - paketleme 409 awaiting-giris verir, Mikroya HIC gidilmez; sweep Geciciyi doldurunca AYNI paketleme KENDILIGINDEN tamamlanir (2026-12-15, "paketleme gunluk sweepe bagli mi" sorusuyla bulundu)', async () => {
+  const { p, calls, events } = kur();
+  const no = uretimdeIsEmri(p, { startAt: day(3, 7, 30) });
+  events.push(ev(day(3, 8), 500)); // gun 3: 500 adet uretildi
+  p.packing.addRow({ stockCode: 'SR001.013', operator: 'Ayşe', woNo: no, boxes: 5, boxQty: 100 }, { now: day(3, 9) }); // AYNI gun paketlendi (500)
+
+  // Henuz hic giris (ne gunluk sweep ne bitis) olmadi - Gecici'de bu is emrinden GERCEKTEN hic stok yok.
+  await assert.rejects(() => p.productDepot.sendPackingTransfer(no, { now: day(3, 9) }), (e) => e.status === 409 && e.code === 'awaiting-giris');
+  assert.equal(calls.length, 0, 'Mikroya gereksiz bir TRANSFER denemesi gitmemeli');
+  assert.deepEqual([p.productDepot.statusFor(no, { now: day(3, 9) }).paketleme.sent, p.productDepot.statusFor(no, { now: day(3, 9) }).paketleme.pending], [0, 500]);
+
+  // Gun 4: gunluk sweep gun 3'un 500 adedini Geciciye GIRIS yapar.
+  await p.productDepot.sendDailyTransfer(no, { now: day(4, 8) });
+  assert.equal(calls.length, 1);
+
+  // AYNI paketleme cagrisi artik Gecici'de stok oldugu icin BASARIYLA tamamlanir - TAM 500 adet (kismi kalmadi).
+  const r = await p.productDepot.sendPackingTransfer(no, { now: day(4, 8) });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].body.evraklar[0].satirlar[0].sth_miktar, 500);
+  assert.deepEqual([r.paketleme.sent, r.paketleme.pending], [500, 0]);
+});
+
+test('sendPackingTransfer: Gecici\'de KISMEN stok varsa (ör. paketleme formu Gecici\'ye GIRIS yapilmis miktardan fazla gosteriyor - veri girisi hatasi/gecikmesi) yalniz GERCEKTEN Gecici\'de olan kadar gonderilir, iddia edilen tam miktar DEGIL', async () => {
+  const { p, calls } = kur();
+  const no = bitmisIsEmri(p, 500);
+  await p.productDepot.sendFinishTransfer(no); // Gecici'ye 500 adet GIRIS
+  p.packing.addRow({ stockCode: 'SR001.013', operator: 'Ayşe', woNo: no, boxes: 8, boxQty: 100 }, { now: NOW }); // paketleme formu 800 adet gosteriyor
+
+  const r1 = await p.productDepot.sendPackingTransfer(no);
+  assert.equal(calls[1].body.evraklar[0].satirlar[0].sth_miktar, 500, 'Gecici\'de GERCEKTEN olan kadari (500) gonderilir, iddia edilen 800 degil');
+  assert.deepEqual([r1.paketleme.sent, r1.paketleme.pending], [500, 300], '800 - 500 = 300 hala "gonderilmeyi bekliyor" olarak kalir (Geciciye ekstra giris gelmedikce tamamlanmaz)');
 });
 
 test('clearRemaining: henuz bitmemis is emrinde 409 bad-status', async () => {
@@ -348,4 +403,239 @@ test('updatePackingRow: adet artisi da otomatik DELTA olarak gonderilir', async 
   const s = p.productDepot.statusFor(no);
   assert.deepEqual([s.paketleme.sent, s.paketleme.pending], [55, 0]);
   assert.equal(calls.length, 3, 'yalniz YENI delta (15) icin ek bir Mikro cagrisi yapilmali');
+});
+
+/* ============================================================ sendDailyTransfer/sweepDailyTransfers: GUNLUK OTOMATIK sweep (2026-12-15, kullanici istegi) */
+
+test('sendDailyTransfer: uretim gunu henuz KAPANMADIYSA (ayni gun icinde) hicbir sey gondermez, null doner', async () => {
+  const { p, calls, events } = kur();
+  const no = uretimdeIsEmri(p, { startAt: day(3, 7, 30) });
+  events.push(ev(day(3, 8), 300), ev(day(3, 14), 200)); // ayni uretim gunu icinde 500 adet
+  const r = await p.productDepot.sendDailyTransfer(no, { now: day(3, 18) }); // hala gun 3, gece vardiyasi kapanmadi
+  assert.equal(r, null);
+  assert.equal(calls.length, 0);
+  assert.equal(p.productDepot.statusFor(no, { now: day(3, 18) }).bitis.sent, 0);
+});
+
+test('sendDailyTransfer: gun 3 kapaninca gun 3 uretimi GIRIS virmaniyla gonderilir (evraktip=6/tip=0/cins=3, Gecici->Gecici)', async () => {
+  const { p, calls, events } = kur();
+  const no = uretimdeIsEmri(p, { startAt: day(3, 7, 30) });
+  events.push(ev(day(3, 8), 300), ev(day(3, 14), 200)); // gun 3: 500 adet
+  const r = await p.productDepot.sendDailyTransfer(no, { now: day(4, 8) }); // gun 4, 07:00 siniri gecti
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].endpoint, 'DahiliStokHareketKaydetV2');
+  const satir = calls[0].body.evraklar[0].satirlar[0];
+  assert.deepEqual(
+    [satir.sth_stok_kod, satir.sth_miktar, satir.sth_cikis_depo_no, satir.sth_giris_depo_no, satir.sth_evraktip, satir.sth_tip, satir.sth_cins],
+    ['SR001.013', 500, GECICI_DEPO_NO, GECICI_DEPO_NO, 6, 0, 3],
+    'GIRIS virmani: sendFinishTransfer ile AYNI desen, yalniz kind="gunluk" olarak kaydedilir',
+  );
+  assert.deepEqual([r.bitis.sent, r.bitis.produced], [500, 500]);
+  assert.equal(r.bitis.history[0].kind, 'gunluk');
+  const ev1 = p.getWorkOrder(no).events.find((e) => e.kind === 'gecici-depoya-aktarildi');
+  assert.ok(ev1, 'is emri gecmisine (bitis ile AYNI olay turu) yazilmali');
+  assert.match(ev1.detail, /500 adet/);
+  assert.match(ev1.detail, /günlük.*henüz bitmedi/);
+});
+
+test('sendDailyTransfer: AYNI uretim gununde ikinci kez cagrilirsa (bugun zaten gonderildi) null doner, ikinci Mikro istegi gitmez', async () => {
+  const { p, calls, events } = kur();
+  const no = uretimdeIsEmri(p, { startAt: day(3, 7, 30) });
+  events.push(ev(day(3, 8), 500));
+  await p.productDepot.sendDailyTransfer(no, { now: day(4, 8) });
+  assert.equal(calls.length, 1);
+  const r2 = await p.productDepot.sendDailyTransfer(no, { now: day(4, 9) }); // hala gun 4, ayni gun icinde ikinci kontrol
+  assert.equal(r2, null);
+  assert.equal(calls.length, 1, 'ikinci cagri Mikroya hic gitmemeli');
+});
+
+test('sendDailyTransfer: ERTESI GUN yeni uretim olursa yalniz YENI delta gonderilir (kumulatif toplam DEGIL)', async () => {
+  const { p, calls, events } = kur();
+  const no = uretimdeIsEmri(p, { startAt: day(3, 7, 30) });
+  events.push(ev(day(3, 8), 500));
+  await p.productDepot.sendDailyTransfer(no, { now: day(4, 8) }); // gun 3: 500 gonderildi
+  assert.equal(calls[0].body.evraklar[0].satirlar[0].sth_miktar, 500);
+
+  events.push(ev(day(4, 10), 300)); // gun 4: +300 uretim (gun 3'un gonderiminden SONRA)
+  const r = await p.productDepot.sendDailyTransfer(no, { now: day(5, 8) }); // gun 5, gun 4 artik kapandi
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].body.evraklar[0].satirlar[0].sth_miktar, 300, 'yalniz YENI delta (300), kumulatif 800 DEGIL');
+  assert.deepEqual([r.bitis.sent, r.bitis.produced], [800, 800]);
+});
+
+test('sendDailyTransfer: duraklatilmis (duraklatildi) is emrinde de calisir - acik duraklama suresindeki olaylar sayilmaz', async () => {
+  const { p, calls, events } = kur();
+  const no = uretimdeIsEmri(p, { startAt: day(3, 7, 30) });
+  events.push(ev(day(3, 8), 200));
+  p.pauseWorkOrder(no, {}, { now: day(3, 12) }); // 200 adet ONCESINDE duraklatildi
+  events.push(ev(day(3, 13), 999)); // ACIL isin uretimi - duraklama suresinde, bu is emrine SAYILMAMALI
+  const r = await p.productDepot.sendDailyTransfer(no, { now: day(4, 8) });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.evraklar[0].satirlar[0].sth_miktar, 200, 'duraklama SONRASI (acil isin) 999 adet bu is emrine SAYILMAMALI');
+  assert.deepEqual([r.bitis.sent, r.bitis.produced], [200, 200]);
+});
+
+test('sendDailyTransfer: planlandi/bitti/iptal durumundaki is emirlerinde hicbir sey yapmaz (null, Mikroya gidilmez)', async () => {
+  const { p, calls } = kur();
+  const planlandi = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 100, machineId: 'CNC-01' }, { now: day(3) });
+  assert.equal(await p.productDepot.sendDailyTransfer(planlandi.no, { now: day(4, 8) }), null);
+
+  const bitmis = bitmisIsEmri(p, 100);
+  assert.equal(await p.productDepot.sendDailyTransfer(bitmis, { now: day(4, 8) }), null);
+  assert.equal(calls.length, 0);
+});
+
+test('sendDailyTransfer: Mikro hata dönerse BAŞARISIZ kaydedilir; "bugün zaten denendi" kontrolü yalnız BAŞARILI gönderimlere bakar, bu yüzden AYNI gün içinde yeniden denenebilir', async () => {
+  let attempt = 0;
+  const { p, calls, events } = kur({ call: async () => { attempt += 1; if (attempt === 1) throw new Error('MikroAPI\'ye ulaşılamadı'); return { Data: { list: [{ evrakno_seri: 'CNCT', evrakno_sira: '3' }] } }; } });
+  const no = uretimdeIsEmri(p, { startAt: day(3, 7, 30) });
+  events.push(ev(day(3, 8), 150));
+  await assert.rejects(() => p.productDepot.sendDailyTransfer(no, { now: day(4, 8) }), /ulaşılamadı/);
+  assert.equal(p.productDepot.statusFor(no, { now: day(4, 8) }).bitis.sent, 0);
+
+  const r2 = await p.productDepot.sendDailyTransfer(no, { now: day(4, 9) }); // AYNI gun icinde yeniden deneme
+  assert.equal(calls.length, 2);
+  assert.deepEqual([r2.bitis.sent], [150]);
+});
+
+test('sendFinishTransfer: is emri bitince GUNLUK sweep ile zaten gonderilmis miktar DUSULUR, yalniz kalan (son gunun artisi) gonderilir - CIFTE GONDERIM YOK', async () => {
+  const { p, calls, events } = kur();
+  const no = uretimdeIsEmri(p, { target: 800, startAt: day(3, 7, 30) });
+  events.push(ev(day(3, 8), 500));
+  await p.productDepot.sendDailyTransfer(no, { now: day(4, 8) }); // gun 3: 500 gunluk gonderildi
+  assert.equal(calls[0].body.evraklar[0].satirlar[0].sth_miktar, 500);
+
+  events.push(ev(day(4, 10), 300)); // gun 4: +300, toplam 800 (hedef tamamlandi)
+  const f = p.finishWorkOrder(no, { endAt: day(4, 11) }, { now: day(4, 11) });
+  assert.equal(f.result.produced, 800, 'is emrinin dondurulmus toplami GERCEK kumulatif adet (800)');
+
+  const r = await p.productDepot.sendFinishTransfer(no);
+  assert.equal(calls.length, 2, 'gunluk (1) + bitis (2): toplam 800 ICIN YALNIZ IKI Mikro cagrisi, 800 ayrica UCUNCU kez gitmez');
+  assert.equal(calls[1].body.evraklar[0].satirlar[0].sth_miktar, 300, 'bitis YALNIZ kalan deltayi (800-500=300) gondermeli, 800\'u DEGIL');
+  assert.deepEqual([r.bitis.sent, r.bitis.produced], [800, 800]);
+});
+
+test('statusFor: uretimdeki is emrinde "produced" CANLI (telemetriden) hesaplanir, henuz hic gonderim olmasa bile', async () => {
+  const { p, events } = kur();
+  const no = uretimdeIsEmri(p, { startAt: day(3, 7, 30) });
+  events.push(ev(day(3, 8), 120));
+  const s = p.productDepot.statusFor(no, { now: day(3, 14) });
+  assert.deepEqual([s.bitis.produced, s.bitis.sent, s.bitis.pending], [120, 0, 0], 'pending yalniz BITTI durumunda anlamli, henuz 0 kalmali');
+});
+
+test('sweepDailyTransfers: birden fazla aktif is emrini dener, PRODUCT_DEPOT_ENABLED KAPALIYKEN hicbirini denemez', async () => {
+  const { p, calls, events } = kur({ depotEnabled: false });
+  const no1 = uretimdeIsEmri(p, { startAt: day(3, 7, 30) });
+  events.push(ev(day(3, 8), 100));
+  const r = await p.productDepot.sweepDailyTransfers({ now: day(4, 8) });
+  assert.deepEqual(r, { attempted: 0 }, 'kapi kapaliyken is emri listesi bile taranmamali');
+  assert.equal(calls.length, 0);
+  void no1;
+});
+
+test('sweepDailyTransfers: kapi ACIKKEN aktif TUM is emirlerini dener; uretimi olan gonderir, olmayan sessizce atlanir (hata firlatmaz)', async () => {
+  const { p, calls, events } = kur();
+  // Cutoff'u (bkz. "sweepDailyTransfers: cutoff" testleri) bu test icin ONCEDEN, uretimden once, seedliyoruz - bu
+  // testin konusu cok-is-emirli dispatch, cutoff'un kendisi degil; cutoff seedlenmezse ILK sweep cagrisi (yeni
+  // ozellik geregi) backfill yapmaz ve bu test yanlislikla cutoff davranisini test etmis olur.
+  p.db.setSetting(SWEEP_CUTOFF_KEY, String(day(3, 0)));
+  const no1 = uretimdeIsEmri(p, { machine: 'CNC-01', startAt: day(3, 7, 30) });
+  const no2 = uretimdeIsEmri(p, { machine: 'CNC-02', startAt: day(3, 7, 30) }); // bu tezgahta HIC uretim olmayacak
+  events.push(ev(day(3, 8), 70)); // yalniz CNC-01'de (no1'in tezgahinda)
+  const r = await p.productDepot.sweepDailyTransfers({ now: day(4, 8) });
+  assert.equal(r.attempted, 2, 'iki aktif is emri de denenir');
+  assert.equal(calls.length, 1, 'yalniz GERCEKTEN yeni uretimi olan (no1) icin Mikroya gidilir');
+  assert.deepEqual(
+    [p.productDepot.statusFor(no1, { now: day(4, 8) }).bitis.sent, p.productDepot.statusFor(no2, { now: day(4, 8) }).bitis.sent],
+    [70, 0],
+  );
+});
+
+/* ===================================== sweepDailyTransfers: cutoff - ILK ACILISTA BACKFILL YOK (2026-12-21, kullanici istegi) */
+
+test('sweepDailyTransfers: cutoff HIC YOKSA ilk cagri cutoff\'u o anki "now"a sabitler ve HICBIR SEY GONDERMEZ (eski uretim backfill edilmez)', async () => {
+  const { p, calls, events } = kur();
+  // Is emri GUNLER once (gun 1) baslamis, bolca uretim birikmis (gun 1-3) - klasik "sistem simdi ac, binlerce
+  // urun girmesin" senaryosu.
+  const no = uretimdeIsEmri(p, { startAt: day(1, 7, 30) });
+  events.push(ev(day(1, 8), 500));
+  events.push(ev(day(2, 8), 700));
+  events.push(ev(day(3, 8), 300));
+  const r = await p.productDepot.sweepDailyTransfers({ now: day(4, 8) }); // IIK cagri - kapi simdi acildi
+  assert.equal(r.attempted, 1);
+  assert.equal(calls.length, 0, 'ilk cagrida Mikroya HIC gidilmemeli - backfill yok');
+  assert.equal(p.productDepot.statusFor(no, { now: day(4, 8) }).bitis.sent, 0);
+  assert.equal(p.db.getSetting(SWEEP_CUTOFF_KEY), String(day(4, 8)), 'cutoff o anki "now"a sabitlenmis olmali');
+});
+
+test('sweepDailyTransfers: cutoff ayarlandiktan SONRAKI gercek uretim YINE normal sekilde gonderilir (backfill ENGELLENMEZ, yalniz CUTOFF ONCESI engellenir)', async () => {
+  const { p, calls, events } = kur();
+  const no = uretimdeIsEmri(p, { startAt: day(1, 7, 30) });
+  events.push(ev(day(1, 8), 999)); // cutoff ONCESI - hic gonderilmemeli
+  await p.productDepot.sweepDailyTransfers({ now: day(4, 8) }); // cutoff gun 4'e sabitlenir, 0 gonderilir
+  assert.equal(calls.length, 0);
+
+  events.push(ev(day(5, 8), 123)); // cutoff SONRASI gercek yeni uretim
+  const r = await p.productDepot.sweepDailyTransfers({ now: day(6, 8) }); // gun 5 artik kapandi
+  assert.equal(r.attempted, 1);
+  assert.equal(calls.length, 1, 'cutoff sonrasi uretim normal sekilde Mikroya gider');
+  assert.equal(p.productDepot.statusFor(no, { now: day(6, 8) }).bitis.sent, 123, 'cutoff ONCESI 999 adet SAYILMAZ, yalniz SONRAKI 123');
+});
+
+test('sweepDailyTransfers: cutoff\'tan SONRA acilan bir is emrinde cutoff\'un hic etkisi yok - kendi baslangicindan normal sekilde sayilir', async () => {
+  const { p, calls, events } = kur();
+  p.db.setSetting(SWEEP_CUTOFF_KEY, String(day(3, 0))); // cutoff ONCEDEN seedli (gun 3'ten once)
+  const no = uretimdeIsEmri(p, { startAt: day(5, 7, 30) }); // is emri cutoff'tan SONRA basliyor
+  events.push(ev(day(5, 8), 42));
+  const r = await p.productDepot.sweepDailyTransfers({ now: day(6, 8) });
+  assert.equal(r.attempted, 1);
+  assert.equal(calls.length, 1);
+  assert.equal(p.productDepot.statusFor(no, { now: day(6, 8) }).bitis.sent, 42);
+});
+
+test('sweepDailyTransfers: cutoff BIR KERE sabitlenir, ikinci cagri AYNI degeri okur (degistirmez)', async () => {
+  const { p } = kur();
+  uretimdeIsEmri(p, { startAt: day(1, 7, 30) }); // en az bir aktif is emri olmali ki sweep gercekten cutoff'u yazsin
+  await p.productDepot.sweepDailyTransfers({ now: day(4, 8) });
+  const ilkCutoff = p.db.getSetting(SWEEP_CUTOFF_KEY);
+  assert.equal(ilkCutoff, String(day(4, 8)));
+  await p.productDepot.sweepDailyTransfers({ now: day(10, 8) }); // cok daha sonra ikinci cagri
+  assert.equal(p.db.getSetting(SWEEP_CUTOFF_KEY), ilkCutoff, 'cutoff bir kere yazilir, bir daha DEGISMEZ');
+});
+
+test('sendDailyTransfer: cutoffMs VERILMEZSE (dogrudan cagrilirsa, sweep disinda) eski davranis degismez - w.startedAt\'ten sayar', async () => {
+  const { p, calls, events } = kur();
+  const no = uretimdeIsEmri(p, { startAt: day(3, 7, 30) });
+  events.push(ev(day(3, 8), 500));
+  const r = await p.productDepot.sendDailyTransfer(no, { now: day(4, 8) }); // cutoffMs HIC verilmedi
+  assert.equal(calls.length, 1, 'cutoffMs verilmeyince w.startedAt\'ten itibaren normal gonderim yapilir');
+  assert.deepEqual([r.bitis.sent], [500]);
+});
+
+/* ================================== sendDailyTransfer: UST SINIR da `now` DEGIL, GUNUN 07:00 SINIRI (2026-12-21, kullanici istegi: "hep 24 saatlik urun yazilmasini istiyoruz") */
+
+test('sendDailyTransfer: sweep GEC calisirsa (saat 08:00, sistem 07:00-08:00 arasi cokmustu varsayimiyla) o aradaki 1 saatlik, HENUZ KAPANMAMIS bugunun uretimi DAHIL EDILMEZ - yalniz TAM kapanmis onceki gun gonderilir', async () => {
+  const { p, calls, events } = kur();
+  const no = uretimdeIsEmri(p, { startAt: day(1, 7, 30) });
+  events.push(ev(day(3, 8, 30), 500)); // gun 3'un ICINDE (07:00-19:00 arasi), TAM KAPANMIS - sayilmali
+  events.push(ev(day(4, 7, 30), 999)); // gun 4'un 07:00 SINIRINDAN SONRA (bugunun, HENUZ ACIK gunun ICINDE) - SAYILMAMALI
+
+  const r = await p.productDepot.sendDailyTransfer(no, { now: day(4, 8) }); // sweep saat 08:00'de calisiyor (07:00'de cokmus varsayimi)
+  assert.equal(calls.length, 1);
+  assert.deepEqual([r.bitis.sent], [500], 'yalniz gun 3\'un (TAM KAPANMIS) 500 adedi gitti, gun 4\'un henuz acik 999\'u DAHIL EDILMEDI');
+
+  // ERTESI GUN (gun 5) sweep calisinca, gun 4'un o zaman disinda birakilan 999 adedi simdi dogru sekilde gelir.
+  const r2 = await p.productDepot.sendDailyTransfer(no, { now: day(5, 8) });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].body.evraklar[0].satirlar[0].sth_miktar, 999, 'ikinci gonderim YALNIZ gun 4\'un YENI deltasini (999) tasir, kumulatif 1499\'u DEGIL');
+  assert.deepEqual([r2.bitis.sent], [1499], 'statusFor.bitis.sent KUMULATIF toplamdir (500+999), delta degil');
+});
+
+test('sendDailyTransfer: sweep TAM saat 07:00\'de (gecikmesiz) calisirsa da AYNI 24 saatlik kapanmis gunu gonderir (ust sinir davranisi gecikmeden bagimsiz)', async () => {
+  const { p, calls, events } = kur();
+  const no = uretimdeIsEmri(p, { startAt: day(1, 7, 30) });
+  events.push(ev(day(3, 8, 30), 500));
+  const r = await p.productDepot.sendDailyTransfer(no, { now: day(4, 7) }); // TAM 07:00'de, hic gecikme yok
+  assert.equal(calls.length, 1);
+  assert.deepEqual([r.bitis.sent], [500]);
 });

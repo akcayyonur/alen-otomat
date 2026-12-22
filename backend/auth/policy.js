@@ -62,6 +62,8 @@ export const SCREEN_ROUTES = Object.freeze([
 
   // paketleme formu (EYS.FR.007)
   [['GET'], /^\/api\/planning\/packing\/(?:sheet|suggest|product-search|cards)$/, 'paketleme', 'read'],
+  // "Aralik" gorunumu (gun gun + interval, 2026-12-17): secili tarih araligindaki tum satirlar + gun x vardiya toplamlari
+  [['GET'], /^\/api\/planning\/packing\/range(?:\.csv)?$/, 'paketleme', 'read'],
   [['PUT'], /^\/api\/planning\/packing\/sheet\/air$/, 'paketleme', 'write'],
   [['POST'], /^\/api\/planning\/packing\/rows$/, 'paketleme', 'write'],
   [['PUT'], /^\/api\/planning\/packing\/rows\/\d{1,12}$/, 'paketleme', 'write'],
@@ -97,10 +99,13 @@ export const SCREEN_ROUTES = Object.freeze([
   // kalite raporu PDF'leri (rapor numarasina gore, klasorden YA DA elle "Duzenle" penceresinden): okuma herkese;
   // ekleme (POST, klasorden eslemek gibi) 'gkk' yazabilen her role acik (2026-12-03); klasor ayari/esleme de ayni
   // role acik (2026-11-25 kullanici istegi) - digerlerinde ("silme/Excel iceri aktarma kayitsiz -> admin", bkz.
-  // doc-folder.js) bilerek izlenen desenin istisnasi; dosyayi KALDIRMA (DELETE) kayitsiz -> admin (geri donussuz).
+  // doc-folder.js) bilerek izlenen desenin istisnasi. Dosyayi KALDIRMA (DELETE) da ayni role acildi (2026-12-09,
+  // kullanici istegi: "gkk rapor no ekraninda yazabilir yetkisi olanda kaldir tusu da gorunsun" - eskiden
+  // kayitsiz -> admin'di, DUZELT/SIL kaydindaki ayni 2026-12-03 kararinin dogal uzantisi).
   [['GET'], /^\/api\/planning\/gkk\/\d{1,12}\/files$/, 'gkk', 'read'],
   [['POST'], /^\/api\/planning\/gkk\/\d{1,12}\/files$/, 'gkk', 'write'],
   [['GET'], /^\/api\/planning\/gkk-files\/\d{1,12}$/, 'gkk', 'read'],
+  [['DELETE'], /^\/api\/planning\/gkk-files\/\d{1,12}$/, 'gkk', 'write'],
   // kalite kontrol onayi (EYS.FR.006, dijital): okuma herkese, kaydetme GKK'yi duzenleyebilen AYNI role acik
   [['GET'], /^\/api\/planning\/gkk\/\d{1,12}\/approval$/, 'gkk', 'read'],
   [['GET'], /^\/api\/planning\/gkk\/\d{1,12}\/approval\/suggest$/, 'gkk', 'read'],
@@ -218,6 +223,7 @@ export const SCREEN_ROUTES = Object.freeze([
   [['POST'], /^\/api\/planning\/incoming-orders\/(?:pdf|email-table)$/, 'yenisiparis', 'write'],
   [['PUT'], /^\/api\/planning\/incoming-orders\/lines\/\d{1,12}$/, 'yenisiparis', 'write'],
   [['POST'], /^\/api\/planning\/incoming-orders\/lines\/\d{1,12}\/(?:approve|reject)$/, 'yenisiparis', 'write'],
+  [['POST'], /^\/api\/planning\/incoming-orders\/\d{1,12}\/approve-matched$/, 'yenisiparis', 'write'],
 
   [['GET'], /^\/api\/planning\/material(?:\/.*)?$/, 'hammadde', 'read'],
   [['POST'], /^\/api\/planning\/material\/mikro\/(?:transfer|virman)-preview$/, 'hammadde', 'read'],
@@ -225,6 +231,10 @@ export const SCREEN_ROUTES = Object.freeze([
   // sarfiyat/fis ekranindan gizle/geri getir (is emri KAYDI SILINMEZ, yalniz bu rapordan cikar): fis yazma yetkisiyle AYNI
   [['POST'], /^\/api\/planning\/material\/consumption\/(?:hide|unhide)$/, 'hammadde', 'write'],
   [['POST'], /^\/api\/planning\/material\/mikro\/(?:transfer|virman)-send$/, 'hammadde', 'write'],
+  // "Sayim sonrasi yakalama" panelinin kendi (takip edilen) virman gonderimi: ayri uc, GENEL virman-send'den FARKLI
+  [['POST'], /^\/api\/planning\/material\/catch-up\/virman-send$/, 'hammadde', 'write'],
+  [['POST'], /^\/api\/planning\/material\/catch-up\/merge-cutoff$/, 'hammadde', 'write'],
+  [['POST'], /^\/api\/planning\/material\/catch-up\/reconcile$/, 'hammadde', 'write'],
   // hammadde karantinasi (yanlis teslimat): olustur/yeniden dene/iade yazma; silme kayitsiz -> admin (diger karantina/takip ozellikleriyle AYNI "idari islemler admin'e" deseni)
   [['POST'], /^\/api\/planning\/material\/quarantine$/, 'hammadde', 'write'],
   [['POST'], /^\/api\/planning\/material\/quarantine\/\d{1,12}\/(?:retry-transfer|return)$/, 'hammadde', 'write'],
@@ -236,6 +246,12 @@ export const SCREEN_ROUTES = Object.freeze([
   [['DELETE'], /^\/api\/planning\/material\/stock-count\/\d{1,12}$/, 'hammadde', 'write'],
   [['GET'], /^\/api\/planning\/efficiency(?:\.csv)?$/, 'verimlilik', 'read'],
   [['GET'], /^\/api\/planning\/downtime-report(?:\.csv)?$/, 'verimlilik', 'read'],
+  // cevrim karsilastirma (planlanan <-> olculen cevrim, 2026-12-11): yeni, ayri rapor ekrani - yalniz okuma (verimlilik ile AYNI desen)
+  [['GET'], /^\/api\/planning\/cycle-compare(?:\.csv)?$/, 'cevrimkarsilastirma', 'read'],
+  // hurda analizi (uretim/karantina + paketleme hurdasi birlesik, 2026-12-09): yeni, ayri rapor ekrani - yalniz okuma
+  [['GET'], /^\/api\/planning\/scrap-report(?:\.csv)?$/, 'hurdaanalizi', 'read'],
+  // hurda analizi "Miktarlar" sekmesi (2026-12-16): AYNI ekran, ikinci bir gorunum - ayni yetki
+  [['GET'], /^\/api\/planning\/scrap-quantities(?:\.csv)?$/, 'hurdaanalizi', 'read'],
   [['POST'], /^\/api\/planning\/schedule\/apply$/, 'cizelgeleme', 'write'],
 
   // fiyat calismasi: urun karti acilmadan onceki on calisma - olusturma/silme (teknik resim yukleme) HER ZAMAN admin (kayitsiz birakilir)

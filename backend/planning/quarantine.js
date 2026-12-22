@@ -30,6 +30,7 @@
 import { PlanningError } from './errors.js';
 import { foldTr } from './normalize.js';
 import { text, day, number } from './fields.js';
+import { classifyDetectedAt } from './scrap.js';
 
 export const STATUS = Object.freeze(['acik', 'kapali']);
 
@@ -344,6 +345,67 @@ export class Quarantine {
         );
       }
     }
+  }
+
+  /**
+   * Bir iş emrine bağlı TÜM karantina kayıtlarının hurda toplamı (Hurda analizi raporu için, bkz. `scrap.js`).
+   * Her kayıt için: kaydın KENDİ `scrapQty` alanı doluysa o kullanılır, boşsa o kayda bağlı tashih (EYS.FR.049)
+   * kayıtlarının hurda toplamına düşülür — ikisi ASLA toplanmaz (kullanıcı kararı, 2026-12-09: aynı hurda iki
+   * ayrı yerde kayıtlıysa iki kez sayılmasın). `get()`'ten FARKLI, tek sorguda toplar (N+1 yok).
+   * @param {string} woNo @returns {number}
+   */
+  scrapForWorkOrder(woNo) {
+    const entries = this.db.prepare('SELECT id, scrap_qty FROM quarantine_entries WHERE wo_no = ?').all(String(woNo));
+    if (entries.length === 0) return 0;
+    const ids = entries.map((e) => Number(e.id));
+    const corrTotals = Object.fromEntries(
+      this.db.prepare(`SELECT quarantine_id, COALESCE(SUM(scrap_qty), 0) AS n FROM quarantine_corrections WHERE quarantine_id IN (${ids.map(() => '?').join(',')}) GROUP BY quarantine_id`)
+        .all(...ids).map((r) => [Number(r.quarantine_id), Number(r.n)]),
+    );
+    return entries.reduce((sum, e) => sum + (e.scrap_qty != null ? Number(e.scrap_qty) : (corrTotals[Number(e.id)] ?? 0)), 0);
+  }
+
+  /**
+   * ÜRÜN bazında, "uygunsuzluk tespit yeri" alanına göre Üretim/Müşteri'ye ayrılmış parti+hurda toplamları
+   * (Hurda analizi "Miktarlar" görünümü için, bkz. `scrap.js` dosya başı). `scrapForWorkOrder`'ın AKSİNE iş
+   * emrine bağlı olma şartı YOK (bu kayıtların çoğu hiç iş emrine bağlanmıyor) — TÜM kayıtlar taranır.
+   * Sınıflanamayan bir değer (ör. "PAKETLEME", boş, tanınmayan bir yazım) hiçbir gruba girmez.
+   * Aynı ürünün birden çok kaydı varsa toplanır (kendi `scrapQty`/tashih ayrımı — `scrapForWorkOrder`'daki "ikisi
+   * toplanmaz" kuralı — burada da geçerli: kaydın KENDİ `scrap_qty`'si varsa o, yoksa tashih toplamı kullanılır).
+   * `fromMs`/`toMs` verilirse (yarı açık `[fromMs, toMs)`, Hurda analizi "Miktarlar" sekmesi, 2026-12-17,
+   * kullanıcı isteği: "all time olmasın") yalnız GİRİŞ tarihi (`entered_on` — "uygunsuzluk tespit yeri" ALANI
+   * `detected_at` DEĞİL, o serbest metin bir konum, tarih değil) bu aralıkta olan kayıtlar sayılır; ikisi de
+   * verilmezse TÜM zamanlar (geriye dönük uyumlu).
+   * @returns {{codeKey: string, stockCode: string|null, productLabel: string|null, uretim: {batchQty: number, scrapQty: number}, musteri: {batchQty: number, scrapQty: number}}[]}
+   */
+  quantitiesByProduct({ fromMs, toMs } = {}) {
+    const ranged = fromMs != null && toMs != null;
+    const rows = this.db.prepare(
+      `SELECT id, stock_code, product_label, detected_at, batch_qty, scrap_qty FROM quarantine_entries${ranged ? ' WHERE entered_on >= ? AND entered_on < ?' : ''}`,
+    ).all(...(ranged ? [fromMs, toMs] : []));
+    if (rows.length === 0) return [];
+    const ids = rows.map((r) => Number(r.id));
+    const corrTotals = Object.fromEntries(
+      this.db.prepare(`SELECT quarantine_id, COALESCE(SUM(scrap_qty), 0) AS n FROM quarantine_corrections WHERE quarantine_id IN (${ids.map(() => '?').join(',')}) GROUP BY quarantine_id`)
+        .all(...ids).map((r) => [Number(r.quarantine_id), Number(r.n)]),
+    );
+    const map = new Map();
+    for (const r of rows) {
+      const bucket = classifyDetectedAt(r.detected_at);
+      if (!bucket) continue;
+      const stockCode = r.stock_code ? String(r.stock_code).trim() : '';
+      const codeKey = stockCode ? foldTr(stockCode) : foldTr(r.product_label);
+      if (!codeKey) continue;
+      const g = map.get(codeKey) ?? {
+        codeKey, stockCode: stockCode || null, productLabel: r.product_label,
+        uretim: { batchQty: 0, scrapQty: 0 }, musteri: { batchQty: 0, scrapQty: 0 },
+      };
+      if (!g.stockCode && stockCode) g.stockCode = stockCode;
+      g[bucket].batchQty += r.batch_qty != null ? Number(r.batch_qty) : 0;
+      g[bucket].scrapQty += r.scrap_qty != null ? Number(r.scrap_qty) : (corrTotals[Number(r.id)] ?? 0);
+      map.set(codeKey, g);
+    }
+    return [...map.values()];
   }
 
   /** Yanlış girilen tashih satırını sil. Yalnız yönetici. */

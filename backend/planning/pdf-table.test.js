@@ -181,9 +181,22 @@ test('extractDocOrderNo: etiket "Eba Numarası" tek basina (kisaltmasiz "Satına
   assert.equal(extractDocOrderNo(runs), '4100018539');
 });
 
-test('extractDocOrderNo: taninan etiket hic YOKSA null doner, asla tahmin edilmez', () => {
+// Ayvaz "Satınalma Belgesi" orüntüsü (2026-12-10, gerçek "Satınalma Belgesi.pdf" ile bulundu): "Sipariş No"
+// etiketi burada Konveyör/SAP'ten FARKLI yerleşimde — kendi hücresinde TEK BAŞINA, değer AYNI satırda hemen
+// bitişik bir sonraki hücrede ("Sipariş No" | "SAS0250141"), tarihle hiç fuze değil.
+test('extractDocOrderNo: Ayvaz orüntüsü - etiket kendi hücresinde tek başına, değer AYNI satırda hemen sonraki hücrede (harf önekli PO no, 3+7 hane) KESİLMEDEN doğru çıkarılır', () => {
+  const runs = [{ x: 20, y: 700, text: 'Sipariş No' }, { x: 120, y: 700, text: 'SAS0250141' }];
+  assert.equal(extractDocOrderNo(runs), 'SAS0250141', 'harf oneki ("SAS") KESILMEMELI, tam deger donmeli');
+});
+
+test('extractDocOrderNo: "Sipariş No" etiketi Konveyör/SAP tarzı AYRI satırda bir değere de uyar (yedek yol, aynı mekanizma)', () => {
   const runs = [{ x: 20, y: 700, text: 'Sipariş No' }, { x: 20, y: 650, text: '4100018539' }];
-  assert.equal(extractDocOrderNo(runs), null, "'SIPARISNO' tek basina DOC_ORDER_NO_KEYWORDS'te yok - bu TABLO icindeki satir bazli custOrderNo'nun etiketi, belge-duzeyi degil");
+  assert.equal(extractDocOrderNo(runs), '4100018539');
+});
+
+test('extractDocOrderNo: taninan HICBIR etiket YOKSA null doner, asla tahmin edilmez', () => {
+  const runs = [{ x: 20, y: 700, text: 'Müşteri Kodu' }, { x: 20, y: 650, text: '4100018539' }];
+  assert.equal(extractDocOrderNo(runs), null, 'tanınan hiçbir anahtar kelime (DOC_ORDER_NO_KEYWORDS) yok - tahmin edilmemeli');
 });
 
 test('extractDocOrderNo: etiket bulunur ama sonraki birkac satirda 6+ rakamli bir deger hic YOKSA null doner', () => {

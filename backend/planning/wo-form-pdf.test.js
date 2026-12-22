@@ -79,6 +79,13 @@ test('form PDF: boş alanlar boş kalır, dolu alanlar yazılır (kimlik, numara
   assert.ok(!bos.includes(ascii('GK26.291')) && !bos.includes(ascii('22,42 GR')));
 });
 
+test('form PDF: ölçülen üretim süresi (ÜRETİM) doluysa yazılır, boşsa boş kalır (2026-12-11, eskiden hep boştu)', () => {
+  const s = metin(buildWorkOrderFormPdf(ornek({ measuredCycleSec: 24.5 }), { now: NOW }));
+  assert.ok(s.includes(ascii('24,5 SN')), 'ölçülen üretim süresi yazılmalı');
+  const bos = metin(buildWorkOrderFormPdf(ornek({ measuredCycleSec: null }), { now: NOW }));
+  assert.ok(!bos.includes(ascii('24,5 SN')));
+});
+
 test('form PDF: uzun açıklama satırlara bölünür ve sayfa dışına taşmaz', () => {
   const uzun = Array.from({ length: 80 }, (_, i) => `kelime${i}`).join(' ');
   const buf = buildWorkOrderFormPdf(ornek({ note: uzun }), { now: NOW });

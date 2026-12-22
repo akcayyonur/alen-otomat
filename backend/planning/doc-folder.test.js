@@ -159,9 +159,20 @@ test('guncelleme: klasorden eslenmis dosya degistiyse (yeni revizyon) yenisiyle 
     assert.equal(k.p.drawingTracking.list({ q: 'SR001.001' }).items[0].revNo, 1, 'teknik resim takip: gercek revizyon rev_no +1 artti');
     const dosyalar = k.p.getProduct('SR001.001').files;
     assert.deepEqual(dosyalar.map((f) => [f.name, f.source]).sort(), [['SR001.001.pdf', 'klasor'], ['elle-ek.pdf', 'elle']]);
+    // ESKI (REV-A) dosya SILINMEDI, "onceki revizyon" olarak arsivde duruyor (2026-12-09, kullanici istegi)
+    const { previous: oncekiA } = k.p.productDrawingFiles('SR001.001');
+    assert.equal(oncekiA.length, 1, 'bir onceki revizyon arsivde');
+    assert.equal(oncekiA[0].name, 'SR001.001.pdf');
     // guncelleme istenmediyse (varsayilan) degisen dosya YENIDEN okunmaz
     k.yaz(k.resim, 'SR001.001.pdf', pdf('REV-C'));
     assert.equal(k.p.drawingFolder.match({ now: NOW }).updated, 0);
+    // IKINCI gercek revizyon (REV-B -> REV-C): en fazla 1 nesil tutulur, REV-A arsivi TAMAMEN silinir, REV-B arsivlenir
+    const guncel2 = k.p.drawingFolder.match({ update: true, now: NOW });
+    assert.deepEqual([guncel2.updated, guncel2.products], [1, 1]);
+    const { items: aktif2, previous: onceki2 } = k.p.productDrawingFiles('SR001.001');
+    assert.deepEqual(aktif2.map((f) => f.name).sort(), ['SR001.001.pdf', 'elle-ek.pdf'], 'aktif hala yalniz 2 dosya');
+    assert.equal(onceki2.length, 1, 'yalniz EN SON nesil arsivde kalir');
+    assert.equal(onceki2[0].name, 'SR001.001.pdf');
   } finally { k.bitir(); }
 });
 

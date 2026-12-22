@@ -16,7 +16,7 @@ Three roles, same login flow, very different usage context:
 
 ## Product Purpose
 
-CNC Telemetri Platformu reads live production data directly from the factory's CNC lathes (Syntec controllers, ARIX T-42CL) and shows it on a real-time dashboard (status, spindle/feed, part counts, cycle time) — replacing the previous "walk to the machine and look" approach. A second module, **Planlama**, layers production-management features on top (work orders, raw-material reservation, packing, quality/ölçü records, efficiency reports) to replace paper forms and Excel sheets the shop used before, because the factory's ERP (Mikro) cannot currently be written to from this system (read-only SQL export/Excel import today; a real write API exists but requires a Mikro license this installation does not yet have).
+CNC Telemetri Platformu reads live production data directly from the factory's CNC lathes (mostly Syntec-controlled ARIX T-42CL turning centers; a newly arrived, FANUC-controlled Swiss-type lathe — NIDEC TAKISAWA ST-366, tracked as CNC-09 — is being onboarded into planning screens but has no live telemetry yet, pending an official FANUC FOCAS2 SDK) and shows it on a real-time dashboard (status, spindle/feed, part counts, cycle time) — replacing the previous "walk to the machine and look" approach. A second module, **Planlama**, layers production-management features on top (work orders, raw-material reservation, packing, quality/ölçü records, efficiency reports) to replace paper forms and Excel sheets the shop used before, because the factory's ERP (Mikro) cannot currently be written to from this system (read-only SQL export/Excel import today; a real write API exists but requires a Mikro license this installation does not yet have).
 
 ## Positioning
 
@@ -24,7 +24,7 @@ Not a market product — purpose-built for this one factory (Alen Otomat, a CNC 
 
 ## Operating Context
 
-- 8 CNC lathes on the shop floor, one office PC running the backend, one factory-floor PC for the shared operator account, optional remote viewers over Tailscale.
+- 9 CNC lathes on the shop floor (8 Syntec-controlled ARIX turning centers already live; a 9th, FANUC-controlled Swiss-type lathe — NIDEC TAKISAWA ST-366, CNC-09 — just arrived, is tracked in planning screens, but has no live telemetry yet), one office PC running the backend, one factory-floor PC for the shared operator account, optional remote viewers over Tailscale.
 - The physical artifacts this software replaces or drives: duruş kartı (downtime card), ürün tanıtım kartı (product ID card, printed and physically attached to each crate), paketleme formu, ölçü kontrolü föyü, GKK rapor numaraları, ilk onay raporu — all previously paper, several still co-exist as printed output from this system (A4/A5 printable forms).
 - Factory floor is a working machine shop: noise, oily hands, operators standing and moving between tasks — not an office desk context, for the operator role specifically.
 - The office/admin side is a normal desk environment with multi-hour sessions reviewing dense tables and reports.

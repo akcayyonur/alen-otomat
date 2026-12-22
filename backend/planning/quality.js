@@ -493,9 +493,32 @@ export class Quality {
 
   /* ===================================================== urun dosyalari (teknik resim PDF + etiket Word) */
 
-  /** Ürün kartındaki dosyalar (içerik olmadan). @returns {{id: number, kind: string, name: string, size: number, pages: number, source: string, addedAt: number}[]} */
+  /** Ürün kartındaki AKTİF (güncel) dosyalar (içerik olmadan). @returns {{id: number, kind: string, name: string, size: number, pages: number, source: string, addedAt: number}[]} */
   listProductFiles(codeKey) {
     return this.db.productFiles(codeKey).map(({ sha, ...f }) => f);
+  }
+
+  /**
+   * Ürünün ARŞİVLENMİŞ (bir önceki revizyon) dosyaları — klasörden güncellenirken SİLİNMEYİP buraya taşınan
+   * tek nesil geçmiş (2026-12-09, kullanıcı isteği: "yeni resmi yükleyince eskiyi silmesin, bir öncekine de
+   * bakabilsinler"). @param {string} codeKey @param {'cizim'|'etiket'|null} [kind]
+   */
+  listArchivedProductFiles(codeKey, kind = null) {
+    return this.db.archivedProductFiles(codeKey, kind).map(({ sha, ...f }) => f);
+  }
+
+  /**
+   * Bir dosyayı SİLMEDEN "önceki revizyon" yapar (içerik/indirme ucu aynı kalır, yalnız aktif listeden/dosya
+   * sayısından düşer). Aynı ürün+tür için en fazla 1 nesil arşiv tutulur: çağıran, YENİ arşivlemeden önce
+   * `purgeArchivedProductFiles` ile eskisini temizlemeli (bkz. doc-folder.js#match).
+   */
+  archiveProductFile(id, { now = Date.now() } = {}) {
+    if (!this.db.archiveProductFile(Number(id), now)) throw new PlanningError('Dosya bulunamadı.', 404);
+  }
+
+  /** Bir ürün+türün ÖNCEDEN arşivlenmiş dosyasını/dosyalarını TAMAMEN siler (yalnız 1 nesil geçmiş tutmak için). */
+  purgeArchivedProductFiles(codeKey, kind) {
+    for (const f of this.db.archivedProductFiles(codeKey, kind)) this.removeProductFile(f.id);
   }
 
   /**

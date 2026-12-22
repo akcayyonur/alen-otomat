@@ -5,10 +5,17 @@
  *
  * "Merkez depoya sevk" artık paketleme satırı eklenince/düzenlenince OTOMATİK denenir (kullanıcı kararı,
  * 2026-11-04 — bkz. `planning.js` `addPackingRow`/`updatePackingRow`); buradaki "Merkeze sevk et…" düğmesi hâlâ
- * duruyor, yalnız ELLE YENİDEN DENEME içindir (otomatik deneme başarısız/Mikro kapalıysa). "Geçici depoya aktar…"
- * (iş emri bitince) ve "Farkı temizle…" (kalan fark) BİLEREK otomatikleşmedi: ikisi de admin'in bir ŞEYİ
- * kesinleştirdiği anlar — üretimin GERÇEKTEN bittiği, paketlemenin GERÇEKTEN bittiği — sistem bunu kendiliğinden
- * bilemez (bkz. `backend/planning/product-depot.js` başındaki uzun not).
+ * duruyor, yalnız ELLE YENİDEN DENEME içindir (otomatik deneme başarısız/Mikro kapalıysa). "Farkı temizle…"
+ * (kalan fark) BİLEREK otomatikleşmedi: admin'in paketlemenin GERÇEKTEN bittiğini kesinleştirdiği bir ANDIR,
+ * sistem bunu kendiliğinden bilemez (bkz. `backend/planning/product-depot.js` başındaki uzun not).
+ *
+ * "Geçici depoya aktarım" ARTIK yalnız iş emri bitince değil, HER ÜRETİM GÜNÜ kapanınca da SESSİZCE/OTOMATİK
+ * ilerler (2026-12-15, kullanıcı isteği — `product-depot.js` `sendDailyTransfer`/`sweepDailyTransfers`):
+ * haftalarca süren büyük iş emirlerinde tamamının bitmesi beklenmez, `d.bitis.sent`/`d.bitis.history` buradaki
+ * her iki gönderim türünü (günlük + bitiş) BİRLEŞİK gösterir — usta/admin için ikisi tek bir akıştır, ayırt
+ * etmesi gerekmez. "Geçici depoya aktar…" düğmesi (yalnız iş emri bitince, `bitti` durumunda görünür) HÂLÂ
+ * MANUELDİR ve KALDIRILMADI: bu, günlük sürecin biriktirdiği (genelde küçük/sıfıra yakın) kalan farkı tamamlar,
+ * ama "iş emri GERÇEKTEN bitti" kesinleştirmesi hâlâ admin'in elindedir — sessizce otomatikleşmedi.
  */
 import { escapeHtml } from './format.js';
 import { chip, fmtNum } from './planning-common.js';
@@ -67,7 +74,7 @@ export function depotPanelHtml(w) {
   return (
     '<section class="pl-prog" data-role="depot">' +
     '<h4 class="sub">Bitmiş ürün depo akışı (Mikro)</h4>' +
-    '<p class="hint">İş emri bitince üretilen adet Geçici depoda GİRİŞ virmanıyla oluşur, paketlenince (paketleme formu toplamı) Geçici\'den Merkez depoya Depolar Arası Sevk Fişiyle aktarılır.</p>' +
+    '<p class="hint">İş emri bitince ya da her üretim günü kapanınca üretilen adet Geçici depoda GİRİŞ virmanıyla otomatik oluşur, paketlenince (paketleme formu toplamı) Geçici\'den Merkez depoya Depolar Arası Sevk Fişiyle aktarılır.</p>' +
     karantinaLine +
     '<div class="pl-kpis">' +
     line('Geçici depoya aktarım', d.bitis, 'depot-finish-send', 'Geçici depoya aktar…') +

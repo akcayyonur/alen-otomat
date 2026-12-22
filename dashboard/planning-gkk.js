@@ -30,6 +30,15 @@ const MATCH = Object.freeze({
 });
 const matchChip = (kind) => (MATCH[kind] ? chip(...MATCH[kind]) : '');
 
+/** Rapor no'ları ("GK26.473" gibi) sayısal olarak karşılaştırır (yıl, sonra sıra); biçime uymayan değerler
+ * metin olarak karşılaştırılır — eski/elle girilmiş, kalıba uymayan bir kayıt sıralamayı BOZMASIN diye. */
+function compareReportNo(a, b) {
+  const pa = /^GK(\d+)\.(\d+)$/i.exec(String(a ?? '').trim());
+  const pb = /^GK(\d+)\.(\d+)$/i.exec(String(b ?? '').trim());
+  if (pa && pb) return Number(pa[1]) - Number(pb[1]) || Number(pa[2]) - Number(pb[2]);
+  return String(a ?? '').localeCompare(String(b ?? ''), 'tr');
+}
+
 /* ============================================================== Kalite kontrol onayi (EYS.FR.006, dijital) */
 
 const PARTI_LABEL = Object.freeze({ kabul: 'Kabul', ret: 'Ret', sartli_kabul: 'Şartlı Kabul' });
@@ -71,7 +80,9 @@ const sonucChip = (s) => (s === 'ok' ? chip('ok', '✓', 'OK')
 export function renderGkk(host) {
   const admin = isAdminRole();
   const yazabilir = canWrite('gkk');
-  const st = { q: '', items: [], total: 0, count: 0, next: null, seq: 0 };
+  // `sortDir`: null = sunucu sırası (en yeni önce); 'asc'/'desc' = "RAPOR NO" başlığına basılınca (2026-12-11,
+  // kullanıcı isteği: "rapor no var ya burada ona tıklayınca küçükten büyüğe - büyükten küçüğe sıralasın").
+  const st = { q: '', items: [], total: 0, count: 0, next: null, seq: 0, sortDir: null };
   host.innerHTML =
     '<div class="pl-bar"><input type="search" class="pl-search pl-search-big" data-role="q" placeholder="Hammadde cinsi (ör. AA24 X 13) ya da rapor no ara…" aria-label="GKK kaydı ara" autocomplete="off">' +
     '<button type="button" class="icon-btn" data-act="print">Listeyi yazdır</button>' +
@@ -88,9 +99,15 @@ export function renderGkk(host) {
     $('count').innerHTML = st.total === 0
       ? (st.q ? 'Eşleşen kayıt yok.' : `Henüz kayıt yok.${nasil.length ? ` ${nasil.join(' ya da ')}.` : ''}`)
       : `${fmtNum(st.total)}${st.total !== st.count ? ` / ${fmtNum(st.count)}` : ''} kayıt · sıradaki numara <b class="mono">${escapeHtml(st.next?.no ?? '—')}</b>`;
+    const sortArrow = st.sortDir === 'asc' ? ' ▲' : st.sortDir === 'desc' ? ' ▼' : '';
+    const items = st.sortDir
+      ? [...st.items].sort((a, b) => (st.sortDir === 'asc' ? 1 : -1) * compareReportNo(a.reportNo, b.reportNo))
+      : st.items;
     $('list').innerHTML = st.items.length === 0 ? '' :
-      '<table class="tbl tbl-pl"><thead><tr><th class="num">Sıra</th><th>Hammadde cinsi</th><th>Rapor no</th><th>Üretici rapor tarihi</th><th>Açıklama</th><th>Kalite raporu</th><th>Kalite kontrol onayı</th>' + (yazabilir ? '<th></th>' : '') + '</tr></thead><tbody>' +
-      st.items.map((g, i) =>
+      '<table class="tbl tbl-pl"><thead><tr><th class="num">Sıra</th><th>Hammadde cinsi</th>' +
+      `<th class="pl-sortable" data-act="sort-reportno" role="button" tabindex="0" aria-label="Rapor no'ya göre sırala">Rapor no${sortArrow}</th>` +
+      '<th>Üretici rapor tarihi</th><th>Açıklama</th><th>Kalite raporu</th><th>Kalite kontrol onayı</th>' + (yazabilir ? '<th></th>' : '') + '</tr></thead><tbody>' +
+      items.map((g, i) =>
         `<tr class="pl-row" data-id="${g.id}" tabindex="0"><td class="num">${fmtNum(i + 1)}</td><td class="trunc" title="${escapeHtml(g.material)}"><b>${escapeHtml(g.material)}</b></td><td class="mono pl-gk-no"><b>${escapeHtml(g.reportNo)}</b></td>` +
         `<td>${dateText(g.producerDate)}</td><td class="trunc"${truncCell(g.note)}>${cellText(g.note)}</td>` +
         `<td>${g.fileCount > 0 ? chip('ok', '📄', `${fmtNum(g.fileCount)} dosya`) : chip('none', '–', 'yok')}</td>` +
@@ -130,6 +147,7 @@ export function renderGkk(host) {
   host.onclick = async (ev) => {
     const b = ev.target.closest('[data-act]');
     if (b) {
+      if (b.dataset.act === 'sort-reportno') { st.sortDir = st.sortDir === 'asc' ? 'desc' : 'asc'; draw(); return; }
       const item = st.items.find((x) => x.id === Number(b.dataset.id));
       if (b.dataset.act === 'new') openGkkForm(null, st.next, load);
       else if (b.dataset.act === 'edit' && item) openGkkForm(item, st.next, load);
@@ -163,6 +181,8 @@ export function renderGkk(host) {
   };
   host.onkeydown = (ev) => {
     if (ev.key !== 'Enter') return;
+    const th = ev.target.closest?.('[data-act="sort-reportno"]');
+    if (th) { st.sortDir = st.sortDir === 'asc' ? 'desc' : 'asc'; draw(); return; }
     const row = ev.target.closest?.('.pl-row');
     if (row) openGkkReport(st.items.find((x) => x.id === Number(row.dataset.id)));
   };
@@ -172,7 +192,6 @@ export function renderGkk(host) {
 /** Ekle / düzenle (GKK ekranına yazabilen her role açık). */
 function openGkkForm(item, next, onSaved) {
   const yazabilir = canWrite('gkk');
-  const admin = isAdminRole();
   const m = openModal({ title: item ? `GKK kaydı · ${item.reportNo}` : 'Yeni GK numarası' });
 
   // Kalite raporu PDF'i (2026-12-03; 2026-12-04'te YENİ kayda da genişletildi, kullanıcı isteği: "ekle'ye basmadan
@@ -212,7 +231,7 @@ function openGkkForm(item, next, onSaved) {
         : `<ol class="dr-list">${files.map((f) =>
           `<li><span class="dr-name">${escapeHtml(f.name)}</span> <small class="hint">${f.pages} sayfa · ${escapeHtml(sizeText(f.size))}</small> ` +
           `<a href="/api/planning/gkk-files/${f.id}" target="_blank" rel="noopener">Aç</a>` +
-          (admin ? ` <button type="button" class="icon-btn icon-btn-sm" data-act="file-del" data-id="${f.id}" aria-label="${escapeHtml(f.name)} dosyasını kaldır">Kaldır</button>` : '') +
+          (yazabilir ? ` <button type="button" class="icon-btn icon-btn-sm" data-act="file-del" data-id="${f.id}" aria-label="${escapeHtml(f.name)} dosyasını kaldır">Kaldır</button>` : '') +
           '</li>').join('')}</ol>`) +
       (yazabilir
         ? (files.length >= 8

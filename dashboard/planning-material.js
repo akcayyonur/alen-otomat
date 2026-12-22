@@ -12,6 +12,28 @@ import { showMikroStatus, runMikroRefresh } from './planning-mikro.js';
 
 const kg = (v) => (v == null ? '<span class="is-null">—</span>' : `${fmtDec(v, 3)}`);
 
+/**
+ * Sayım sonrası yakalama'nın "Sayım anı" alanı eskiden her sayfa yüklemesinde (F5) BOŞ başlıyordu
+ * (`st.catchUpCutoff: ''`, yalnız bellekte) — kullanıcı her seferinde elle yeniden yazmak zorunda kalıyordu
+ * ve BİR DAKİKA bile farklı bir değer yazsa (ör. "12:01" yerine "15:07") `material-catchup.js`'in
+ * `(cutoffMs, materialKey)` bazlı takibi TAMAMEN FARKLI, bağımsız bir defter sayıyordu — daha önce "Virman
+ * fişi kes…" ile gönderilmiş hammaddeler YENİ cutoff'ta hiç gönderilmemiş gibi görünüyordu (gerçek bir kullanım
+ * hatası, kullanıcı fabrika PC'sinde fark edip bildirdi, 2026-12-15). Artık "Sayım anı" `localStorage`'da
+ * hatırlanır (`rememberedPerson`/`rememberPerson` ile AYNI desen, `planning-common.js`) — sayfa yenilense de
+ * AYNI cutoff kullanılmaya devam eder, "Kalan (kg)"/"✓ gönderildi" izleme kopmaz. Değiştirmek hâlâ mümkün
+ * (elle farklı bir tarih/saat yazılırsa o da hatırlanır) — yalnız KASITSIZ drift önleniyor.
+ */
+const CATCHUP_CUTOFF_KEY = 'cnc-pl-sayim-ani';
+function rememberedCutoff() {
+  try { return localStorage.getItem(CATCHUP_CUTOFF_KEY) ?? ''; } catch { return ''; }
+}
+function rememberCutoff(value) {
+  try {
+    if (value) localStorage.setItem(CATCHUP_CUTOFF_KEY, value);
+    else localStorage.removeItem(CATCHUP_CUTOFF_KEY);
+  } catch { /* gizli sekme */ }
+}
+
 /** Hammadde adının yanında: alternatif / planlıdan farklı uyarısı (ikon + etiket). */
 const materialFlag = (r) => (r.isAlt ? ` ${chip('info', 'ℹ', 'alternatif hammadde')}` : r.differs ? ` ${chip('bad', '▲', 'planlıdan farklı')}` : '');
 
@@ -56,10 +78,39 @@ export function materialPanelHtml(w) {
   );
 }
 
+/**
+ * İş emri ayrıntısındaki "Hammadde rezervasyonu (Mikro)" paneli (`material-depot.js`): iş emri AÇILINCA hedef
+ * adet × brüt gramaj kadar hammadde Merkez'den REZERV HAMMADDE'ye otomatik taşınır. `materialPanelHtml`'TEN AYRI
+ * bir section'dır — `materialPanelHtml` yalnız GERÇEKLEŞEN adet (progress) bilinince gösterilir, 'planlandı'
+ * durumunda (rezervasyonun TAM olduğu an) hep gizlidir; bu panel targetQty bazlı olduğu için bağımsız çalışır.
+ * @param {object} w /api/planning/work-orders/:no yanıtı (`materialDepot` alanıyla)
+ */
+export function materialDepotPanelHtml(w) {
+  const material = w.usedMaterial ?? w.material;
+  const md = w.materialDepot;
+  if (!md || !material || w.grossKg == null || w.grossKg <= 0) return '<section class="pl-prog" data-role="material-depot" hidden></section>';
+  const canRetry = w.status === 'planlandi' || w.status === 'uretimde';
+  const blocked = !md.writeEnabled ? (md.configured ? 'Mikro yazma şu an kapalı (onay bekliyor ya da ağ dışı).' : 'MikroAPI yapılandırılmadı.') : null;
+  const retryBtn = (label) => `<button type="button" class="icon-btn icon-btn-sm" data-act="material-depot-retry"${blocked ? ` disabled title="${escapeHtml(blocked)}"` : ''}>${escapeHtml(label)}</button>`;
+  let value;
+  if (md.netKg > 0) value = chip('ok', '✓', `${kg(md.netKg)} kg ayrıldı`);
+  else if (md.lastFailed) value = `${chip('bad', '✕', 'başarısız')}${canRetry ? ` ${retryBtn('Yeniden dene')}` : ''}`;
+  else if (canRetry) value = `<span class="is-null">henüz gönderilmedi</span> ${retryBtn('Gönder')}`;
+  else return '<section class="pl-prog" data-role="material-depot" hidden></section>';
+  return (
+    '<section class="pl-prog" data-role="material-depot">' +
+    '<h4 class="sub">Hammadde rezervasyonu (Mikro)</h4>' +
+    '<p class="hint">İş emri açılınca hedef adet × brüt gramaj kadar hammadde Merkez\'den REZERV HAMMADDE depoya otomatik taşınır.</p>' +
+    `<div class="pl-kpis"><div class="pl-kpi"><span class="pl-kpi-l">REZERV HAMMADDE</span><span class="pl-kpi-v">${value}</span></div></div>` +
+    (md.lastFailed && md.netKg <= 0 ? `<p class="notice notice-sim">Son deneme başarısız: ${escapeHtml(md.lastFailed.error ?? '')}</p>` : '') +
+    '</section>'
+  );
+}
+
 /** @param {HTMLElement} host */
 export async function renderMaterial(host) {
   const now = new Date();
-  const st = { view: 'sarfiyat', preset: 'ay', from: PRESETS[1].range(now)[0], to: PRESETS[1].range(now)[1], fis: 'tumu', data: null, need: null, stock: null, quarantine: null, sayim: null, selected: new Set(), seq: 0 };
+  const st = { view: 'sarfiyat', preset: 'ay', from: PRESETS[1].range(now)[0], to: PRESETS[1].range(now)[1], fis: 'bekleyen', data: null, need: null, stock: null, quarantine: null, sayim: null, selected: new Set(), seq: 0, catchUp: null, catchUpCutoff: rememberedCutoff() };
   host.innerHTML =
     '<div class="seg pl-tabs" role="group" aria-label="Hammadde bölümleri" data-role="views">' +
     '<button type="button" data-view="sarfiyat">Sarfiyat ve fiş</button><button type="button" data-view="ihtiyac">İhtiyaç</button><button type="button" data-view="stok">Depo stoğu</button>' +
@@ -96,10 +147,10 @@ export async function renderMaterial(host) {
       '<div class="seg" role="group" aria-label="Tarih aralığı">' + PRESETS.map((p) => `<button type="button" data-preset="${p.key}" class="${st.preset === p.key ? 'is-on' : ''}">${p.label}</button>`).join('') + '</div>' +
       `<label class="fld-inline">Başlangıç <input type="date" data-role="from" value="${escapeHtml(st.from)}"></label>` +
       `<label class="fld-inline">Bitiş <input type="date" data-role="to" value="${escapeHtml(st.to)}"></label>` +
-      `<label class="fld-inline">Fiş <select data-role="fis"><option value="tumu"${st.fis === 'tumu' ? ' selected' : ''}>Tümü</option><option value="bekleyen"${st.fis === 'bekleyen' ? ' selected' : ''}>Fişi bekleyenler</option><option value="girildi"${st.fis === 'girildi' ? ' selected' : ''}>Girilenler</option></select></label>` +
       `<a class="icon-btn" href="/api/planning/material/consumption.csv?${qs()}&view=hammadde" download>CSV · hammadde bazlı</a>` +
       `<a class="icon-btn" href="/api/planning/material/consumption.csv?${qs()}&view=is-emri" download>CSV · iş emri bazlı</a></div>` +
-      '<p class="hint">Bitiş tarihi bu aralıkta olan <b>biten</b> iş emirleri. Adet, iş emri bitince dondurulan sayaç adedidir; sarfiyat teoriktir (sayaç × brüt gramaj). Mikro\'ya yazma doğrulanana kadar fiş elle girilir.</p>' +
+      '<p class="hint">Bitiş tarihi bu aralıkta olan <b>biten</b> iş emirleri. Adet, iş emri bitince dondurulan sayaç adedidir; sarfiyat teoriktir (sayaç × brüt gramaj). ' +
+      '"Girildi…" artık Mikro\'ya GERÇEKTEN virman fişi gönderir ve işaretler; hammadde/sarfiyat farklıysa önce "Virman fişi kes (Mikro)…" ile elle gönderin.</p>' +
       '<div class="pl-kpis">' +
       tile('Sarfiyat', `${kg(t.kg)} kg`, `${fmtNum(t.orders)} iş emri · ${fmtNum(t.qty)} adet`) + tile('Çubuk (BOY)', fmtDec(t.bars, 2)) + tile('Beklenen talaş', `${kg(t.scrapKg)} kg`) +
       tile('Fişi bekleyen', `${kg(t.pendingKg)} kg`, `${fmtNum(t.pendingOrders)} iş emri`) + '</div>' +
@@ -108,9 +159,9 @@ export async function renderMaterial(host) {
       '<h4 class="sub">Hammadde bazında</h4>' +
       (d.byMaterial.length === 0 ? '<p class="empty">Bu aralıkta biten iş emri yok.</p>' :
         '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Hammadde</th><th class="num">İş emri</th><th class="num">Adet</th><th class="num">Sarfiyat (kg)</th><th class="num">Çubuk</th><th class="num">Beklenen talaş (kg)</th><th class="num">Fişi bekleyen (kg)</th></tr></thead><tbody>' +
-        d.byMaterial.map((g) => `<tr><td class="mono trunc"${truncCell(g.material)}><b>${cellText(g.material)}</b></td><td class="num">${fmtNum(g.orders)}</td><td class="num">${fmtNum(g.qty)}</td><td class="num"><b>${kg(g.kg)}</b>${g.unknownKg ? ` <small class="hint">+${g.unknownKg} ağırlıksız</small>` : ''}</td>` +
+        d.byMaterial.map((g) => `<tr><td class="mono trunc-wide"${truncCell(g.material)}><b>${cellText(g.material)}</b></td><td class="num">${fmtNum(g.orders)}</td><td class="num">${fmtNum(g.qty)}</td><td class="num"><b>${kg(g.kg)}</b>${g.unknownKg ? ` <small class="hint">+${g.unknownKg} ağırlıksız</small>` : ''}</td>` +
           `<td class="num">${fmtDec(g.bars, 2)}</td><td class="num">${kg(g.scrapKg)}</td><td class="num">${g.pendingKg > 0 ? `<b>${kg(g.pendingKg)}</b>` : '0'}</td></tr>`).join('') + '</tbody></table></div>') +
-      `<h4 class="sub">İş emri bazında${t.hidden > 0 ? ` <button type="button" class="icon-btn icon-btn-sm" data-act="show-hidden">Gizlenenler (${t.hidden})…</button>` : ''}</h4>` +
+      `<h4 class="sub">İş emri bazında <label class="fld-inline">Durum <select data-role="fis"><option value="tumu"${st.fis === 'tumu' ? ' selected' : ''}>Tümü</option><option value="bekleyen"${st.fis === 'bekleyen' ? ' selected' : ''}>Fişi bekleyenler</option><option value="girildi"${st.fis === 'girildi' ? ' selected' : ''}>Gönderilenler</option></select></label>${t.hidden > 0 ? ` <button type="button" class="icon-btn icon-btn-sm" data-act="show-hidden">Gizlenenler (${t.hidden})…</button>` : ''}</h4>` +
       (d.rows.length === 0 ? '' :
         (canWrite('hammadde')
           ? `<div class="pl-bar"><button type="button" class="icon-btn btn-primary" data-act="mark"${st.selected.size === 0 ? ' disabled' : ''}>Seçilenleri Mikro'ya girildi işaretle (${st.selected.size})…</button>` +
@@ -123,7 +174,7 @@ export async function renderMaterial(host) {
           const yazabilir = canWrite('hammadde');
           return `<tr data-no="${escapeHtml(r.no)}"><td>${done || !yazabilir ? '' : `<input type="checkbox" data-role="pick" aria-label="${escapeHtml(r.no)} seç"${st.selected.has(r.no) ? ' checked' : ''}>`}</td>` +
             `<td class="mono"><b>${escapeHtml(r.no)}</b></td><td>${escapeHtml(dateTimeText(r.finishedAt))}</td><td class="mono">${escapeHtml(r.machineId)}</td>` +
-            `<td class="prod-cell"><span class="mono">${escapeHtml(r.stockCode)}</span> <span class="prod-name"${truncCell(r.productName)}>${cellText(r.productName)}</span></td><td class="mono trunc"${truncCell(r.material)}>${cellText(r.material)}${materialFlag(r)}</td><td class="num">${fmtNum(r.produced)}</td>` +
+            `<td class="prod-cell"><span class="mono">${escapeHtml(r.stockCode)}</span> <span class="prod-name"${truncCell(r.productName)}>${cellText(r.productName)}</span></td><td class="mono trunc-wide"${truncCell(r.material)}>${cellText(r.material)}${materialFlag(r)}</td><td class="num">${fmtNum(r.produced)}</td>` +
             `<td class="num"><b>${kg(r.kg)}</b></td><td class="num">${r.bars == null ? cellText(null) : fmtDec(r.bars, 2)}</td><td class="num">${kg(r.scrapKg)}</td>` +
             `<td>${done ? `${chip('ok', '✓', 'girildi')} ${r.fis.docNo ? `<span class="mono">${escapeHtml(r.fis.docNo)}</span>` : ''}<br><small class="hint">${kg(r.fis.kg)} kg</small>` : chip('none', '◔', 'bekliyor')}</td>` +
             `<td class="nowrap">${!yazabilir ? '' : done ? '<button type="button" class="icon-btn icon-btn-sm" data-act="undo">Geri al</button>' : '<button type="button" class="icon-btn icon-btn-sm" data-act="mark-one">Girildi…</button>'}` +
@@ -133,7 +184,7 @@ export async function renderMaterial(host) {
       (d.inProgress.length === 0 ? '' :
         '<h4 class="sub">Üretimdeki iş emirleri (henüz fiş yok)</h4><div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>İş emri</th><th>Tezgah</th><th>Ürün</th><th>Hammadde</th><th class="num">Şimdiye kadar adet</th><th class="num">Sarfiyat (kg)</th></tr></thead><tbody>' +
         d.inProgress.map((r) => `<tr><td class="mono"><b>${escapeHtml(r.no)}</b></td><td class="mono">${escapeHtml(r.machineId)}</td><td class="prod-cell"><span class="mono">${escapeHtml(r.stockCode)}</span> <span class="prod-name"${truncCell(r.productName)}>${cellText(r.productName)}</span></td>` +
-          `<td class="mono trunc"${truncCell(r.material)}>${cellText(r.material)}${materialFlag(r)}</td><td class="num">${fmtNum(r.produced)}</td><td class="num">${kg(r.kg)}</td></tr>`).join('') + '</tbody></table></div>')
+          `<td class="mono trunc-wide"${truncCell(r.material)}>${cellText(r.material)}${materialFlag(r)}</td><td class="num">${fmtNum(r.produced)}</td><td class="num">${kg(r.kg)}</td></tr>`).join('') + '</tbody></table></div>')
     );
   }
 
@@ -166,7 +217,7 @@ export async function renderMaterial(host) {
       '<h4 class="sub">Hammadde bazında</h4>' +
       (n.byMaterial.length === 0 ? '<p class="empty">Planlanan ya da üretimdeki iş emri yok.</p>' :
         '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Hammadde</th><th class="num">İş emri</th><th class="num">Kalan adet</th><th class="num">İhtiyaç (kg)</th><th class="num">Depoda serbest (kg)</th><th class="num">Eksik (kg)</th><th class="num">Çubuk (BOY)</th><th class="num">Beklenen talaş (kg)</th></tr></thead><tbody>' +
-        n.byMaterial.map((g) => `<tr><td class="mono trunc"${truncCell(g.material)}><b>${cellText(g.material)}</b></td><td class="num">${fmtNum(g.orders)}</td><td class="num">${fmtNum(g.qty)}</td>` +
+        n.byMaterial.map((g) => `<tr><td class="mono trunc-wide"${truncCell(g.material)}><b>${cellText(g.material)}</b></td><td class="num">${fmtNum(g.orders)}</td><td class="num">${fmtNum(g.qty)}</td>` +
           `<td class="num"><b>${kg(g.kg)}</b>${g.unknownKg ? ` <small class="hint">+${g.unknownKg} ağırlıksız</small>` : ''}</td>` +
           `<td class="num">${kg(g.freeKg)}</td><td class="num">${(g.shortKg ?? 0) > 0 ? `<b>${kg(g.shortKg)}</b> ${chip('bad', '▲', 'yetersiz')}` : g.shortKg == null ? cellText(null) : '0'}</td>` +
           `<td class="num">${fmtDec(g.bars, 2)}</td><td class="num">${kg(g.scrapKg)}</td></tr>`).join('') + '</tbody></table></div>') +
@@ -174,7 +225,7 @@ export async function renderMaterial(host) {
       (n.rows.length === 0 ? '' :
         '<div class="table-wrap table-wrap-tall"><table class="tbl tbl-pl"><thead><tr><th>İş emri</th><th>Durum</th><th>Tezgah</th><th>Ürün</th><th>Hammadde</th><th>Alternatif</th><th class="num">Hedef</th><th class="num">Kalan</th><th class="num">İhtiyaç (kg)</th><th class="num">Çubuk</th><th>Termin</th></tr></thead><tbody>' +
         n.rows.map((r) => `<tr><td class="mono"><b>${escapeHtml(r.no)}</b></td><td>${r.status === 'uretimde' ? chip('info', '▶', 'üretimde') : chip('none', '◔', 'planlandı')}</td><td class="mono">${escapeHtml(r.machineId)}</td>` +
-          `<td class="prod-cell"><span class="mono">${escapeHtml(r.stockCode)}</span> <span class="prod-name"${truncCell(r.productName)}>${cellText(r.productName)}</span></td><td class="mono trunc"${truncCell(r.material)}>${cellText(r.material)}</td><td class="mono trunc"${truncCell(r.altMaterial)}>${cellText(r.altMaterial)}</td>` +
+          `<td class="prod-cell"><span class="mono">${escapeHtml(r.stockCode)}</span> <span class="prod-name"${truncCell(r.productName)}>${cellText(r.productName)}</span></td><td class="mono trunc-wide"${truncCell(r.material)}>${cellText(r.material)}</td><td class="mono trunc-wide"${truncCell(r.altMaterial)}>${cellText(r.altMaterial)}</td>` +
           `<td class="num">${fmtNum(r.targetQty)}</td><td class="num">${fmtNum(r.remaining)}</td><td class="num"><b>${kg(r.kg)}</b></td><td class="num">${r.bars == null ? cellText(null) : fmtDec(r.bars, 2)}</td><td>${dateText(r.dueDate)}</td></tr>`).join('') + '</tbody></table></div>')
     );
   }
@@ -193,22 +244,99 @@ export async function renderMaterial(host) {
     const d = st.stock;
     const t = d.totals;
     return (
-      '<p class="hint">Mikro\'daki hammadde deposu (<b>yalnız MERKEZ depo</b>, canlı "Mikro\'dan yenile" ya da Kaynak klasöründen gelen son görüntü — Geçici depo bitmiş ürün akışının kendi deposudur, hammaddede sayılmaz) eksi üretime <b>ayrılan</b> ve Mikro\'ya <b>henüz girilmemiş</b> tüketim = <b>serbest</b> (kullanılabilir) kg. ' +
-      'İş emri bitip fiş Mikro\'ya girilince bir sonraki yenilemede kendiliğinden düşer.</p>' +
-      `<div class="pl-kpis"><div class="pl-kpi"><span class="pl-kpi-l">Toplam serbest</span><span class="pl-kpi-v">${kg(t.freeKg)} kg</span><small class="hint">${fmtNum(t.materials)} hammadde</small></div></div>` +
-      (t.unmatched > 0 ? `<p class="notice notice-sim"><b>${t.unmatched} hammaddenin</b> rezervasyonu var ama depo stoğunda eşleşen kodu yok (satırlarda işaretli): hammadde kodu yazım farkı olabilir, iş emrindeki hammadde kodunu kontrol edin.</p>` : '') +
+      '<p class="hint">Mikro\'daki hammadde deposu (<b>yalnız MERKEZ depo</b>, canlı "Mikro\'dan yenile" ya da Kaynak klasöründen gelen son görüntü — Geçici depo bitmiş ürün akışının kendi deposudur, hammaddede sayılmaz). ' +
+      'Burada gösterilen, Mikro\'daki GÜNCEL stoktur (ekip sarfiyat fişini zaten doğrudan Mikro\'ya giriyor).</p>' +
+      `<div class="pl-kpis"><div class="pl-kpi"><span class="pl-kpi-l">Toplam stok</span><span class="pl-kpi-v">${kg(t.freeKg)} kg</span><small class="hint">${fmtNum(t.materials)} hammadde</small></div></div>` +
       (d.rows.length === 0 ? '<p class="empty">Depo stoğu henüz içeri alınmadı ("Mikro\'dan yenile" ya da Kaynak klasöründen "Kaynak dosyadan yenile").</p>' :
-        '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Hammadde</th><th class="num">Mikro\'daki stok (kg)</th><th class="num">Ayrılan (üretimde)</th><th class="num">Mikro\'ya girilmemiş</th><th class="num">Serbest</th></tr></thead><tbody>' +
-        d.rows.map((r) => `<tr><td class="mono trunc"${truncCell(r.name ? `${r.materialKey} · ${r.name}` : r.materialKey)}><b>${cellText(r.name ? `${r.materialKey} · ${r.name}` : r.materialKey)}</b>${r.stockKg == null ? ` ${chip('bad', '▲', 'depoda eşleşmedi')}` : ''}</td>` +
-          `<td class="num">${kg(r.stockKg)}</td><td class="num">${r.reservedKg > 0 ? kg(r.reservedKg) : '0'}</td><td class="num">${r.unenteredKg > 0 ? kg(r.unenteredKg) : '0'}</td>` +
-          `<td class="num"><b>${kg(r.freeKg)}</b>${r.freeKg != null && r.freeKg < 0 ? ` ${chip('bad', '▼', 'eksi')}` : ''}</td></tr>`).join('') + '</tbody></table></div>')
+        '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Hammadde</th><th class="num">Mikro\'daki stok (kg)</th></tr></thead><tbody>' +
+        d.rows.map((r) => `<tr><td class="prod-cell"><span class="mono"><b>${cellText(r.materialKey)}</b></span>${r.name ? ` <span class="prod-name"${truncCell(r.name)}>${cellText(r.name)}</span>` : ''}${r.stockKg == null ? ` ${chip('bad', '▲', 'depoda eşleşmedi')}` : ''}</td>` +
+          `<td class="num"><b>${kg(r.stockKg)}</b>${r.stockKg != null && r.stockKg < 0 ? ` ${chip('bad', '▼', 'eksi')}` : ''}</td></tr>`).join('') + '</tbody></table></div>') +
+      catchUpHtml()
     );
+  }
+
+  /**
+   * Sayım sonrası yakalama (2026-12-14, kullanıcı isteği): bir fiziksel sayımın (ör. 1 Aralık) ANINDAN SONRA gerçekten
+   * üretilen hammaddeyi, sayımdan ÖNCE başlayıp SONRA biten bir iş emrinin TOPLAMINI değil, yalnız sayım SONRASI kısmını
+   * sayarak hesaplar (bkz. backend/planning/planning.js materialCatchUp). Salt hesap/inceleme — Mikro'ya hiçbir şey yazmaz;
+   * sonuç buradan "Sarfiyat (virman) fişi kes (Mikro)…" ile hammadde bazında elle gönderilir.
+   */
+  function catchUpHtml() {
+    const r = st.catchUp;
+    return (
+      '<h4 class="sub">Sayım sonrası yakalama</h4>' +
+      '<p class="hint">Bir fiziksel sayımın (ör. 1 Aralık) ANINDAN SONRA gerçekten üretilen hammaddeyi hesaplar. ' +
+      '"Sarfiyat ve fiş"ten farkı: sayımdan ÖNCE başlayıp SONRA biten bir iş emrinin TOPLAMINI değil, yalnız sayım SONRASI üretilen kısmı sayar ' +
+      '— sayım öncesi kısım zaten sayılan Mikro stoğuna yansımıştı, ikinci kez düşülmez. Yalnız bu andan SONRA biten iş emirleri dahil edilir. Hesabın kendisi Mikro\'ya hiçbir şey yazmaz; ama "Virman fişi kes…" ile gönderdiğiniz kg sistemde KAYDEDİLİR — aynı hammaddeyi ikinci kez göndermeniz istenmez, "Kalan (kg)" her seferinde geriye kalanı gösterir.</p>' +
+      '<div class="pl-bar"><label class="fld-inline">Sayım anı <input type="datetime-local" data-role="catchup-cutoff" value="' + escapeHtml(st.catchUpCutoff) + '"></label>' +
+      '<button type="button" class="icon-btn btn-primary" data-act="catchup-calc">Hesapla</button>' +
+      (!r || !canWrite('hammadde') ? '' : '<button type="button" class="icon-btn" data-act="reconcile-dialog">Eşleşmeyen gönderimleri bul (Mikro\'dan)…</button>') +
+      '</div>' +
+      (!r ? '' :
+        '<div class="pl-kpis"><div class="pl-kpi"><span class="pl-kpi-l">Kalan (gönderilmemiş)</span><span class="pl-kpi-v">' + kg(r.totals.remainingKg) + ' kg</span>' +
+          `<small class="hint">${fmtNum(r.totals.orders)} iş emri · ${fmtNum(r.totals.spanning)}'i sayımı aşıyor` +
+          `${r.totals.sentKg > 0 ? ` · ${kg(r.totals.sentKg)} kg zaten gönderildi (${kg(r.totals.kg)} kg'ın toplam ihtiyacından)` : ''}` +
+          `${r.totals.insufficient > 0 ? ` · ${fmtNum(r.totals.insufficient)} hammaddede Merkez'de yeterli stok görünmüyor` : ''}</small></div></div>` +
+        (r.totals.insufficient === 0 ? '' :
+          '<p class="notice notice-sim">▲ Aşağıda "eksik" işaretli hammaddelerde, en son bilinen Mikro bakiyesi kalan kg\'dan az. ' +
+          '<b>Virman fişini yine de kesmeyi deneyebilirsiniz — Merkez Depo\'nun kendi eksi stok koruması var</b> (2026-12-15\'te gerçek bir denemeyle kanıtlandı: Merkez bakiyeyi aşan bir çıkan virman temiz bir hatayla reddedildi, hiçbir şey yazılmadı). ' +
+          'Bu koruma yalnız Merkez Depo\'ya özel bir Mikro ayarı (`dep_EksiyeDusurenStkHar`) — diğer depolar (Geçici, Hurda, Karantina, Rezerv Hammadde) bu korumaya sahip DEĞİL, oralarda negatif bakiye sessizce yazılabilir (gerçek bir olayla kanıtlandı, Rezerv Hammadde\'de iki kez yaşandı) — ama bu panel her zaman Merkez\'den gönderir. ' +
+          'Reddedilirse: (1) "Mikro\'dan yenile" ile bu an itibarıyla gerçek bakiyeyi tazeleyin — aşağıdaki sayı önceki senkrondan kalma olabilir; (2) bu hammaddenin son günlerdeki yeni teslimatları Mikro\'ya GİRİŞ fişi olarak işlenmiş mi kontrol edin (henüz girilmediyse ÖNCE o girilmeli); (3) gerçekten eksikse, yalnız elinizdeki kadarını gönderip kalanı sonraya bırakabilirsiniz (virman penceresinde kg\'yi elle düşürün).</p>') +
+        (r.byMaterial.length === 0 ? '<p class="empty">Bu andan sonra biten iş emri yok.</p>' :
+          '<div class="table-wrap" data-role="byMaterialWrap"><table class="tbl tbl-pl"><thead><tr><th>Hammadde</th><th class="num">İş emri</th><th class="num">Merkez\'de şu an (kg)</th><th class="num">Kalan (kg)</th><th></th></tr></thead><tbody>' +
+          r.byMaterial.map((g) => {
+            const subs = g.sentMaterials?.length ? g.sentMaterials.join(', ') : '';
+            const matTitle = subs ? `${g.material} → ${subs}` : g.material;
+            const matCell = `<b>${cellText(g.material)}</b>${subs ? ` → <span class="mono">${escapeHtml(subs)}</span>` : ''}`;
+            const actCell = g.remainingKg > 0
+              ? (canWrite('hammadde') ? `<button type="button" class="icon-btn icon-btn-sm" data-act="virman-dialog" data-material="${escapeHtml(g.material ?? '')}" data-kg="${g.remainingKg}" data-catchup-cutoff="${r.cutoffMs}">Virman fişi kes (Mikro)…</button>` : '')
+              : (g.sentKg > 0 ? chip('ok', '✓', 'tamamı gönderildi') : '');
+            return `<tr><td class="mono"${truncCell(matTitle)}>${matCell}</td><td class="num">${fmtNum(g.orders)}</td>` +
+              `<td class="num">${g.stockKg == null ? '<span class="is-null">—</span>' : kg(g.stockKg)}</td>` +
+              `<td class="num"><b>${kg(g.remainingKg)}</b>${g.shortKg > 0 ? ` ${chip('bad', '▲', `${kg(g.shortKg)} kg eksik`)}` : ''}${g.sentKg > 0 ? ` ${chip('ok', '✓', `${kg(g.sentKg)} kg gönderildi`)}` : ''}</td>` +
+              `<td>${actCell}</td></tr>`;
+          }).join('') + '</tbody></table></div>') +
+        '<h4 class="sub">İş emri bazında</h4>' +
+        (r.rows.length === 0 ? '' :
+          '<div class="table-wrap table-wrap-tall"><table class="tbl tbl-pl"><thead><tr><th>İş emri</th><th>Tezgah</th><th>Ürün</th><th>Hammadde</th><th class="num">Toplam adet</th><th class="num">Sayım sonrası adet</th><th class="num">Yakalanacak (kg)</th><th></th></tr></thead><tbody>' +
+          r.rows.map((x) => `<tr><td class="mono"><b>${escapeHtml(x.no)}</b></td><td class="mono">${escapeHtml(x.machineId)}</td><td class="prod-cell"><span class="mono">${escapeHtml(x.stockCode)}</span> <span class="prod-name"${truncCell(x.productName)}>${cellText(x.productName)}</span></td>` +
+            `<td class="mono"${truncCell(x.material)}>${cellText(x.material)}</td><td class="num">${fmtNum(x.totalProduced)}</td><td class="num"><b>${fmtNum(x.sinceCutoffQty)}</b></td><td class="num">${kg(x.kg)}</td>` +
+            `<td>${x.spansCutoff ? chip('warn', '◀▶', 'sayımı aşıyor') : ''}</td></tr>`).join('') + '</tbody></table></div>'))
+    );
+  }
+
+  async function loadCatchUp() {
+    const raw = $('catchup-cutoff')?.value ?? st.catchUpCutoff;
+    st.catchUpCutoff = raw;
+    rememberCutoff(raw); // sayfa yenilense de AYNI sayım anı kullanılsın - bkz. CATCHUP_CUTOFF_KEY'in dosya basi notu
+    if (!raw) { window.alert('Önce sayımın yapıldığı tarih ve saati girin.'); return; }
+    const cutoffMs = new Date(raw).getTime();
+    if (!Number.isFinite(cutoffMs)) { window.alert('Geçerli bir tarih/saat girin.'); return; }
+    try {
+      st.catchUp = await api(`/api/planning/material/catch-up?cutoffMs=${cutoffMs}`);
+      if (st.view === 'stok') {
+        // Virman gonderince (catchup modundaki dialog "Gonder"den sonra bunu cagirir) `$('body').innerHTML`
+        // TUM "Hammadde bazinda" tablosunu (`.table-wrap`, kendi 460px ic kaydirmasi) YENIDEN KURAR - eski
+        // kaydirma konumu kaybolurdu (kullanici her virman'dan sonra listede kaldigi yere tekrar inmek zorunda
+        // kaliyordu, 2026-12-15, fabrika PC'sinden bildirdi). Siparisler ekranindaki AYNI kok nedenin duzeltmesi
+        // (bkz. CLAUDE.md "Siparisler ekraninda cok satirli bir siparişte..."): eski scrollTop'u al, yeniden
+        // kurduktan SONRA ayni konuma geri koy.
+        const oldWrap = $('body').querySelector('[data-role="byMaterialWrap"]');
+        const scrollTop = oldWrap?.scrollTop ?? 0;
+        $('body').innerHTML = stockHtml();
+        const newWrap = $('body').querySelector('[data-role="byMaterialWrap"]');
+        if (newWrap) newWrap.scrollTop = scrollTop;
+      }
+    } catch (err) { window.alert(err.message); }
   }
 
   async function loadStock() {
     try {
       st.stock = await api('/api/planning/material/stock');
       if (st.view === 'stok') $('body').innerHTML = stockHtml();
+      // Hatırlanan bir "Sayım anı" varsa (bkz. CATCHUP_CUTOFF_KEY) sayfa yenilendiğinde "Hesapla"ya basmaya
+      // gerek kalmadan otomatik hesaplanır - "gönderildi" rozetleri ve "Kalan (kg)" kaldığı yerden görünür.
+      if (st.catchUpCutoff && !st.catchUp) await loadCatchUp();
     } catch (err) {
       $('body').innerHTML = `<p class="notice notice-sim">Depo stoğu alınamadı: ${escapeHtml(err.message)}</p>`;
     }
@@ -491,7 +619,7 @@ export async function renderMaterial(host) {
           const lastErr = r.status === 'aktarilamadi' ? r.transfer.error : r.return?.status === 'basarisiz' ? r.return.error : null;
           const evrak = r.status === 'iade-edildi' && r.return?.evrakSira ? `<br><small class="hint">iade evrak ${r.return.evrakSeri ? `${escapeHtml(r.return.evrakSeri)}-` : ''}${escapeHtml(r.return.evrakSira)}</small>`
             : r.status !== 'aktarilamadi' && r.transfer.evrakSira ? `<br><small class="hint">sevk evrak ${r.transfer.evrakSeri ? `${escapeHtml(r.transfer.evrakSeri)}-` : ''}${escapeHtml(r.transfer.evrakSira)}</small>` : '';
-          return `<tr data-id="${r.id}"><td class="mono trunc"${truncCell(r.stockName ? `${r.stockCode} · ${r.stockName}` : r.stockCode)}><b>${escapeHtml(r.stockCode)}</b>${r.stockName ? ` ${cellText(r.stockName)}` : ''}</td>` +
+          return `<tr data-id="${r.id}"><td class="prod-cell"><span class="mono"><b>${escapeHtml(r.stockCode)}</b></span>${r.stockName ? ` <span class="prod-name"${truncCell(r.stockName)}>${cellText(r.stockName)}</span>` : ''}</td>` +
             `<td class="num">${kg(r.kg)}</td><td class="trunc"${truncCell(r.note)}>${cellText(r.note)}</td>` +
             `<td>${Q_STATUS_CHIP[r.status](r)}${lastErr ? `<br><small class="hint">${escapeHtml(lastErr)}</small>` : ''}${evrak}</td>` +
             `<td>${escapeHtml(dateTimeText(r.createdAt))}</td>` +
@@ -616,20 +744,34 @@ export async function renderMaterial(host) {
   }
 
   /* --------------------------------------------------------------- fiş */
-  /** Mikro'ya girildi işaretle: tek ya da toplu; toplu işaretlemede ortak evrak no. */
+  /**
+   * Mikro'ya girildi işaretle: tek ya da toplu. Varsayılan (kutu işaretli): her iş emri için ÖNCE Merkez
+   * depodan ÇIKAN sarfiyat virman fişi GERÇEKTEN Mikro'ya GÖNDERİLİR, SONRA işaretlenir (2026-12-21, kullanıcı
+   * isteği) — "Girildi…" artık "siz Mikro'ya elle girdikten sonra işaretleyin" demek DEĞİL. Kutu kapatılırsa
+   * (hammadde ya da sarfiyat MİKTARI sistemin hesapladığından farklıysa, "Virman fişi kes (Mikro)…" ile zaten
+   * doğru değerle ELLE gönderildiyse) eski, salt yerel davranışa döner: Mikro'ya hiçbir şey göndermeden yalnız
+   * işaretler (çift gönderim olmasın diye).
+   */
   function openMarkDialog(nos) {
     const single = nos.length === 1 ? st.data.rows.find((r) => r.no === nos[0]) : null;
-    const m = openModal({ title: `Mikro sarfiyat fişi girildi · ${nos.length} iş emri` });
+    const m = openModal({ title: `Mikro sarfiyat fişi · ${nos.length} iş emri` });
     const rows = st.data.rows.filter((r) => nos.includes(r.no));
     const total = rows.reduce((a, r) => a + (r.kg ?? 0), 0);
+    const BTN_GONDER = 'Virman fişini gönder ve işaretle';
+    const BTN_YEREL = 'Yalnız girildi işaretle (Mikro\'ya gönderme)';
     m.body.innerHTML =
-      `<p class="notice">Sarfiyat fişini Mikro'ya <b>kendiniz girdikten sonra</b> işaretleyin: iş emri bir daha işaretlenemez (çift fiş olmasın). Toplam hesaplanan sarfiyat: <b>${kg(Math.round(total * 1000) / 1000)} kg</b> (${rows.map((r) => escapeHtml(r.no)).join(', ')}).</p>` +
+      `<p class="notice">Varsayılan: önce Merkez depodan <b>çıkan</b> sarfiyat virman fişi Mikro'ya GERÇEKTEN gönderilir, sonra iş emri işaretlenir (bir daha işaretlenemez — çift fiş olmasın). ` +
+      `Hammadde ya da sarfiyat <b>farklıysa</b>, önce "Virman fişi kes (Mikro)…" ile doğru değerle elle gönderip, aşağıdaki kutuyu kapatarak yalnız işaretleyin. ` +
+      `Toplam hesaplanan sarfiyat: <b>${kg(Math.round(total * 1000) / 1000)} kg</b> (${rows.map((r) => escapeHtml(r.no)).join(', ')}).</p>` +
       '<form autocomplete="off"><div class="fld-grid">' +
-      '<label class="fld"><span>Mikro evrak no (isteğe bağlı)</span><input name="docNo" maxlength="40"></label>' +
+      '<label class="fld"><input type="checkbox" name="sendVirman" checked> <span>Virman fişini de gönder (Merkez depodan çıkan, Mikro\'ya GERÇEKTEN yazılır)</span></label>' +
+      '<label class="fld"><span>Mikro evrak no (isteğe bağlı — boş = Mikro\'nun verdiği gerçek evrak no)</span><input name="docNo" maxlength="40"></label>' +
       (single ? `<label class="fld"><span>Fişe yazılan kg (boş = hesaplanan${single.kg == null ? '; brüt ağırlık yok: girin' : ''})</span><input name="kg" inputmode="decimal" placeholder="${single.kg == null ? '' : fmtDec(single.kg, 3)}"></label>` : '') +
       '<label class="fld pl-wide"><span>Not (isteğe bağlı)</span><input name="note" maxlength="200"></label></div>' +
-      '<p class="notice notice-sim" data-role="err" hidden></p><div class="dt-actions"><button type="button" class="icon-btn" data-act="close">Vazgeç</button><button type="submit" class="icon-btn btn-primary">Girildi olarak işaretle</button></div></form>';
+      `<p class="notice notice-sim" data-role="err" hidden></p><div class="dt-actions"><button type="button" class="icon-btn" data-act="close">Vazgeç</button><button type="submit" class="icon-btn btn-primary">${BTN_GONDER}</button></div></form>`;
     const form = m.body.querySelector('form');
+    const submitBtn = form.querySelector('[type="submit"]');
+    form.elements.sendVirman.addEventListener('change', () => { submitBtn.textContent = form.elements.sendVirman.checked ? BTN_GONDER : BTN_YEREL; });
     form.elements.docNo.focus();
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault();
@@ -638,10 +780,27 @@ export async function renderMaterial(host) {
       err.hidden = true;
       btn.disabled = true;
       try {
-        await post('/api/planning/material/fis', { orders: nos, docNo: form.elements.docNo.value, note: form.elements.note.value, ...(single && form.elements.kg.value.trim() !== '' ? { kg: form.elements.kg.value } : {}) });
-        m.close();
+        const r = await post('/api/planning/material/fis', {
+          orders: nos, docNo: form.elements.docNo.value, note: form.elements.note.value, sendVirman: form.elements.sendVirman.checked,
+          ...(single && form.elements.kg.value.trim() !== '' ? { kg: form.elements.kg.value } : {}),
+        });
         st.selected.clear();
         await loadConsumption();
+        if (r.failed && r.failed.length > 0) {
+          // Kismi basari (bazisi virman gonderilemedi, BEKLIYOR kaldi) - hata FIRLATILMAZ, burada bilgi verilir;
+          // formu TEKRAR gondermek (ayni nos ile) basarili olanlara "fis-exists" cikartir, bu yuzden pencere
+          // yalniz "Kapat"a donusur - kalanlar listeden TEKRAR secilip yeniden denenir.
+          err.innerHTML = `<b>${r.marked} iş emri işaretlendi, ${r.failed.length} iş emri BEKLİYOR kaldı</b> (virman gönderilemedi):<br>` +
+            r.failed.map((f) => `${escapeHtml(f.no)}: ${escapeHtml(f.error)}`).join('<br>');
+          err.hidden = false;
+          [...form.elements].forEach((el) => { el.disabled = true; });
+          btn.disabled = false;
+          btn.type = 'button';
+          btn.textContent = 'Kapat';
+          btn.addEventListener('click', () => m.close(), { once: true });
+        } else {
+          m.close();
+        }
       } catch (e) {
         err.textContent = e.message;
         err.hidden = false;
@@ -663,7 +822,7 @@ export async function renderMaterial(host) {
         '<div class="table-wrap"><table class="tbl"><thead><tr><th>İş emri</th><th>Bitiş</th><th>Ürün</th><th>Hammadde</th><th class="num">Sarfiyat (kg)</th><th></th></tr></thead><tbody>' +
         rows.map((r) => `<tr data-no="${escapeHtml(r.no)}"><td class="mono"><b>${escapeHtml(r.no)}</b></td><td>${escapeHtml(dateTimeText(r.finishedAt))}</td>` +
           `<td class="prod-cell"><span class="mono">${escapeHtml(r.stockCode)}</span> <span class="prod-name"${truncCell(r.productName)}>${cellText(r.productName)}</span></td>` +
-          `<td class="mono trunc"${truncCell(r.material)}>${cellText(r.material)}</td><td class="num">${kg(r.kg)}</td>` +
+          `<td class="mono trunc-wide"${truncCell(r.material)}>${cellText(r.material)}</td><td class="num">${kg(r.kg)}</td>` +
           '<td><button type="button" class="icon-btn icon-btn-sm" data-act="unhide-one">Geri göster</button></td></tr>').join('') + '</tbody></table></div>';
     };
     const load = async () => {
@@ -696,6 +855,10 @@ export async function renderMaterial(host) {
    */
   function openStockMoveDialog(kind, initial = {}) {
     const isTransfer = kind === 'transfer';
+    // Sayim sonrasi yakalama panelinden acildiysa (initial.catchupCutoffMs dolu): gonderim HER ZAMAN Merkez(1) +
+    // Cikan'a gider (sunucu tarafinda sabit, bkz. material-catchup.js) - Depo/Yon secimlerini EDITLENEBILIR
+    // birakmak yanlis bir izlenim verirdi (secse de secmese de ayni yere gidecekti), bu yuzden kilitli gosterilir.
+    const catchupMode = !isTransfer && initial.catchupCutoffMs != null;
     const m = openModal({ title: isTransfer ? 'Depolar arası sevkiyat (Mikro)' : 'Sarfiyat (virman) fişi kes (Mikro)', wide: true });
     const dst = { depots: null, material: null };
 
@@ -706,15 +869,28 @@ export async function renderMaterial(host) {
         (isTransfer
           ? `<label class="fld"><span>Kaynak depo</span><select data-role="from"><option value="">Seçin…</option>${depotOpt(initial.fromDepotNo)}</select></label>` +
             `<label class="fld"><span>Hedef depo</span><select data-role="to"><option value="">Seçin…</option>${depotOpt(initial.toDepotNo)}</select></label>`
-          : `<label class="fld"><span>Depo</span><select data-role="depot"><option value="">Seçin…</option>${depotOpt(initial.depotNo)}</select></label>` +
-            `<label class="fld"><span>Yön</span><select data-role="direction"><option value="cikan"${(initial.direction ?? 'cikan') === 'cikan' ? ' selected' : ''}>Çıkan (sarfiyat)</option><option value="giren"${initial.direction === 'giren' ? ' selected' : ''}>Giren</option></select></label>`) +
+          : `<label class="fld"><span>Depo</span><select data-role="depot"${catchupMode ? ' disabled title="Sayım sonrası yakalama her zaman Merkez depoyu kullanır"' : ''}><option value="">Seçin…</option>${depotOpt(initial.depotNo)}</select></label>` +
+            `<label class="fld"><span>Yön</span><select data-role="direction"${catchupMode ? ' disabled title="Sayım sonrası yakalama her zaman çıkan (sarfiyat) gönderir"' : ''}><option value="cikan"${(initial.direction ?? 'cikan') === 'cikan' ? ' selected' : ''}>Çıkan (sarfiyat)</option><option value="giren"${initial.direction === 'giren' ? ' selected' : ''}>Giren</option></select></label>`) +
         '<label class="fld pl-wide"><span>Hammadde (Mikro stok kodu)</span>' +
         `<input data-role="matQ" placeholder="Kod ya da ad ara…" value="${escapeHtml(initial.stockQuery ?? '')}" autocomplete="off"></label>` +
         '<div class="pl-pick-result" data-role="matResult" hidden></div><div data-role="matList"></div>' +
         `<label class="fld"><span>Kilo</span><input data-role="kg" inputmode="decimal" value="${initial.kg != null ? escapeHtml(String(initial.kg)) : ''}"></label>` +
+        (!isTransfer && !catchupMode
+          ? `<label class="fld"><span>Mikro belge no (isteğe bağlı — iş emri no yazılırsa Mikro'dan bakınca da görünür)</span><input data-role="belgeNo" maxlength="40" value="${escapeHtml(initial.belgeNo ?? '')}"></label>`
+          : '') +
+        (catchupMode
+          ? '<label class="fld pl-wide"><span>Farklı bir hammadde ile mi gönderiyorsunuz? (opsiyonel)</span>' +
+            '<input data-role="actualMaterial" placeholder="Gerçek/ikame stok kodu — boş bırakılırsa yukarıdaki hammadde ile gönderilir" autocomplete="off">' +
+            '<small class="hint">Üretimde nominal hammadde yerine farklı bir kod kullanıldıysa (iş emrine hiç yazılmamış bir ikame), Mikro\'ya buraya yazdığınız GERÇEK kod gider; ekranda yine de yukarıdaki satırın altında "gönderildi" görünür.</small></label>' +
+            '<div data-role="actualMatList"></div>'
+          : '') +
         `<label class="fld pl-wide"><span>Not (isteğe bağlı)</span><input data-role="note" maxlength="200" value="${escapeHtml(initial.note ?? '')}"></label>` +
         '</div><p class="notice notice-sim" data-role="err" hidden></p>' +
-        '<div class="dt-actions"><button type="button" class="icon-btn" data-act="close">Vazgeç</button><button type="button" class="icon-btn btn-primary" data-act="preview">Önizle</button></div>' +
+        '<div class="dt-actions"><button type="button" class="icon-btn" data-act="close">Vazgeç</button>' +
+        (isTransfer
+          ? '<button type="button" class="icon-btn btn-primary" data-act="preview">Önizle</button>'
+          : '<button type="button" class="icon-btn btn-primary" data-act="send">Gönder</button>') +
+        '</div>' +
         '<div data-role="preview"></div></form>'
       );
     }
@@ -728,8 +904,8 @@ export async function renderMaterial(host) {
       m.body.querySelector('[data-role="matQ"]').value = '';
     }
 
-    const searchMaterials = debounce(async (q) => {
-      const list = m.body.querySelector('[data-role="matList"]');
+    const makeMatSearch = (listRole, pickAct) => debounce(async (q) => {
+      const list = m.body.querySelector(`[data-role="${listRole}"]`);
       if (!list) return;
       if (q.trim() === '') { list.innerHTML = ''; return; }
       list.innerHTML = '<p class="empty">Aranıyor…</p>';
@@ -739,20 +915,22 @@ export async function renderMaterial(host) {
         if (r.items.length === 0) { list.innerHTML = '<p class="empty">Eşleşen hammadde yok.</p>'; return; }
         list.dataset.cache = JSON.stringify(r.items);
         list.innerHTML = '<div class="table-wrap"><table class="tbl tbl-pl"><tbody>' +
-          r.items.map((x) => `<tr class="pl-row" data-act="mat-pick" data-code="${escapeHtml(x.stockCode)}" tabindex="0"><td class="mono">${escapeHtml(x.stockCode)}</td><td class="trunc"${truncCell(x.name)}>${cellText(x.name)}</td><td class="num">${cellText(x.unit)}</td></tr>`).join('') +
+          r.items.map((x) => `<tr class="pl-row" data-act="${pickAct}" data-code="${escapeHtml(x.stockCode)}" tabindex="0"><td class="mono">${escapeHtml(x.stockCode)}</td><td class="trunc"${truncCell(x.name)}>${cellText(x.name)}</td><td class="num">${cellText(x.unit)}</td></tr>`).join('') +
           '</tbody></table></div>';
       } catch (err) {
         list.innerHTML = `<p class="notice notice-sim">${escapeHtml(err.message)}</p>`;
       }
     }, 300);
+    const searchMaterials = makeMatSearch('matList', 'mat-pick');
+    const searchActualMaterials = makeMatSearch('actualMatList', 'actual-mat-pick');
 
     function currentInput() {
       const kgVal = parseInput(m.body.querySelector('[data-role="kg"]').value);
       const note = m.body.querySelector('[data-role="note"]').value;
       const stockCode = dst.material?.stockCode;
-      return isTransfer
-        ? { fromDepotNo: m.body.querySelector('[data-role="from"]').value, toDepotNo: m.body.querySelector('[data-role="to"]').value, stockCode, kg: kgVal, note }
-        : { depotNo: m.body.querySelector('[data-role="depot"]').value, direction: m.body.querySelector('[data-role="direction"]').value, stockCode, kg: kgVal, note };
+      if (isTransfer) return { fromDepotNo: m.body.querySelector('[data-role="from"]').value, toDepotNo: m.body.querySelector('[data-role="to"]').value, stockCode, kg: kgVal, note };
+      const belgeNo = m.body.querySelector('[data-role="belgeNo"]')?.value;
+      return { depotNo: m.body.querySelector('[data-role="depot"]').value, direction: m.body.querySelector('[data-role="direction"]').value, stockCode, kg: kgVal, note, ...(belgeNo ? { belgeNo } : {}) };
     }
 
     function previewHtml(p) {
@@ -772,9 +950,8 @@ export async function renderMaterial(host) {
         const r = await api('/api/planning/material/mikro/depots');
         dst.depots = r.items;
         m.body.innerHTML = fieldsHtml();
-        if (!isTransfer && !initial.depotNo) {
-          const guess = dst.depots.find((d) => /rezerv|üretim/i.test(d.name));
-          if (guess) m.body.querySelector('[data-role="depot"]').value = String(guess.depotNo);
+        if (initial.stockQuery) {
+          selectMaterial({ stockCode: initial.stockQuery, name: initial.stockQuery, unit: '' });
         }
       } catch (err) {
         m.body.innerHTML = `<p class="notice notice-sim">Depo listesi alınamadı: ${escapeHtml(err.message)}</p>`;
@@ -782,13 +959,24 @@ export async function renderMaterial(host) {
     }
 
     m.body.innerHTML = '<p class="empty">Depo listesi yükleniyor…</p>';
-    m.body.addEventListener('input', (ev) => { if (ev.target.dataset.role === 'matQ') searchMaterials(ev.target.value); });
+    m.body.addEventListener('input', (ev) => {
+      if (ev.target.dataset.role === 'matQ') searchMaterials(ev.target.value);
+      else if (ev.target.dataset.role === 'actualMaterial') searchActualMaterials(ev.target.value);
+    });
     m.body.addEventListener('click', async (ev) => {
       if (ev.target.closest('[data-act="mat-pick"]')) {
         const row = ev.target.closest('[data-act="mat-pick"]');
         const items = JSON.parse(m.body.querySelector('[data-role="matList"]').dataset.cache ?? '[]');
         const found = items.find((x) => x.stockCode === row.dataset.code);
         if (found) selectMaterial(found);
+        return;
+      }
+      if (ev.target.closest('[data-act="actual-mat-pick"]')) {
+        const row = ev.target.closest('[data-act="actual-mat-pick"]');
+        const inp = m.body.querySelector('[data-role="actualMaterial"]');
+        if (inp) inp.value = row.dataset.code;
+        const list = m.body.querySelector('[data-role="actualMatList"]');
+        if (list) list.innerHTML = '';
         return;
       }
       if (ev.target.closest('[data-act="mat-clear"]')) {
@@ -812,10 +1000,21 @@ export async function renderMaterial(host) {
       const sendBtn = ev.target.closest('[data-act="send"]');
       if (sendBtn) {
         err.hidden = true;
+        if (!dst.material) { err.textContent = 'Önce hammadde seçin (arama sonuçlarından tıklayın).'; err.hidden = false; return; }
         sendBtn.disabled = true;
         try {
-          const url = isTransfer ? '/api/planning/material/mikro/transfer-send' : '/api/planning/material/mikro/virman-send';
-          await post(url, currentInput());
+          // "Sayım sonrası yakalama" panelinden (catchupCutoffMs dolu) açıldıysa AYRI, TAKİP EDİLEN bir uca gider
+          // (material-catchup.js) — bu hammadde+sayım için GÖNDERİLEN kg kaydedilir, bir sonraki "Hesapla" bunu
+          // "Kalan (kg)"dan düşer (aynı hammaddeyi yanlışlıkla ikinci kez göndermek engellenmiş olur).
+          if (!isTransfer && initial.catchupCutoffMs != null) {
+            const { kg: kgVal, note } = currentInput();
+            const actualMaterial = m.body.querySelector('[data-role="actualMaterial"]')?.value?.trim() || undefined;
+            await post('/api/planning/material/catch-up/virman-send', { cutoffMs: initial.catchupCutoffMs, material: dst.material.stockCode, kg: kgVal, note, actualMaterial });
+            await loadCatchUp();
+          } else {
+            const url = isTransfer ? '/api/planning/material/mikro/transfer-send' : '/api/planning/material/mikro/virman-send';
+            await post(url, currentInput());
+          }
           m.body.querySelector('[data-role="preview"]').innerHTML = '<p class="notice">Gönderildi.</p>';
         } catch (e) {
           err.textContent = e.message;
@@ -825,6 +1024,78 @@ export async function renderMaterial(host) {
       }
     });
     loadDepots();
+  }
+
+  /**
+   * "Eşleşmeyen gönderimleri bul (Mikro'dan)" (2026-12-15, kullanıcı isteği): Mikro'da GERÇEKTEN gönderilmiş ama
+   * bu sayımın defterine hiç yazılmamış virman kayıtlarını (kg'a göre) bulur — sayım anı değişmişken ya da
+   * hammadde değiştirilerek gönderilmişken olur. Hiçbir aday otomatik uygulanmaz: kullanıcı TOPLU olarak gözden
+   * geçirip TEK "Tümünü onayla" ile onaylar (kullanıcının kendi tercihi: tek tek değil, toplu). Belirsiz olanlar
+   * (birden fazla aday) yalnız BİLGİ olarak gösterilir, elle çözülmesi gerekir.
+   */
+  function openReconcileDialog() {
+    const m = openModal({ title: "Eşleşmeyen gönderimleri bul (Mikro'dan)", wide: true });
+    const cutoffMs = st.catchUp?.cutoffMs;
+    let found = null;
+
+    function render() {
+      if (!found) return '<p class="empty">Yükleniyor…</p>';
+      const parts = ['<p class="hint">Mikro\'da GERÇEKTEN gönderilmiş ama bu sayımın defterine hiç yazılmamış virman kayıtları, kg\'a göre eşleştirildi — ' +
+        '"sayım anı" değişmişken ya da hammadde değiştirilerek (ikame) gönderilmişken olur. Hiçbiri Mikro\'ya YENİDEN gitmez, yalnız kendi takip defterimiz düzelir.</p>'];
+      if (found.candidates.length === 0) {
+        parts.push('<p class="empty">Eşleşmeyen bir gönderim bulunamadı.</p>');
+      } else {
+        parts.push(
+          '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Hammadde (nominal)</th><th>Gönderilen kod</th><th class="num">Kg</th><th>Evrak</th></tr></thead><tbody>' +
+          found.candidates.map((c) => `<tr><td class="mono">${escapeHtml(c.nominalMaterial)}</td>` +
+            `<td class="mono">${c.sentMaterial ? escapeHtml(c.sentMaterial) : '<span class="hint">(aynı kod)</span>'}</td>` +
+            `<td class="num">${kg(c.kg)}</td><td class="mono">${escapeHtml(c.evrakSeri)}-${escapeHtml(c.evrakSira)}</td></tr>`).join('') +
+          '</tbody></table></div>' +
+          `<div class="dt-actions"><button type="button" class="icon-btn btn-primary" data-act="apply-all">Tümünü onayla (${found.candidates.length})</button></div>`,
+        );
+      }
+      if (found.ambiguousSends.length > 0) {
+        parts.push('<h4 class="sub">Belirsiz gönderimler (birden fazla satırla eşleşiyor — elle çözülmeli, otomatik eklenmedi)</h4>' +
+          '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Gönderilen kod</th><th class="num">Kg</th><th>Evrak</th><th>Olası satırlar</th></tr></thead><tbody>' +
+          found.ambiguousSends.map((s) => `<tr><td class="mono">${escapeHtml(s.material)}</td><td class="num">${kg(s.kg)}</td>` +
+            `<td class="mono">${escapeHtml(s.evrakSeri)}-${escapeHtml(s.evrakSira)}</td><td>${s.candidateMaterials.map((x) => escapeHtml(x)).join(', ')}</td></tr>`).join('') +
+          '</tbody></table></div>');
+      }
+      if (found.ambiguousRows.length > 0) {
+        parts.push('<h4 class="sub">Belirsiz satırlar (birden fazla gönderimle eşleşiyor — elle çözülmeli, otomatik eklenmedi)</h4>' +
+          '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Hammadde</th><th class="num">Kalan (kg)</th><th>Olası gönderimler</th></tr></thead><tbody>' +
+          found.ambiguousRows.map((rr) => `<tr><td class="mono">${escapeHtml(rr.nominalMaterial)}</td><td class="num">${kg(rr.nominalKg)}</td>` +
+            `<td>${rr.candidateSends.map((s) => `${escapeHtml(s.material)} (${escapeHtml(s.evrakSeri)}-${escapeHtml(s.evrakSira)})`).join(', ')}</td></tr>`).join('') +
+          '</tbody></table></div>');
+      }
+      return parts.join('');
+    }
+
+    async function load() {
+      m.body.innerHTML = "<p class=\"empty\">Mikro'dan okunuyor…</p>";
+      try {
+        found = await api(`/api/planning/material/catch-up/reconcile?cutoffMs=${cutoffMs}`);
+        m.body.innerHTML = render();
+      } catch (err) {
+        m.body.innerHTML = `<p class="notice notice-sim">${escapeHtml(err.message)}</p>`;
+      }
+    }
+
+    m.body.addEventListener('click', async (ev) => {
+      if (!ev.target.closest('[data-act="apply-all"]')) return;
+      const btn = ev.target.closest('[data-act="apply-all"]');
+      btn.disabled = true;
+      try {
+        const r = await post('/api/planning/material/catch-up/reconcile', { cutoffMs, matches: found.candidates });
+        m.close();
+        await loadCatchUp();
+        window.alert(`${r.applied} eşleşme kaydedildi${r.skipped > 0 ? ` (${r.skipped} zaten kayıtlıydı, atlandı)` : ''}.`);
+      } catch (err) {
+        window.alert(err.message);
+        btn.disabled = false;
+      }
+    });
+    load();
   }
 
   /* -------------------------------------------------------------- olaylar */
@@ -859,6 +1130,8 @@ export async function renderMaterial(host) {
     const no = ev.target.closest('tr[data-no]')?.dataset.no;
     if (act === 'transfer-dialog') openStockMoveDialog('transfer', {});
     else if (act === 'hammadde-mikro-refresh') runMikroRefresh({ onDone: () => { showMikroStatus(host); show(st.view); } });
+    else if (act === 'catchup-calc') await loadCatchUp();
+    else if (act === 'reconcile-dialog') openReconcileDialog();
     else if (act === 'sayim-upload') openStockCountUploadDialog(loadSayim);
     else if (act === 'sayim-sil') {
       const btn = ev.target.closest('[data-act="sayim-sil"]');
@@ -870,7 +1143,16 @@ export async function renderMaterial(host) {
     else if (act === 'virman-dialog') {
       const btn = ev.target.closest('[data-act="virman-dialog"]');
       const kgAttr = btn.dataset.kg;
-      openStockMoveDialog('virman', { stockQuery: btn.dataset.material, kg: kgAttr === '' || kgAttr == null ? undefined : Number(kgAttr), note: no ? `İş emri ${no} sarfiyatı` : '' });
+      const cutoffAttr = btn.dataset.catchupCutoff;
+      const catchupCutoffMs = cutoffAttr === '' || cutoffAttr == null ? undefined : Number(cutoffAttr);
+      openStockMoveDialog('virman', {
+        stockQuery: btn.dataset.material, kg: kgAttr === '' || kgAttr == null ? undefined : Number(kgAttr), note: no ? `İş emri ${no} sarfiyatı` : '',
+        belgeNo: no || undefined, // Mikro'nun "Belge No" alanı: hangi iş emrinden geldiği Mikro'dan da görülebilsin diye (2026-12-21)
+        depotNo: catchupCutoffMs != null ? 1 : undefined, // Merkez: yalnız catch-up'tan açılınca ön-seçili + kilitli (bkz. fieldsHtml catchupMode)
+        // "Sayım sonrası yakalama" panelinden açıldıysa: gönderim bu hammadde+sayım için TAKİP EDİLİR (material-catchup.js) -
+        // normal/genel "Sarfiyat (virman) fişi kes" düğmesinden (bu alan hiç verilmez) FARKLI, ayrı bir gönderim ucu kullanılır.
+        catchupCutoffMs,
+      });
     } else if (act === 'mark-one') openMarkDialog([no]);
     else if (act === 'mark') openMarkDialog([...st.selected]);
     else if (act === 'select-pending') { st.selected = new Set(st.data.rows.filter((r) => r.fis.status !== 'girildi').map((r) => r.no)); $('body').innerHTML = consumptionHtml(); }

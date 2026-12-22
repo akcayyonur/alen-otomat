@@ -287,7 +287,7 @@ test('operator (fabrika PC\'sinin ortak hesabi): is emri baslat/bitir ve durus n
     assert.equal(r.status, 200, `${yol} operator icin 200 olmali (geldi: ${r.status} ${r.text.slice(0, 120)})`);
     assert.ok(!r.text.includes('192.168.88.'), `${yol}: operator tezgah IP'si gormez`);
   }
-  assert.equal((await istek('GET', '/api/planning/downtime-codes', { cerez: op })).json.codes.length, 48);
+  assert.equal((await istek('GET', '/api/planning/downtime-codes', { cerez: op })).json.codes.length, 49); // 2026-12-11: D47 "Pens bakim" eklendi (48 -> 49)
   // is emri: operator alan siniri (hedef adet degisemez), izinli alanlarla baslatir, sonra bitirir
   const yasak = await istek('POST', `/api/planning/work-orders/${no}/start`, { cerez: op, govde: { fields: { targetQty: 1 } } });
   assert.equal(yasak.status, 403);

@@ -21,6 +21,8 @@ import { renderQuarantine } from './planning-hurda.js';
 import { renderSupplyRequests } from './planning-supply-requests.js';
 import { renderMaterial } from './planning-material.js';
 import { renderEfficiency } from './planning-efficiency.js';
+import { renderCycleCompare } from './planning-cycle-compare.js';
+import { renderScrap } from './planning-scrap.js';
 import { renderSchedule } from './planning-schedule.js';
 import { renderGkk } from './planning-gkk.js';
 import { renderApprovals } from './planning-approvals.js';
@@ -45,7 +47,7 @@ const TABS = Object.freeze([
   { key: 'paketleme', label: 'Paketleme', sub: 'EYS.FR.007', hint: 'Paketleme formu. Koli içi adet ürün başına öğrenilir ve önerilir.', plain: true, render: renderPacking },
   { key: 'hurda', label: 'Hurda girişi', sub: 'EYS.FR.043 · EYS.FR.049', hint: 'Karantina giriş-çıkış formu + tashih sonrası tekrar kontrol formu. Üretimde fark edilen hurda karantinaya çekilir.', plain: true, render: renderQuarantine },
   { key: 'isemirleri', label: 'İş emirleri', sub: 'EYS.FR.002', hint: 'İş emri formu. Satıra basınca form açılır; "Düzenle" ile değiştirin.', render: renderWorkOrders },
-  { key: 'siparisfisi', label: 'Sipariş fişi', sub: '', hint: 'Malzeme/takım talebi (dahili form, resmi EYS dokümanı değil). Bekliyor → sipariş verildi → teslim alındı.', plain: true, render: renderSupplyRequests },
+  { key: 'siparisfisi', label: 'Satın alma fişi', sub: '', hint: 'Malzeme/takım talebi (dahili form, resmi EYS dokümanı değil). Bekliyor → sipariş verildi → teslim alındı.', plain: true, render: renderSupplyRequests },
   { key: 'gkk', label: 'GKK rapor no', sub: 'EYS.FR.011', hint: 'Giriş kalite kontrol rapor no takibi. Hammadde → rapor numarası.', plain: true, importer: true, render: renderGkk },
   { key: 'ilkonay', label: 'İlk onay raporu', sub: 'EYS.FR.013', hint: 'İlk baskı onay listesi.', plain: true, importer: true, render: renderApprovals },
   { key: 'numune', label: 'Numune takip', sub: 'EYS.FR.012', hint: 'Numune talep/takip formu. Müşteriye numune üretilip gönderilmesi ve onay/ret takibi.', plain: true, render: renderSamples },
@@ -60,6 +62,8 @@ const TABS = Object.freeze([
   { key: 'yenisiparis', label: 'Yeni siparişler', sub: '', hint: 'Mail/PDF taslak → onay. Taslak satırlar; göster-onayla — hiçbiri kendiliğinden Mikro\'ya yazılmaz.', plain: true, render: renderIncomingOrders },
   { key: 'hammadde', label: 'Hammadde', sub: '', hint: 'İhtiyaç, sarfiyat, Mikro fişi. Sayaç × brüt gramaj; Mikro fişi elle takip edilir.', plain: true, render: renderMaterial },
   { key: 'verimlilik', label: 'Verimlilik', sub: '', hint: 'Tezgah, ürün, matris, duruşlar. Kazanılan süre ÷ ayrılan süre.', plain: true, render: renderEfficiency },
+  { key: 'cevrimkarsilastirma', label: 'Çevrim karşılaştırma', sub: '', hint: 'Mikro\'daki planlanan çevrim ile tezgahtan ölçülen gerçek çevrimi ürün ve gün bazında karşılaştırır; Excel\'e aktarılabilir.', plain: true, render: renderCycleCompare },
+  { key: 'hurdaanalizi', label: 'Hurda analizi', sub: '', hint: 'Üretimde (karantina) ve paketlemede çıkan hurda birleşir; ürün bazında, yalnız üretilen adedi eşiği aşan ürünler.', plain: true, render: renderScrap },
   { key: 'cizelgeleme', label: 'Çizelgeleme', sub: 'tezgah önerisi (OR-Tools)', hint: 'Öneri asla otomatik uygulanmaz.', plain: true, render: renderSchedule },
   { key: 'fiyat', label: 'Fiyat çalışması', sub: '', hint: 'Ürün kartından önce: resim → hammadde/süre. Ürün kartına otomatik dönüşmez; yönetici dolu kaydı görüp Mikro\'da kendisi açar.', plain: true, render: renderPriceStudies },
 ]);
@@ -89,7 +93,7 @@ const NAV_LAYOUT = Object.freeze([
   { id: 'g-uretim', label: 'Üretim', keys: ['isemirleri', 'numune', 'hammadde', 'fiyat', 'siparisfisi'] },
   { id: 'g-kalite', label: 'Kalite', keys: ['gkk', 'ilkonay', 'olcuraporlari', 'olcucihazlari', 'bakim', 'takimtakip'] },
   { id: 'g-urunler', label: 'Ürünler', keys: ['programlar', 'urunler', 'teknikresim'] },
-  { id: 'g-analiz', label: 'Analiz', keys: ['verimlilik', 'cizelgeleme'] },
+  { id: 'g-analiz', label: 'Analiz', keys: ['verimlilik', 'cevrimkarsilastirma', 'hurdaanalizi', 'cizelgeleme'] },
 ]);
 /** Hangi gruplar acik: modul seviyesinde hatirlanir (nav her sekme degisiminde yeniden cizilir, kapanmasin). */
 const openGroups = new Set();
@@ -106,7 +110,7 @@ const openGroups = new Set();
  */
 const NAV_BADGES = Object.freeze([
   { tab: 'fiyat', screen: 'fiyat', endpoint: '/api/planning/price-studies?status=bekliyor&limit=1', waitLabel: (n) => `${n} fiyat çalışması dolum bekliyor`, dotTitle: 'Bekleyen fiyat çalışması var' },
-  { tab: 'siparisfisi', screen: 'siparisfisi', endpoint: '/api/planning/supply-requests?status=bekliyor&limit=1', waitLabel: (n) => `${n} sipariş fişi bekliyor`, dotTitle: 'Bekleyen sipariş fişi var' },
+  { tab: 'siparisfisi', screen: 'siparisfisi', endpoint: '/api/planning/supply-requests?status=bekliyor&limit=1', waitLabel: (n) => `${n} satın alma fişi bekliyor`, dotTitle: 'Bekleyen satın alma fişi var' },
 ]);
 const navBadgeBusy = new Set();
 function paintNavBadge(nav, cfg, count) {

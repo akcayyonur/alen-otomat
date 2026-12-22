@@ -293,6 +293,51 @@ export class Packing {
     };
   }
 
+  /**
+   * Paketlemede fark edilen hurdanın ÜRÜN bazında toplamı (Hurda analizi "Miktarlar" görünümü için, 2026-12-16).
+   * `fromKey`/`toKey` verilirse (dahil, 'YYYY-AA-GG') yalnız o vardiya günleri aralığındaki satırlar sayılır
+   * (2026-12-17, kullanıcı isteği: "all time olmasın"); ikisi de verilmezse TÜM zamanlar (geriye dönük uyumlu —
+   * başka bir çağıran çıkarsa diye). Hiç hurdası olmayan ürünler sorguya hiç girmez (`HAVING`).
+   * @returns {{codeKey: string, stockCode: string, productName: string, scrapQty: number}[]}
+   */
+  scrapByProduct({ fromKey, toKey } = {}) {
+    const ranged = fromKey != null && toKey != null;
+    return this.db.prepare(
+      `SELECT code_key, stock_code, product_name, COALESCE(SUM(scrap_qty), 0) AS scrap
+         FROM packing_rows WHERE voided_at IS NULL${ranged ? ' AND day BETWEEN ? AND ?' : ''} GROUP BY code_key HAVING scrap > 0`,
+    ).all(...(ranged ? [fromKey, toKey] : [])).map((r) => ({ codeKey: r.code_key, stockCode: r.stock_code, productName: r.product_name, scrapQty: Number(r.scrap) }));
+  }
+
+  /**
+   * ARALIK raporu (2026-12-17, kullanıcı isteği: "paketleme de hem gün gün hem interval olarak bakılabilsin") —
+   * "Paketleme formu"nun TEK gün+vardiya sayfası (`sheet()`) dışında, SEÇİLİ bir tarih aralığındaki TÜM (iptal
+   * edilmemiş) satırları + GÜN×VARDİYA bazında toplamları + aralığın GENEL toplamını TEK istekte döner. Ekran
+   * ikisini (gün gün tablo + genel toplam) de AYNI veriden türetir, ikinci bir sorgu gerekmez. Her satır ve her
+   * `byDay` grubu `shiftLabel` taşır (çağıranın kendi vardiya adı eşlemesi tekrar yazmaması için).
+   * @param {{fromKey: string, toKey: string}} range dahil, 'YYYY-AA-GG'
+   * @returns {{rows: object[], byDay: {day: string, shift: string, shiftLabel: string, rows: number, boxes: number, pieces: number, scrap: number}[],
+   *            totals: {rows: number, boxes: number, pieces: number, scrap: number}}}
+   */
+  rangeReport({ fromKey, toKey }) {
+    const rows = this.db.prepare(
+      'SELECT * FROM packing_rows WHERE voided_at IS NULL AND day BETWEEN ? AND ? ORDER BY day, shift, id',
+    ).all(fromKey, toKey).map((r) => ({ ...this.#decorate(rowOut(r)), shiftLabel: this.#shift(r.shift).label }));
+    const byDayMap = new Map();
+    for (const r of rows) {
+      const key = `${r.day}|${r.shift}`;
+      const g = byDayMap.get(key) ?? { day: r.day, shift: r.shift, shiftLabel: this.#shift(r.shift).label, rows: 0, boxes: 0, pieces: 0, scrap: 0 };
+      g.rows += 1;
+      g.boxes += r.boxes;
+      g.pieces += r.total;
+      g.scrap += r.scrapQty ?? 0;
+      byDayMap.set(key, g);
+    }
+    const byDay = [...byDayMap.values()].sort((a, b) => (a.day === b.day ? a.shift.localeCompare(b.shift) : a.day.localeCompare(b.day)));
+    const totals = rows.reduce((a, r) => ({ rows: a.rows + 1, boxes: a.boxes + r.boxes, pieces: a.pieces + r.total, scrap: a.scrap + (r.scrapQty ?? 0) }),
+      { rows: 0, boxes: 0, pieces: 0, scrap: 0 });
+    return { rows, byDay, totals };
+  }
+
   /** Bir iş emrine bağlı paketleme satırlarının toplamı (iş emri ayrıntısı). */
   forWorkOrder(woNo) {
     const r = this.db.prepare(

@@ -193,16 +193,26 @@ export function matrixRows(segs, { rangeFrom, rangeTo }) {
   }).sort((a, b) => (a.date === b.date ? a.shiftId.localeCompare(b.shiftId) || a.machineId.localeCompare(b.machineId) : a.date < b.date ? -1 : 1));
 }
 
+/**
+ * Bir segment listesinin "planlanan ↔ ölçülen çevrim" özeti — `productRows` ve `productDayRows`'un PAYLAŞTIĞI
+ * tek hesap (ikinci bir kopya YAZILMADI). `measured`: tezgahın kendi çevrim sayacından (yalnız gerçek kesme/
+ * işleme süresi); `planned`: ürün kartından (Mikro'dan gelen `plannedSec`'in adet-ağırlıklı ortalaması).
+ */
+function cycleMetrics(list) {
+  const sum = summarize(list);
+  const cycleN = list.reduce((a, s) => a + s.cycleN, 0);
+  const cycleSum = list.reduce((a, s) => a + s.cycleSum, 0);
+  const measured = cycleN > 0 ? r(cycleSum / cycleN, 2) : null;
+  const known = list.filter((s) => s.plannedSec != null);
+  const knownQty = known.reduce((a, s) => a + s.qty, 0);
+  const planned = knownQty > 0 ? r(known.reduce((a, s) => a + s.earnedSec, 0) / knownQty, 2) : (known[0]?.plannedSec ?? null);
+  return { sum, measured, planned };
+}
+
 /** Ürün bazında: planlanan ↔ ölçülen çevrim ↔ gerçekleşen (ayrılan ÷ adet). Verimlilik %105'in üstündeyse planlanan süre fazla temkinli olabilir: ÖNERİ (otomatik değişmez). */
 export function productRows(segs) {
   return [...groupBy(segs, (s) => s.stockCode).entries()].map(([stockCode, list]) => {
-    const sum = summarize(list);
-    const cycleN = list.reduce((a, s) => a + s.cycleN, 0);
-    const cycleSum = list.reduce((a, s) => a + s.cycleSum, 0);
-    const measured = cycleN > 0 ? r(cycleSum / cycleN, 2) : null;
-    const known = list.filter((s) => s.plannedSec != null);
-    const knownQty = known.reduce((a, s) => a + s.qty, 0);
-    const planned = knownQty > 0 ? r(known.reduce((a, s) => a + s.earnedSec, 0) / knownQty, 2) : (known[0]?.plannedSec ?? null);
+    const { sum, measured, planned } = cycleMetrics(list);
     const enough = sum.allottedSec >= 3600 && sum.qty >= 20; // az veriden öneri çıkmaz
     return {
       stockCode, productName: list[0].productName, ...sum,
@@ -210,6 +220,22 @@ export function productRows(segs) {
       suggestion: enough && sum.efficiency != null && sum.efficiency > 1.05 && measured != null ? { kind: 'planlanan-sure-fazla', plannedSec: r(measured, 1) } : null,
     };
   }).sort((a, b) => b.allottedSec - a.allottedSec);
+}
+
+/**
+ * Ürün × GÜN bazında: planlanan ↔ ölçülen çevrim, gün gün kırılım (2026-12-11, kullanıcı isteği: "Çevrim
+ * karşılaştırma" ekranının "gün bazlı" görünümü — belirli ürün(ler) seçilip zaman içindeki değişim incelenirken).
+ * `productRows`'un aynı `cycleMetrics`'i kullanır, yalnız anahtar `stockCode` değil `tarih|stockCode`'dur.
+ */
+export function productDayRows(segs) {
+  return [...groupBy(segs, (s) => `${s.date}|${s.stockCode}`).entries()].map(([key, list]) => {
+    const i = key.indexOf('|');
+    const { measured, planned } = cycleMetrics(list);
+    return {
+      date: key.slice(0, i), stockCode: key.slice(i + 1), productName: list[0].productName,
+      qty: list.reduce((a, s) => a + s.qty, 0), plannedSec: planned, measuredCycleSec: measured,
+    };
+  }).sort((a, b) => (a.date === b.date ? a.stockCode.localeCompare(b.stockCode) : a.date < b.date ? -1 : 1));
 }
 
 /** Gün bazında (tüm tezgahlar): Gündüz / Gece / gün toplamı verimliliği (süre ağırlıklı). */

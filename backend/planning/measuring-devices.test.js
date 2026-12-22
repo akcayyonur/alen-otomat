@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Planning } from './planning.js';
 import { createPlanningRoutes } from './routes.js';
-import { calibrationStatus } from './measuring-devices.js';
+import { calibrationStatus, deptKey } from './measuring-devices.js';
 import { xlsxOf, serial } from './test/xlsx-fixture.js';
 import { pdf } from './test/doc-fixture.js';
 
@@ -116,23 +116,63 @@ test('kalibrasyona gonderildi: elle isaretlenen durum tarih hesabindan BAGIMSIZ,
   p.close();
 });
 
-test('liste: cihaz tanimi (name) ve bolum (department) suzgeci', () => {
+test('liste: kategori + cihaz tanimi (name) + bolum (department) suzgeci', () => {
   const p = kur();
   const a = p.measuringDevices.create({ category: 'Kumpas', name: 'DİJİTAL KUMPAS', department: 'KALİTE YEDEK' }, { now: at(10) });
   const b = p.measuringDevices.create({ category: 'Mastar', name: 'GÖRÜNTÜLEME MAKİNASI', department: 'ÜRETİM - CNC Operatörü' }, { now: at(11) });
   assert.deepEqual(p.measuringDevices.list({ name: 'DİJİTAL KUMPAS' }).items.map((x) => x.id), [a.id]);
   assert.deepEqual(p.measuringDevices.list({ department: 'ÜRETİM - CNC Operatörü' }).items.map((x) => x.id), [b.id]);
+  assert.deepEqual(p.measuringDevices.list({ category: 'Kumpas' }).items.map((x) => x.id), [a.id]);
+  assert.deepEqual(p.measuringDevices.list({ category: 'Mastar' }).items.map((x) => x.id), [b.id]);
   assert.equal(p.measuringDevices.list({ name: 'yok byle bisi' }).total, 0);
+  assert.equal(p.measuringDevices.list({ category: 'Mihengir' }).total, 0, 'kaydi olmayan kategori 0 doner');
   p.close();
 });
 
-test('names()/departments(): var olan degerlerin DISTINCT, alfabetik listesi; bos/null disarida', () => {
+test('categories()/names()/departments(): var olan degerlerin DISTINCT, alfabetik listesi; bos/null disarida', () => {
   const p = kur();
   p.measuringDevices.create({ category: 'Kumpas', name: 'DİJİTAL KUMPAS', department: 'KALİTE YEDEK' }, { now: at(10) });
-  p.measuringDevices.create({ category: 'Kumpas', name: 'DİJİTAL KUMPAS', department: 'ÜRETİM' }, { now: at(11) }); // ayni ad tekrar yazilmaz
+  p.measuringDevices.create({ category: 'Kumpas', name: 'DİJİTAL KUMPAS', department: 'ÜRETİM' }, { now: at(11) }); // ayni ad/kategori tekrar yazilmaz
   p.measuringDevices.create({ category: 'Mastar', name: 'Mastar seti' }, { now: at(12) }); // bolum bos -> listeye girmez
+  assert.deepEqual(p.measuringDevices.categories(), ['Kumpas', 'Mastar']);
   assert.deepEqual(p.measuringDevices.names(), ['DİJİTAL KUMPAS', 'Mastar seti']);
   assert.deepEqual(p.measuringDevices.departments(), ['KALİTE YEDEK', 'ÜRETİM']);
+  p.close();
+});
+
+test('deptKey: bosluk/tire/buyuk-kucuk harf farki AYNI anahtara duser (gercek veride gorulen yazim farklari)', () => {
+  assert.equal(deptKey('KALİTE ODASI - ÜRETİM'), deptKey('KALİTE ODASI- ÜRETİM'), 'tire oncesi bosluk eksik');
+  assert.equal(deptKey('ÜRETİM - CNC Operatörü'), deptKey('ÜRETİM -CNC OPERATÖRÜ'), 'bosluk + buyuk-kucuk harf farki');
+  assert.equal(deptKey('KALİTE YEDEK'), deptKey('kalite yedek'), 'yalniz buyuk-kucuk harf');
+  assert.notEqual(deptKey('ÜRETİM'), deptKey('KALİTE'), 'gercekten farkli bolumler ayri kalmali');
+  assert.equal(deptKey(''), '');
+  assert.equal(deptKey(null), '');
+});
+
+test('departments(): yazim farkli (bosluk/tire/buyuk-kucuk harf) ayni bolum TEK isimde birlesir, en sik gorulen yazim gosterilir', () => {
+  const p = kur();
+  // "KALİTE ODASI - ÜRETİM" 2 kez, "KALİTE ODASI- ÜRETİM" 1 kez -> grup "KALİTE ODASI - ÜRETİM" ile temsil edilmeli (en sik)
+  p.measuringDevices.create({ category: 'Mastar', name: 'a', department: 'KALİTE ODASI - ÜRETİM' }, { now: at(10) });
+  p.measuringDevices.create({ category: 'Mastar', name: 'b', department: 'KALİTE ODASI - ÜRETİM' }, { now: at(11) });
+  p.measuringDevices.create({ category: 'Mastar', name: 'c', department: 'KALİTE ODASI- ÜRETİM' }, { now: at(12) });
+  // "ÜRETİM - CNC Operatörü" ve "ÜRETİM -CNC OPERATÖRÜ" ayni grupta, ikisi de 1'er kez -> alfabetik once gelen kazanir
+  p.measuringDevices.create({ category: 'Kumpas', name: 'd', department: 'ÜRETİM -CNC OPERATÖRÜ' }, { now: at(13) });
+  p.measuringDevices.create({ category: 'Kumpas', name: 'e', department: 'ÜRETİM - CNC Operatörü' }, { now: at(14) });
+  const deps = p.measuringDevices.departments();
+  assert.equal(deps.length, 2, 'iki farkli yazim grubu TEK isimde birlesti, 4 ayri satir degil');
+  assert.ok(deps.includes('KALİTE ODASI - ÜRETİM'), 'en sik gorulen yazim secildi');
+  assert.ok(deps.some((d) => deptKey(d) === deptKey('ÜRETİM - CNC Operatörü')));
+  p.close();
+});
+
+test('liste: Bolum suzgeci yazim farkindan (bosluk/tire/buyuk-kucuk harf) BAGIMSIZ ayni bolumun TUM satirlarini bulur', () => {
+  const p = kur();
+  const a = p.measuringDevices.create({ category: 'Mastar', name: 'a', department: 'KALİTE ODASI - ÜRETİM' }, { now: at(10) });
+  const b = p.measuringDevices.create({ category: 'Mastar', name: 'b', department: 'KALİTE ODASI- ÜRETİM' }, { now: at(11) });
+  const c = p.measuringDevices.create({ category: 'Mastar', name: 'c', department: 'BAŞKA BÖLÜM' }, { now: at(12) });
+  assert.deepEqual(p.measuringDevices.list({ department: 'KALİTE ODASI - ÜRETİM' }).items.map((x) => x.id).sort(), [a.id, b.id].sort());
+  assert.deepEqual(p.measuringDevices.list({ department: 'KALİTE ODASI- ÜRETİM' }).items.map((x) => x.id).sort(), [a.id, b.id].sort(), 'secilen yazim farkli olsa da ayni sonuc');
+  assert.deepEqual(p.measuringDevices.list({ department: 'BAŞKA BÖLÜM' }).items.map((x) => x.id), [c.id]);
   p.close();
 });
 
@@ -360,8 +400,10 @@ test('HTTP: olustur, listele, ayrinti, duzenle, sil, Excel iceri aktar', async (
 
     // filtre acilir kutulari + "yedegi var mi" (2026-12-03): AYNI kategori+tanimla ikinci bir cihaz ekle
     const d2 = (await j('/api/planning/devices', 'POST', { category: d.category, name: d.name, department: 'ÜRETİM' })).json;
+    assert.deepEqual((await j('/api/planning/devices/categories')).json.items, [d.category]);
     assert.deepEqual((await j('/api/planning/devices/names')).json.items, [d.name]);
     assert.deepEqual((await j('/api/planning/devices/departments')).json.items, ['ÜRETİM']);
+    assert.deepEqual((await j(`/api/planning/devices?${new URLSearchParams({ category: d.category })}`)).json.items.map((x) => x.id).sort(), [d.id, d2.id].sort());
     assert.deepEqual((await j(`/api/planning/devices/${d.id}/similar`)).json.items.map((x) => x.id), [d2.id]);
     assert.deepEqual((await j(`/api/planning/devices/${d2.id}/similar`)).json.items.map((x) => x.id), [d.id], 'simetrik: d2\'nin yedegi de d\'dir');
     assert.equal((await j('/api/planning/devices/99999/similar')).status, 404);

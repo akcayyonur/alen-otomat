@@ -30,6 +30,16 @@
  * "GÖRÜNTÜLEME MAKİNASI" mı diye sorar); `list()` bunlara göre de süzer. `similarDevices()` aynı
  * kategori+cihaz tanımı+marka+ölçüm aralığı+çözünürlük+mastar özelliğini paylaşan BAŞKA cihazları bulur —
  * kalibrasyona giden bir cihazın (takip no/seri no/bölüm farklı olsa bile) bir YEDEĞİ olup olmadığını görmek için.
+ *
+ * **"Bölüm" filtresinde yazım farkından (boşluk/tire/büyük-küçük harf) kaynaklanan yinelenen kayıt — bulunup
+ * DÜZELTİLDİ (2026-12-09, kullanıcı gerçek ekranda bulup bildirdi):** Excel'den aktarılan/elle girilen aynı bölüm
+ * farklı yazımlarla duruyordu — "KALİTE ODASI - ÜRETİM" / "KALİTE ODASI- ÜRETİM" (boşluk farkı), "ÜRETİM - CNC
+ * Operatörü" / "ÜRETİM -CNC OPERATÖRÜ" (boşluk + büyük/küçük harf farkı) gibi — ve "Filtre" penceresindeki Bölüm
+ * açılır kutusunda AYNI bölüm birden fazla satır olarak görünüyordu. `deptKey()` (foldTr + tüm boşluk/tire atılır)
+ * bunları TEK anahtara indirger: `departments()` bu anahtara göre gruplar ve her grubun EN SIK görülen yazımını
+ * gösterir (orijinal metin hiçbir yerde DEĞİŞTİRİLMEZ, yalnız karşılaştırma için); `list()`'in Bölüm süzgeci de
+ * artık SQL tam eşleşme değil, aynı anahtara düşen HER satırı eşleştirir — kullanıcı hangi yazımı seçerse seçsin
+ * o bölümün TÜM satırları gelir.
  */
 import { PlanningError } from './errors.js';
 import { findHeaderByKeys, foldTr } from './normalize.js';
@@ -98,6 +108,17 @@ CREATE INDEX IF NOT EXISTS idx_device_files_device ON device_files (device_id, s
  * DEĞİL — gerçek Excel'den okunan formüllerle doğrulandı). `active==='pasif'` çağıran tarafından ayrıca ele alınır.
  * @param {number|null} nextCalibrationOn @param {number} [now]
  */
+/**
+ * "Bölüm" gibi serbest metin alanlar Excel'den/elden farklı boşluk ya da tire yazımıyla ("A - B" / "A- B" / "A -B"),
+ * hatta farklı büyük/küçük harfle gelebilir (gerçek veride görüldü, 2026-12-09, bkz. yukarıdaki dosya başlığı).
+ * KARŞILAŞTIRMA anahtarı: `foldTr` (Türkçe harf + büyük/küçük harf duyarsız) + TÜM boşluk/tire atılır — yalnız
+ * GRUPLAMA/EŞLEŞTİRME için kullanılır, GÖSTERİM için DEĞİL (orijinal yazım hiçbir yerde değiştirilmez).
+ * @param {string|null|undefined} value
+ */
+export function deptKey(value) {
+  return foldTr(value).replace(/[\s-]+/g, '');
+}
+
 export function calibrationStatus(nextCalibrationOn, now = Date.now()) {
   if (nextCalibrationOn == null) return 'bilinmiyor';
   const n = new Date(now);
@@ -216,21 +237,34 @@ export class MeasuringDevices {
     return out;
   }
 
-  /** @param {{q?: string, active?: string, usable?: string, calibration?: string, name?: string, department?: string, limit?: number, offset?: number, now?: number}} [f] */
-  list({ q = '', active = '', usable = '', calibration = '', name = '', department = '', limit = 200, offset = 0, now = Date.now() } = {}) {
+  /** @param {{q?: string, active?: string, usable?: string, calibration?: string, category?: string, name?: string, department?: string, limit?: number, offset?: number, now?: number}} [f] */
+  list({ q = '', active = '', usable = '', calibration = '', category = '', name = '', department = '', limit = 200, offset = 0, now = Date.now() } = {}) {
     const conds = [];
     const args = [];
     if (q.trim() !== '') { conds.push("search_key LIKE ? ESCAPE '\\'"); args.push(`%${foldTr(q).replace(/[\\%_]/g, (c) => `\\${c}`)}%`); }
     if (ACTIVE.includes(active)) { conds.push('active = ?'); args.push(active); }
     if (USABLE.includes(usable)) { conds.push('usable = ?'); args.push(usable); }
+    if (category.trim() !== '') { conds.push('category = ?'); args.push(category.trim()); }
     if (name.trim() !== '') { conds.push('name = ?'); args.push(name.trim()); }
-    if (department.trim() !== '') { conds.push('department = ?'); args.push(department.trim()); }
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
     const all = this.db.prepare(`SELECT * FROM measuring_devices ${where} ORDER BY category, name`).all(...args).map(row).map((r) => this.#withStatus(r, now));
-    const filtered = CAL_STATUS.includes(calibration) ? all.filter((r) => r.calibration === calibration) : all;
+    let filtered = CAL_STATUS.includes(calibration) ? all.filter((r) => r.calibration === calibration) : all;
+    if (department.trim() !== '') {
+      // Yazimi farkli olsa bile (bosluk/tire/buyuk-kucuk harf) AYNI bolum sayilir (bkz. deptKey, 2026-12-09).
+      const key = deptKey(department);
+      filtered = filtered.filter((r) => deptKey(r.department) === key);
+    }
     const page = filtered.slice(offset, offset + limit);
     const counts = this.#fileCounts(page.map((r) => r.id));
     return { total: filtered.length, items: page.map((r) => ({ ...r, fileCount: counts.get(r.id) })) };
+  }
+
+  /** Filtre açılır kutusu için: var olan kategorilerin DISTINCT listesi, alfabetik (Türkçe duyarsız). Kategori
+   * (Mastar/Kumpas/Mihengir/Görüş Sistemi…) zorunlu (NOT NULL) alan olduğundan department'taki yazım-farkı
+   * (boşluk/tire) sorunu burada görülmedi (2026-12-09'da gerçek veriyle doğrulandı) — basit DISTINCT yeterli. */
+  categories() {
+    return this.db.prepare("SELECT DISTINCT category FROM measuring_devices WHERE category IS NOT NULL AND category <> '' ORDER BY category COLLATE NOCASE")
+      .all().map((r) => r.category);
   }
 
   /** Filtre açılır kutuları için: var olan cihaz tanımlarının (ad) DISTINCT listesi, alfabetik (Türkçe duyarsız). */
@@ -239,10 +273,31 @@ export class MeasuringDevices {
       .all().map((r) => r.name);
   }
 
-  /** Filtre açılır kutuları için: var olan bölümlerin DISTINCT listesi, alfabetik. */
+  /**
+   * Filtre açılır kutusu için: var olan bölümlerin TEK isimde birleşmiş listesi (2026-12-09, bkz. `deptKey`) —
+   * yazımdaki boşluk/tire/büyük-küçük harf farkları AYNI gruba düşer, grubun EN SIK görülen yazımı gösterilir
+   * (eşitlikte alfabetik önce gelen). Orijinal kayıtlardaki metin bu fonksiyondan ETKİLENMEZ, yalnız açılır
+   * kutudaki görünüm tektir.
+   */
   departments() {
-    return this.db.prepare("SELECT DISTINCT department FROM measuring_devices WHERE department IS NOT NULL AND department <> '' ORDER BY department COLLATE NOCASE")
+    const raws = this.db.prepare("SELECT department FROM measuring_devices WHERE department IS NOT NULL AND department <> ''")
       .all().map((r) => r.department);
+    const groups = new Map(); // deptKey -> Map<orijinal yazim, sayac>
+    for (const raw of raws) {
+      const key = deptKey(raw);
+      if (key === '') continue;
+      if (!groups.has(key)) groups.set(key, new Map());
+      const counts = groups.get(key);
+      counts.set(raw, (counts.get(raw) ?? 0) + 1);
+    }
+    const canonical = [...groups.values()].map((counts) => {
+      let best = ''; let bestCount = 0;
+      for (const [raw, count] of counts) {
+        if (count > bestCount || (count === bestCount && raw.localeCompare(best, 'tr') < 0)) { best = raw; bestCount = count; }
+      }
+      return best;
+    });
+    return canonical.sort((a, b) => a.localeCompare(b, 'tr'));
   }
 
   get(id, { now = Date.now() } = {}) {

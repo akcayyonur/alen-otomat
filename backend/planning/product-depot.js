@@ -59,22 +59,97 @@
  * `MIKRO_WRITE_ENABLED=1` açıkken bu akış da açık kalırsa, iş emirleri bitirildikçe Geçici depoda paketlenmeyi
  * hiç bekleyen bir "hayalet stok" yığını birikir (paketleme sahada yapılmadığı için Merkez'e hiç dönmez).
  * `MIKRO_WRITE_ENABLED`'dan AYRI, DAHA DAR bir kapı: hammaddenin kendi Mikro akışını (transfer/virman, "Hammadde"
- * ekranı) ETKİLEMEZ, yalnız BU modülün üç fonksiyonunu (`sendFinishTransfer`/`sendPackingTransfer`/`clearRemaining`,
- * dolayısıyla otomatik paketleme senkronunu da) kapatır. Panel (ekran) GİZLENMEZ — yalnız butonlar devre dışı,
- * nedeni görünür (kullanıcı kararı: "kapalı ekran olmasın"). Fabrika PC'si kurulup paketleme sahada başlayınca
- * `installer/build-installer.ps1 -ProductDepotEnabled` ile bir sonraki pakette açılacak.
+ * ekranı) ETKİLEMEZ, yalnız BU modülün fonksiyonlarını (`sendFinishTransfer`/`sendPackingTransfer`/
+ * `clearRemaining`/`sendDailyTransfer`, dolayısıyla otomatik paketleme senkronu VE günlük sweep'i de) kapatır.
+ * Panel (ekran) GİZLENMEZ — yalnız butonlar devre dışı, nedeni görünür (kullanıcı kararı: "kapalı ekran olmasın").
+ * Fabrika PC'si kurulup paketleme sahada başlayınca `installer/build-installer.ps1 -ProductDepotEnabled` ile bir
+ * sonraki pakette açılacak.
+ *
+ * GÜNLÜK OTOMATİK SWEEP (`sendDailyTransfer`/`sweepDailyTransfers`, 2026-12-15, kullanıcı isteği): haftalarca süren
+ * büyük (ör. 150.000 adetlik) iş emirlerinde yukarıdaki "bitiş" adımı ÇOK GEÇ gelirdi — iş emrinin TAMAMI bitene
+ * kadar üretilen hiçbir şey Geçici'ye aktarılmıyordu. Kullanıcının isteği: "Üretim raporu"ndaki gibi, bir tezgahın
+ * o gün ürettiği HER ürün için (iş emri bitmemiş olsa bile) üretim günü (07:00 sınırı, `shared/shifts.js`) kapanınca
+ * o güne kadarki artışı doğrudan Geçici'ye GİRİŞ virmanıyla göndermek.
+ *
+ * `#girisSentTotal` (bkz. aşağıda), `bitis` ve YENİ `gunluk` ('kind') kayıtlarının toplamını sayar — `sendFinishTransfer`
+ * iş emri GERÇEKTEN bitince bu TOPLAMI düşer, yani günlük gönderilenleri İKİNCİ KEZ göndermez; kalan (genelde ~0,
+ * yalnız son, henüz kapanmamış günün artışı) tek bir "bitis" kaydıyla tamamlanır. `sendDailyTransfer` kendi içinde
+ * "bu iş emri için bugün zaten denendi mi" denetimini yapar (en son başarılı giriş kaydının üretim günüyle
+ * bugünküyü karşılaştırır — ayrı bir "son taranan gün" tablosu GEREKMEZ, ledger'ın kendi zaman damgaları yeterli);
+ * bu yüzden çağıran (`server.js`'teki periyodik iş) sık çağırsa bile zararsızdır, gün başına en fazla bir gönderim olur.
+ * Üretimdeyken karantinaya (Hurda Girişi) düşen kısım burada da `pendingQuarantine` ile dışarıda bırakılır — AYNI
+ * "iki kez sayılmasın" kuralı `sendFinishTransfer`'la paylaşılır.
+ *
+ * PAKETLEME ↔ GÜNLÜK SWEEP ETKİLEŞİMİ (2026-12-15, kullanıcının "paketleme de buna bağlı mı" sorusuyla netleşti):
+ * `sendPackingTransfer` (yukarıda) STATÜDEN BAĞIMSIZ her zaman çalışır, bu yüzden günlük sweep'in getirdiği ek
+ * esneklikten (iş emri bitmeden de Geçici'de stok birikmesi) OTOMATİK yararlanır — AYRI bir kod gerekmedi, ikisi
+ * de AYNI gerçek Geçici depoyu paylaşıyor. Tek gerçek nüans: bir iş emrinin İLK üretim gününde (henüz hiç sweep/
+ * bitiş geçmediyse) paketleme girilirse Geçici'de henüz hiç/yeterli stok olmayabilir — `sendPackingTransfer`
+ * artık bunu KENDİSİ `statusFor().temizle.remaining` ile sınırlıyor (doğrudan `sendPackingTransfer`'ın kendi
+ * doc-yorumuna bakın), bu yüzden Mikro'ya gereksiz, önceden bilinen bir başarısız TRANSFER denemesi gitmiyor.
+ *
+ * SWEEP BAŞLANGIÇ CUTOFF'U — İLK AÇILIŞTA BACKFILL YOK, SONRAKİ KESİNTİLERDE YİNE CATCH-UP VAR (2026-12-21,
+ * kullanıcı isteği): `PRODUCT_DEPOT_ENABLED` AÇILDIĞI anda, o güne kadar aylarca/haftalarca süren üretimde olan
+ * iş emirlerinin TÜM geçmiş üretimini bir anda Geçici'ye GİRİŞ virmanı olarak göndermek istenmiyor ("binlerce
+ * ürün girmesin"). Ama gerçek bir kesinti (ör. backend birkaç gün kapalı kalırsa) sonrasında normal catch-up
+ * YİNE çalışmalı. Çözüm: `settings` tablosunda TEK SEFERLİK, kalıcı bir **cutoff** (`#sweepCutoffMs`,
+ * `'productDepot.sweepCutoffMs'`) — `sweepDailyTransfers` İLK ÇALIŞTIĞI anda (yalnız `enabled()` true iken) bu
+ * değeri o anki `now`'a sabitler ve bir daha hiç değiştirmez; her sonraki çağrı aynı değeri okur. `sendDailyTransfer`
+ * üretim penceresinin başlangıcını artık her zaman `w.startedAt` DEĞİL, `Math.max(w.startedAt, cutoffMs)` alır.
+ * Bunun İKİ doğal sonucu var, EKSTRA özel durum kodu YAZILMADAN: (1) cutoff tam o anki `now`'a eşit olduğu için
+ * İLK çağrıda `productionDate(now) === productionDate(cutoffMs)` olur ve mevcut "bugün zaten gönderildi" kontrolü
+ * kendiliğinden `null` döner — backfill hiç denenmez; (2) cutoff'tan SONRA geçen gerçek bir kesinti (gün atlasa
+ * bile) üretim penceresi hâlâ `cutoffMs`'ten (aşağıdaki `dayBoundaryMs(now)`'a kadar) hesaplandığı için normal
+ * şekilde yakalanır. Bir iş emri cutoff'tan SONRA açılırsa (`w.startedAt > cutoffMs`) cutoff'un hiç etkisi olmaz,
+ * pencere yine kendi başlangıcından sayılır. **`sendFinishTransfer` (manuel "bitiş" düğmesi) BİLEREK bu cutoff'a
+ * tabi DEĞİL** — admin'in kendi bildiği/tetiklediği bir eylem; bir iş emri cutoff'u aşıp bitince, günlük sweep'in
+ * cutoff'tan ÖNCE göndermediği kısım da (`#girisSentTotal` ikisini birlikte saydığı için) otomatik olarak "bitiş"
+ * ile gider, veri kaybolmaz. `sendDailyTransfer`'a doğrudan (sweep dışında) `cutoffMs` VERİLMEZSE eski davranış
+ * (`w.startedAt`) aynen çalışır — yalnız `sweepDailyTransfers` bu cutoff mantığını uygular.
+ *
+ * ÜST SINIR DA `now` DEĞİL, GÜNÜN 07:00 SINIRIDIR — HER ZAMAN TAM 24 SAATLİK KAPANMIŞ GÜN (2026-12-21, kullanıcı
+ * isteği): *"üretim her saatte bir yazıyor ya öyle olmasın her gün sabah 07:00'da yazsın, eğer o saatte sistem
+ * çökükse 15 dakikada bir tekrar denesin, ama mesela 1 saat sistem çökmüştü de 08:00'de yazdıysa o aradaki 1
+ * saatlik üretimi eklemesin, hep 24 saatlik ürün yazılmasını istiyoruz."* İki parça: (1) `server.js`'teki periyodik
+ * `setInterval` saatlik yerine **15 dakikada bir** çalışır (07:00'a daha yakın yakalar, başarısız bir denemeyi hızlı
+ * tekrar dener — `sendDailyTransfer`'ın kendi "bugün zaten gönderildi mi" kontrolü zaten sık çağrılmayı zararsız
+ * kılıyordu, yalnız aralık kısaltıldı); (2) `producedQtyBetween`'in ÜST SINIRI artık `now` değil, `dayBoundaryMs(now)`
+ * — `now`'IN İÇİNDE bulunduğu üretim gününün BAŞLANGIÇ anı (bkz. aşağıdaki `dayBoundaryMs`). Sweep GEÇ çalışsa bile
+ * (07:00'de çökmüş, 08:00'de tekrar kalkmış) bu HER ZAMAN "bugünün 07:00'i"ni döner — 07:00-08:00 arası (henüz AÇIK,
+ * kapanmamış bugünün) üretim bu sweep'e HİÇ DAHİL EDİLMEZ; o kısım YARININ 07:00'i kapanınca kendiliğinden gelir.
+ * Yani her başarılı gönderim HER ZAMAN tam, bütün (kısmi değil) kapanmış gün(ler) taşır — sweep ne kadar GEÇ
+ * çalışırsa çalışsın, bir sonraki açık/kapanmamış günün verisi asla karışmaz.
  */
 import { PlanningError } from './errors.js';
+import { productionDate, shiftWindow, SHIFTS } from '../../shared/shifts.js';
 
 /** DEPOLAR (gerçek, SqlVeriOkuV2 ile salt okuma doğrulandı, CLAUDE.md "G aşaması"): 1=MERKEZ DEPO, 2=GEÇİCİ DEPO. */
 export const MERKEZ_DEPO_NO = 1;
 export const GECICI_DEPO_NO = 2;
 
+/** `settings` tablosundaki anahtar: günlük sweep'in bir kerelik, kalıcı başlangıç cutoff'u (bkz. dosya başı "SWEEP
+ * BAŞLANGIÇ CUTOFF'U"). Dışa aktarılır, yalnız testler doğrudan `planning.db.setSetting`/`getSetting` ile okur/seeder. */
+export const SWEEP_CUTOFF_KEY = 'productDepot.sweepCutoffMs';
+
+/**
+ * Verilen anın İÇİNDE bulunduğu üretim gününün BAŞLANGIÇ anı (07:00 sınırı) — `sendDailyTransfer`'ın üst sınırı
+ * olarak kullanılır (2026-12-21, kullanıcı isteği: "hep 24 saatlik ürün yazılmasını istiyoruz"). Sweep GEÇ
+ * çalışsa bile (sistem saat 07:00'de çökmüş, 08:00'de tekrar ayağa kalkmış) bu, HER ZAMAN "bugünün 07:00'i"ni
+ * döner — 07:00-08:00 arası (henüz AÇIK, kapanmamış günün) üretimi SAYILMAZ; o kısım ertesi günün sweep'inde
+ * (yarının 07:00'i kapanınca) kendiliğinden gelir. `productionDate`'in GÜNDÜZ vardiyası (`SHIFTS[0]`, 07-19) her
+ * zaman üretim gününü BAŞLATAN vardiya olduğu için (`shared/shifts.js` dosya başı yorumu), onun `fromMs`'i aranan
+ * sınırın ta kendisi — gece vardiyasındaki bir an için de AYNI günün 07:00'ine düşer (`productionDate` zaten
+ * vardiyanın BAŞLADIĞI günü döner).
+ */
+function dayBoundaryMs(ms) {
+  return shiftWindow(productionDate(ms), SHIFTS[0]).fromMs;
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS product_depot_transfers (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   wo_no      TEXT    NOT NULL,
-  kind       TEXT    NOT NULL,   -- 'bitis' (Gecici icinde GIRIS virmani) | 'paketleme' (Gecici->Merkez transfer) | 'temizle' (Gecici'de kalan fark, virman CIKAN)
+  kind       TEXT    NOT NULL,   -- 'bitis' (is emri bitince Gecici icinde GIRIS virmani) | 'gunluk' (henuz BITMEMIS is emrinde GUNLUK sweep, AYNI yonde GIRIS virmani) | 'paketleme' (Gecici->Merkez transfer) | 'temizle' (Gecici'de kalan fark, virman CIKAN)
   stock_code TEXT    NOT NULL,
   qty        INTEGER NOT NULL,
   from_depot INTEGER NOT NULL,
@@ -119,6 +194,43 @@ export class ProductDepot {
     return this.#history(woNo, kind).filter((r) => r.status === 'basarili').reduce((s, r) => s + r.qty, 0);
   }
 
+  /** Geçici'ye GİRİŞ olarak gönderilmiş TOPLAM ('bitis' + 'gunluk' BİRLİKTE) - `sendFinishTransfer`'ın çifte
+   * saymaması, `clearRemaining`'in doğru "kalan fark"ı bulması için bu İKİSİ her zaman BİRLİKTE sayılır. */
+  #girisSentTotal(woNo) {
+    return this.#sentTotal(woNo, 'bitis') + this.#sentTotal(woNo, 'gunluk');
+  }
+
+  /** 'bitis' + 'gunluk' birleşik geçmişi, eklenme sırasına (id) göre. */
+  #girisHistory(woNo) {
+    return [...this.#history(woNo, 'bitis'), ...this.#history(woNo, 'gunluk')].sort((a, b) => a.id - b.id);
+  }
+
+  /** Bu iş emri için en son BAŞARILI giriş gönderiminin anı (hiç yoksa null) - `sendDailyTransfer`'ın "bugün zaten
+   * denendi mi" denetimi için (ayrı bir "son taranan gün" tablosu yerine ledger'ın kendi zaman damgası kullanılır). */
+  #lastGirisSentAt(woNo) {
+    const ats = this.#girisHistory(woNo).filter((r) => r.status === 'basarili').map((r) => r.at);
+    return ats.length ? Math.max(...ats) : null;
+  }
+
+  /** Günlük sweep'in bir kerelik, kalıcı başlangıç cutoff'u (bkz. dosya başı "SWEEP BAŞLANGIÇ CUTOFF'U"). İlk
+   * çağrıda `now`'a sabitlenip `settings`'e yazılır, bir daha hiç değişmez - yalnız `sweepDailyTransfers` çağırır. */
+  #sweepCutoffMs(now) {
+    const existing = this.planning.db.getSetting(SWEEP_CUTOFF_KEY);
+    if (existing != null) return Number(existing);
+    this.planning.db.setSetting(SWEEP_CUTOFF_KEY, String(now));
+    return now;
+  }
+
+  /** İş emri bittiyse dondurulmuş sonuç; üretimde/duraklatılmışsa ŞU ANA KADAR sayılan (canlı) adet - iş emri
+   * bitmeden de Geçici depo panelinin/günlük sweep'in doğru "üretilen" rakamı görebilmesi için. */
+  #liveProduced(w, now) {
+    if (w.status === 'bitti') return w.result?.produced ?? 0;
+    if (w.startedAt != null && (w.status === 'uretimde' || w.status === 'duraklatildi')) {
+      return this.planning.producedQtyBetween(w, w.startedAt, now);
+    }
+    return 0;
+  }
+
   #insert({ woNo, kind, stockCode, qty, fromDepot, toDepot, status, evrakSeri = null, evrakSira = null, error = null, by, now }) {
     this.db.prepare(
       `INSERT INTO product_depot_transfers (wo_no, kind, stock_code, qty, from_depot, to_depot, status, evrak_seri, evrak_sira, error, at, by_user)
@@ -137,14 +249,18 @@ export class ProductDepot {
     return { w, packedTotal: this.planning.packing.forWorkOrder(w.no).pieces };
   }
 
-  /** İş emri için depo akışı durumu: ne kadarı Geçici'ye aktarılmaya, ne kadarı Merkez'e sevk edilmeye, ne kadarı (kalan fark) temizlenmeye hazır. */
-  statusFor(woNo) {
+  /**
+   * İş emri için depo akışı durumu: ne kadarı Geçici'ye aktarılmaya, ne kadarı Merkez'e sevk edilmeye, ne kadarı
+   * (kalan fark) temizlenmeye hazır. `produced` iş emri bitmeden de (üretimde/duraklatılmışken) CANLI hesaplanır
+   * (bkz. `#liveProduced`) - günlük sweep'in gönderdiği miktar da bu panelde görünsün diye.
+   */
+  statusFor(woNo, { now = Date.now() } = {}) {
     const { w, packedTotal } = this.#load(woNo);
-    const produced = w.status === 'bitti' ? (w.result?.produced ?? 0) : 0;
-    const bitisSent = this.#sentTotal(w.no, 'bitis');
+    const produced = this.#liveProduced(w, now);
+    const girisSent = this.#girisSentTotal(w.no);
     const paketlemeSent = this.#sentTotal(w.no, 'paketleme');
     const temizleSent = this.#sentTotal(w.no, 'temizle');
-    const remaining = Math.max(0, bitisSent - paketlemeSent - temizleSent);
+    const remaining = Math.max(0, girisSent - paketlemeSent - temizleSent);
     // Karantinada (tashih sonucu belirlenmemis) bekleyen kisim: "Gecici depoya aktar"ilabilir toplamdan ayri
     // raporlanir (bkz. quarantine-depot.js); iki kez sayilmaz, pending hesabindan dusulur.
     const pendingQuarantine = this.planning.quarantineDepot.pendingQtyForWorkOrder(w.no);
@@ -154,7 +270,8 @@ export class ProductDepot {
       writeEnabled: this.planning.mikroStock.writeEnabled(),
       // MIKRO_WRITE_ENABLED'dan AYRI kapı: bu modüle özel, "fabrika PC'si/paketleme sahada kuruluncaya kadar kapalı" (bkz. dosya başı).
       flowEnabled: this.enabled(),
-      bitis: { history: this.#history(w.no, 'bitis'), produced, sent: bitisSent, pendingQuarantine, pending: w.status === 'bitti' ? Math.max(0, produced - pendingQuarantine - bitisSent) : 0 },
+      // history: 'bitis' + 'gunluk' BIRLESIK (ikisi de Gecici'ye GIRIS; usta/admin icin tek bir "aktarim" akisidir).
+      bitis: { history: this.#girisHistory(w.no), produced, sent: girisSent, pendingQuarantine, pending: w.status === 'bitti' ? Math.max(0, produced - pendingQuarantine - girisSent) : 0 },
       paketleme: { history: this.#history(w.no, 'paketleme'), packedTotal, sent: paketlemeSent, pending: Math.max(0, packedTotal - paketlemeSent) },
       // "remaining": Gecici'de bu is emrinden kalan, hic Merkez'e donmemis adet (= paketlenmeyecek fark); yalniz is emri
       // bittiyse ve hala temizlenmemis bir sey varsa elle temizlenebilir (bkz. clearRemaining, dosya basindaki not).
@@ -174,11 +291,13 @@ export class ProductDepot {
     // Karantinada (henuz tashih sonucu belirlenmemis) bekleyen kisim Gecici'ye "dogmaz" - ayri bir TRANSFER'le
     // (Karantina->Gecici, bkz. quarantine-depot.js) kendi yolundan gelir; burada iki kez sayilmasin diye dusulur.
     const pendingQuarantine = this.planning.quarantineDepot.pendingQtyForWorkOrder(w.no);
-    const qty = produced - pendingQuarantine - this.#sentTotal(w.no, 'bitis');
+    // Gunluk sweep bu is emri BITMEDEN zaten bir kismini (ya da tamamini) gondermis olabilir (bkz. sendDailyTransfer) -
+    // #girisSentTotal IKISINI BIRLIKTE sayar, bu yuzden burada kalan (genelde ~0) gonderilir, cifte sayim olmaz.
+    const qty = produced - pendingQuarantine - this.#girisSentTotal(w.no);
     if (qty <= 0) {
       throw new PlanningError(
         produced === 0 ? 'Hiç parça üretilmedi: aktarılacak adet yok.'
-          : pendingQuarantine > 0 && produced - this.#sentTotal(w.no, 'bitis') === pendingQuarantine ? `Kalan ${pendingQuarantine} adet hâlâ karantinada (tashih sonucu belirlenmedi): aktarılacak başka adet yok.`
+          : pendingQuarantine > 0 && produced - this.#girisSentTotal(w.no) === pendingQuarantine ? `Kalan ${pendingQuarantine} adet hâlâ karantinada (tashih sonucu belirlenmedi): aktarılacak başka adet yok.`
           : 'Bu iş emrinin üretimi zaten Geçici depoya aktarıldı.',
         409, 'nothing-to-send',
       );
@@ -190,12 +309,97 @@ export class ProductDepot {
     });
   }
 
-  /** Paketlenince: Geçici -> Merkez, paketleme formunda toplanan (henüz gönderilmemiş) DELTA adet. */
+  /**
+   * GÜNLÜK OTOMATİK SWEEP (kullanıcı isteği, 2026-12-15): üretimde ya da duraklatılmış bir iş emrinin, iş emri
+   * BİTMEDEN, o güne kadar ürettiği (henüz hiçbir yere gönderilmemiş) adedi Geçici depoya GİRİŞ virmanıyla gönderir.
+   * Haftalarca süren büyük iş emirlerinde üretimin tamamı bitene kadar beklemeye gerek kalmaz. `sendFinishTransfer`
+   * ile AYNI ledger'ı (`#girisSentTotal`) paylaşır - yalnız ayrı bir `kind` ('gunluk') ile kaydedilir, böylece iş
+   * emri GERÇEKTEN bitince `sendFinishTransfer` yalnızca kalan (genelde ~0) farkı gönderir, çifte sayım olmaz.
+   *
+   * "Bugün zaten denendi mi" denetimi KENDİ İÇİNDE yapılır (en son başarılı giriş gönderiminin üretim günüyle
+   * şimdikini karşılaştırır - ayrı bir "son taranan gün" tablosu GEREKMEZ): bu yüzden çağıran (`sweepDailyTransfers`,
+   * `server.js`'teki periyodik iş) sık çağırsa bile zararsızdır, HER ÜRETİM GÜNÜ için en fazla bir gönderim olur.
+   * Gönderilecek yeni bir şey yoksa (gün değişmediyse, ya da yeni üretim yoksa) sessizce `null` döner - HATA
+   * FIRLATMAZ (yalnız `#send`'in çağırdığı Mikro isteği gerçekten denendiğinde hata fırlatılır/ledger'a yazılır),
+   * çünkü bu her aktif iş emri için periyodik olarak, "göndermeye değer bir şey var mı" diye SIK sorulur.
+   *
+   * `cutoffMs` verilirse (yalnız `sweepDailyTransfers` verir) üretim penceresinin başlangıcı `w.startedAt` DEĞİL,
+   * `Math.max(w.startedAt, cutoffMs)` olur - bkz. dosya başı "SWEEP BAŞLANGIÇ CUTOFF'U". Verilmezse (doğrudan
+   * çağrılırsa, ör. testler) eski davranış değişmez.
+   *
+   * **ÜST SINIR `now` DEĞİL, GÜNÜN 07:00 SINIRIDIR** (`dayBoundaryMs`, 2026-12-21, kullanıcı isteği: "hep 24
+   * saatlik ürün yazılmasını istiyoruz") — sweep GEÇ çalışsa bile (sistem 07:00'de çökmüş, 08:00'de tekrar
+   * kalkmış) o aradaki 1 saatlik (henüz AÇIK, kapanmamış günün) üretim SAYILMAZ, yalnız TAM KAPANMIŞ günler
+   * gönderilir; kalan kısım ertesi günün sweep'inde kendiliğinden gelir.
+   */
+  async sendDailyTransfer(woNo, { by = 'otomatik', now = Date.now(), cutoffMs = null } = {}) {
+    const { w } = this.#load(woNo);
+    if (!['uretimde', 'duraklatildi'].includes(w.status) || w.startedAt == null) return null;
+    const fromMs = cutoffMs != null ? Math.max(w.startedAt, cutoffMs) : w.startedAt;
+    const lastSentAt = this.#lastGirisSentAt(w.no);
+    if (productionDate(now) === productionDate(lastSentAt ?? fromMs)) return null; // bu uretim gunu zaten gonderildi (ya da henuz kapanmadi)
+    const producedSoFar = this.planning.producedQtyBetween(w, fromMs, dayBoundaryMs(now));
+    const pendingQuarantine = this.planning.quarantineDepot.pendingQtyForWorkOrder(w.no);
+    const qty = producedSoFar - pendingQuarantine - this.#girisSentTotal(w.no);
+    if (qty <= 0) return null;
+    return this.#send({
+      woNo: w.no, kind: 'gunluk', stockCode: w.stockCode, qty, fromDepot: GECICI_DEPO_NO, toDepot: GECICI_DEPO_NO,
+      preview: this.planning.mikroStock.previewProductVirman({ depotNo: GECICI_DEPO_NO, stockCode: w.stockCode, qty, direction: 'giren', note: `İş emri ${w.no} günlük üretim (iş emri henüz bitmedi, ${qty} adet)` }),
+      eventType: 'gecici-depoya-aktarildi', eventNote: 'günlük, iş emri henüz bitmedi', by, now,
+    });
+  }
+
+  /**
+   * `server.js`'teki periyodik `setInterval` tarafından çağrılır (bkz. CLAUDE.md §6 "Günlük bitmiş ürün sweep'i").
+   * Üretimde/duraklatılmış TÜM iş emirlerini dener; biri başarısız olursa (Mikro red, ağ hatası, kapalı kapı)
+   * diğerlerini ETKİLEMEZ - `sendDailyTransfer` hatayı zaten kendi ledger'ına yazıp fırlatır, burada yalnız
+   * yutulur (geçmişe zaten yazıldı, "Geçici depoya aktar…" ile elle de yeniden denenebilir - aynı `#girisSentTotal`
+   * delta'sını okur).
+   *
+   * Cutoff'u (bkz. dosya başı "SWEEP BAŞLANGIÇ CUTOFF'U") burada, TEK SEFER hesaplar (`#sweepCutoffMs`) ve her
+   * `sendDailyTransfer` çağrısına aynı değeri geçer - ilk çalıştığında backfill yapmaz, sonraki gerçek kesintilerde
+   * (cutoff'tan sonraki üretim) normal catch-up çalışmaya devam eder.
+   */
+  async sweepDailyTransfers({ by = 'otomatik', now = Date.now() } = {}) {
+    if (!this.enabled()) return { attempted: 0 };
+    const cutoffMs = this.#sweepCutoffMs(now);
+    const list = this.planning.db.listActiveWorkOrders();
+    await Promise.allSettled(list.map((w) => this.sendDailyTransfer(w.no, { by, now, cutoffMs }).catch(() => {})));
+    return { attempted: list.length };
+  }
+
+  /**
+   * Paketlenince: Geçici -> Merkez, paketleme formunda toplanan (henüz gönderilmemiş) DELTA adet.
+   *
+   * **Geçici'de GERÇEKTEN bulunanla SINIRLANIR** (2026-12-15, kullanıcının "paketleme günlük sweep'e bağlı mı"
+   * sorusuyla bulundu): `addPackingRow`/`updatePackingRow` bunu STATÜDEN BAĞIMSIZ her zaman otomatik tetikler
+   * (bkz. `planning.js` `#syncPackingDepot`) — iş emri daha `bitti` olmadan da, henüz günlük sweep (`sendDailyTransfer`)
+   * o GÜNÜN üretimini Geçici'ye taşımadan da paketleme girilebilir (sweep yalnız bir ÖNCEKİ üretim günü KAPANINCA
+   * gönderir, bkz. dosya başı "GÜNLÜK OTOMATİK SWEEP" — bir iş emrinin İLK üretim gününde henüz hiç gönderim
+   * olmaz). Eskiden `qty` yalnız paketleme formunun toplamına göre (`packedTotal - paketlemeSent`) hesaplanıyordu;
+   * bu, Geçici'ye henüz GİRİŞ yapılmamış bir TUTARI Merkez'e TRANSFER etmeye çalışıp Mikro'nun negatif stok
+   * korumasına (TRANSFER için GERÇEKTEN güvenli reddedilir, bkz. §3/§6) takılıyordu — veri bozulmuyordu ama
+   * gereksiz, önceden bilinebilir bir başarısız Mikro çağrısı + ledger kaydı oluyordu. Artık `qty`,
+   * `statusFor().temizle.remaining` (= Geçici'de bu iş emrinden GERÇEKTEN kalan, `girisSent - paketlemeSent -
+   * temizleSent`) ile SINIRLANIR: sweep/bitiş henüz yetişmediyse kısmen (ya da hiç) gönderilir, geri kalan
+   * (`packedTotal - paketlemeSent` hâlâ > 0 kaldığı için) bir SONRAKİ çağrıda (yeni paketleme satırı, ya da
+   * sweep/bitiş Geçici'yi topladıktan sonra elle "Merkeze sevk et…") KENDİLİĞİNDEN tamamlanır — ayrı bir
+   * "bekleyen kısmi delta" takibi GEREKMEZ, `#sentTotal('paketleme')` zaten yalnız GERÇEKTEN gönderileni sayar.
+   */
   async sendPackingTransfer(woNo, { by = null, now = Date.now() } = {}) {
     const { w, packedTotal } = this.#load(woNo);
-    const qty = packedTotal - this.#sentTotal(w.no, 'paketleme');
-    if (qty <= 0) {
+    const naiveQty = packedTotal - this.#sentTotal(w.no, 'paketleme');
+    if (naiveQty <= 0) {
       throw new PlanningError(packedTotal === 0 ? 'Henüz paketlenmiş adet yok.' : 'Son paketleme bu iş emri için zaten Merkez depoya sevk edildi.', 409, 'nothing-to-send');
+    }
+    // Akis KAPALIYKEN zaten #send() 'depot-flow-disabled' verecek - Gecici'nin gercek durumuna (statusFor, bir
+    // DB sorgusu daha) burada BAKMAYA gerek yok, daha az anlamli bir hatayla onune gecmeyelim.
+    const qty = this.enabled() ? Math.min(naiveQty, this.statusFor(woNo, { now }).temizle.remaining) : naiveQty;
+    if (qty <= 0) {
+      throw new PlanningError(
+        'Paketlenen miktar henüz Geçici depoya aktarılmadı (günlük sweep ya da iş emri bitişi bekleniyor): şimdilik gönderilecek bir şey yok, Geçici\'ye girince otomatik ya da elle yeniden denenebilir.',
+        409, 'awaiting-giris',
+      );
     }
     return this.#send({
       woNo: w.no, kind: 'paketleme', stockCode: w.stockCode, qty, fromDepot: GECICI_DEPO_NO, toDepot: MERKEZ_DEPO_NO,
@@ -216,7 +420,7 @@ export class ProductDepot {
     // `statusFor`'un zaten hesapladigi (Math.max(0,...) ile guardli) ayni degeri yeniden kullan - burada ayrica,
     // guardsiz bir formulle tekrar hesaplanirsa iki kopya zamanla birbirinden sapabilir (2026-11-10, kod
     // incelemesinde bulundu: bu satir `Math.max` ICERMIYORDU, statusFor'un temizle.remaining'i ICERIYORDU).
-    const { remaining } = this.statusFor(woNo).temizle;
+    const { remaining } = this.statusFor(woNo, { now }).temizle;
     if (remaining <= 0) throw new PlanningError('Temizlenecek fark yok (paketlenen adet Geçici\'ye aktarılanı karşılıyor).', 409, 'nothing-to-clear');
     return this.#send({
       woNo: w.no, kind: 'temizle', stockCode: w.stockCode, qty: remaining, fromDepot: GECICI_DEPO_NO, toDepot: GECICI_DEPO_NO,
@@ -225,7 +429,7 @@ export class ProductDepot {
     });
   }
 
-  async #send({ woNo, kind, stockCode, qty, fromDepot, toDepot, preview, eventType, by, now }) {
+  async #send({ woNo, kind, stockCode, qty, fromDepot, toDepot, preview, eventType, eventNote = null, by, now }) {
     if (!this.enabled()) {
       throw new PlanningError(
         'Bitmiş ürün depo akışı (Geçici↔Merkez) şu an kapalı: fabrika PC\'si/paketleme sahada kurulana kadar devre dışı bırakıldı.',
@@ -251,8 +455,10 @@ export class ProductDepot {
       // GIRIS'in evrak numarasi geçmişten hiç görünmüyordu).
       const evrakRef = evrak.evrakno_sira != null && evrak.evrakno_sira !== ''
         ? ` · Mikro ${evrak.evrakno_seri ? `${evrak.evrakno_seri}-` : ''}${evrak.evrakno_sira}` : '';
-      this.planning.db.addWorkOrderEvent(woNo, eventType, `${qty} adet${evrakRef}`, { by, now });
-      return this.statusFor(woNo);
+      // `eventNote`: gunluk otomatik sweep'i bitis'ten ayirt etmek icin (kind zaten ledger'da var, ama is emri
+      // GECMISINDEKI (admin'in gordugu) olay metni eskiden ikisinde de AYNIYDI - bkz. sendDailyTransfer).
+      this.planning.db.addWorkOrderEvent(woNo, eventType, `${qty} adet${eventNote ? ` (${eventNote})` : ''}${evrakRef}`, { by, now });
+      return this.statusFor(woNo, { now });
     } catch (err) {
       this.#insert({ woNo, kind, stockCode, qty, fromDepot, toDepot, status: 'basarisiz', error: err.message, by, now });
       throw err;

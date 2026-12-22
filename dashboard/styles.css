@@ -383,6 +383,8 @@ h1,h2,h3,h4{margin:0;letter-spacing:-.01em;}
   text-transform:uppercase;color:var(--ink-faint);font-weight:600;}
 .tbl td.num,.tbl th.num{text-align:right;font-variant-numeric:tabular-nums;}
 .tbl td.ctr,.tbl th.ctr{text-align:center;}
+.tbl th.pl-sortable{cursor:pointer;user-select:none;}
+.tbl th.pl-sortable:hover{color:var(--ink);}
 .tbl tbody tr:hover{background:var(--surface-2);}
 .tbl td.trunc{max-width:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 /* `.trunc`'taki max-width:1px hilesi, ayni tabloda baska `.trunc` sutunlari da varsa (ör. Olcum Cihazlari Takip'te
@@ -466,8 +468,15 @@ h1,h2,h3,h4{margin:0;letter-spacing:-.01em;}
 .chip-bad{border-color:var(--st-alarm);color:var(--st-alarm-text);background:rgba(208,59,59,.1);}
 .chip-info{border-color:var(--accent);color:var(--accent);background:var(--accent-soft);}
 .chip-none{color:var(--ink-faint);}
+.chip-x{border:none;background:none;color:inherit;font-weight:700;font-size:13px;line-height:1;padding:0 0 0 2px;cursor:pointer;}
+.chip-x:hover{color:var(--st-alarm-text);}
 
 .legend-chips{display:flex;flex-wrap:wrap;gap:8px 10px;list-style:none;margin:10px 0 0;padding:0;}
+
+/* Cevrim karsilastirma: planlanan<->olculen fark. Isaret (+/-) metnin kendisinde; renk yalniz pekistirir. */
+.cc-diff{font-variant-numeric:tabular-nums;font-weight:600;}
+.cc-diff.is-over{color:var(--st-idle-text);}
+.cc-diff.is-under{color:var(--st-run-text);}
 
 .btn-primary{background:var(--accent);border-color:var(--accent);color:#fff;}
 .btn-primary:hover{color:#fff;filter:brightness(1.08);}

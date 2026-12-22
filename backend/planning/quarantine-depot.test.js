@@ -32,6 +32,10 @@ function kur({ writeEnabled = true, depotEnabled = true, call = async () => ({ D
   p.mikroStock.writeEnabled = () => writeEnabled;
   p.productDepot.enabled = () => depotEnabled;
   p.quarantineDepot.enabled = () => depotEnabled;
+  // material-depot.js: createWorkOrder artik OTOMATIK bir hammadde rezervasyonu dener (bu dosyanin konusu
+  // DEGIL, ama AYNI sahte client/calls sayacini paylasiyor) - bu dosyanin "calls.length" varsayimlarini
+  // bozmasin diye bu test harness'inde devre disi birakilir (product-depot.test.js ile AYNI gerekce).
+  p.materialDepot.reserveOnCreate = async () => null;
   return { p, calls };
 }
 

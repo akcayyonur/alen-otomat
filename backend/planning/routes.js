@@ -7,7 +7,9 @@
  *   GET  /api/planning/products/:kod                    urun + bagli programlar
  *   PUT  /api/planning/products/:kod                    urun karti duzenleme (JSON; duzenlenen kart iceri almada ezilmez)
  *   POST /api/planning/products/:kod/drawings?name=     Teknik Resim Takip ekranindan ELLE teknik resim (PDF) yukle (govde = ham PDF; klasorden eslemeyle AYNI yan etkiler: rev no + bitmemis is emirlerine baglanma)
- *   GET  /api/planning/packing/sheet?day=&shift=       PAKETLEME FORMU (EYS.FR.007) vardiya sayfasi;  PUT .../packing/sheet/air {day, shift, airBar}  hava basinci
+ *   GET  /api/planning/packing/sheet?day=&shift=       PAKETLEME FORMU (EYS.FR.007) vardiya sayfasi (GUN GUN);  PUT .../packing/sheet/air {day, shift, airBar}  hava basinci
+ *   GET  /api/planning/packing/range[.csv]?from=&to=   "ARALIK" gorunumu (2026-12-17): secili tarih araligindaki TUM satirlar + gun x vardiya toplamlari + genel
+ *        toplam (vars. #dayRange ile AYNI - bu ayin basindan bugune, en cok 400 gun); CSV &view=satirlar|gun-gun (vars. satirlar)
  *   POST /api/planning/packing/rows {stockCode, operator, woNo?, boxes, boxQty, halfQty?, visualCheck?, scrapQty?, note?}  satir ekle (standart koli ici adet ogrenilir);
  *        PUT|DELETE .../packing/rows/:id  duzelt / iptal (?reason=);  GET .../packing/suggest?stockCode=  koli ici adet onerisi, is emirleri, etiket dosyalari;
  *        GET .../packing/product-search?q=&limit=  urun secmek icin DAR arama (programs/product-search'un kopyasi degil: ekranin KENDI yetkisinden gecer)  (operator + yonetici)
@@ -67,9 +69,10 @@
  *   GET  /api/planning/quarantine/hurda-deposu?from=&to=    KARANTINA DEPOSU (Mikro dep_no=5): "Hurda deposu" sekmesi, Karantina->Hurda(3) basarili transferleri
  *   POST .../quarantine/:id/depot/retry-giris                basarisiz Karantina GIRIS'ini elle yeniden dener (normalde batchQty guncellenince kendiliginden tetiklenir)
  *   POST .../quarantine/:id/depot/retry-hurda                basarisiz Karantina->Hurda gonderimini elle yeniden dener (hurda hic otomatik ertelenmez, tek kurtarma yolu budur)
- *   GET  /api/planning/devices?q=&active=&usable=&calibration=&name=&department=   OLCUM CIHAZLARI TAKIP listesi (EYS.LS.006); kalibrasyon artik 'gonderildi' de kapsar (elle isaretlenen "kalibrasyona gonderildi" durumu)
+ *   GET  /api/planning/devices?q=&active=&usable=&calibration=&category=&name=&department=   OLCUM CIHAZLARI TAKIP listesi (EYS.LS.006); kalibrasyon artik 'gonderildi' de kapsar (elle isaretlenen "kalibrasyona gonderildi" durumu)
  *   POST /api/planning/devices                            yeni olcum cihazi ekle (yalniz kategori+tanim zorunlu)
  *   POST /api/planning/devices/import                      Setup kurulumunda ILK SEFER icin EYS.LS.006 Excel'ini iceri aktar (govde = ham .xlsx)
+ *   GET  /api/planning/devices/categories                  filtre acilir kutusu: var olan kategorilerin (Mastar/Kumpas/...) DISTINCT listesi
  *   GET  /api/planning/devices/names                       filtre acilir kutusu: var olan cihaz tanimlarinin (ad) DISTINCT listesi
  *   GET  /api/planning/devices/departments                 filtre acilir kutusu: var olan bolumlerin DISTINCT listesi
  *   GET/PUT /api/planning/devices/:id                      ayrinti (kalibrasyon durumu hesaplanir) / duzenle;  DELETE .../:id  (yalniz yonetici)
@@ -89,6 +92,7 @@
  *   GET  /api/planning/maintenance/assets/:id/items/:itemId/grid?year=   EYS.FR.016 haftalik/aylik tik kutulari: secili yilin her hafta/ayinda en az bir tik var mi (boolean dizi)
  *   DELETE /api/planning/maintenance/logs/:id                yanlis girilen tik/kayit sil (yalniz yonetici)
  *   GET/PUT /api/planning/maintenance/auto-tick {enabled}     otomatik tik anahtari (usta tiklemiyor, sistem periyodu gelince rastgele saatte kendisi tikler; yalniz yonetici)
+ *   GET/PUT /api/planning/maintenance/shift-roster {gunduz:[], gece:[]}   vardiya kadrosu: "kontrol" tikinde Kim alanini oturum hesabi yerine o anki vardiyanin isim(ler)i doldurur (yalniz yonetici)
  *   GET  /api/planning/tool-items?q=&limit=&offset=      TAKIM VE PENS TAKIP (EYS.LS.026 + Takim Uclari/Tutuculari): liste/arama
  *   POST /api/planning/tool-items                        yeni kayit (yalniz kategori+tanim zorunlu)
  *   GET  /api/planning/tool-items/categories             kayitli kategoriler (DISTINCT, alfabetik)
@@ -97,15 +101,16 @@
  *   GET  /api/planning/drawing-tracking?q=&customer=&limit=&offset=   TEKNIK RESIM TAKIP (EYS.LS.007): sistemdeki her urunun resim durumu/rev no/tarihleri; `customer` TAM eslesme (musteriye gore filtre)
  *   GET  /api/planning/drawing-tracking/customers        EYS.LS.007 kayitlarindaki DISTINCT musteri adlari (filtre acilir kutusu icin)
  *   PUT  /api/planning/drawing-tracking/:kod                izleme alanlarini duzenle (yalniz gonderilen alanlar degisir)
- *   GET  /api/planning/drawing-tracking/:kod/files           bu urunun CIZIM dosyalari (DAR uc, 'urunler' okuma GEREKMEZ; satira basinca PDF acma + "Duzenle" dosya listesi/yukleme bunu kullanir)
+ *   GET  /api/planning/drawing-tracking/:kod/files           bu urunun CIZIM dosyalari (DAR uc, 'urunler' okuma GEREKMEZ; satira basinca PDF acma + "Duzenle" dosya listesi/yukleme bunu kullanir); {items, previous}: previous = arsivlenen bir onceki revizyon (en cok 1)
  *   POST /api/planning/drawing-tracking/import              gercek EYS.LS.007 Excel'ini ilk aktar (govde = ham .xlsx, yalniz yonetici)
  *   GET  /api/planning/downtime-codes                   durus nedeni kodlari (D1-D46, Z1-Z4) ve gruplari
  *   GET  /api/planning/shop/overview                    fabrika PC'si ana ekrani: tezgah basina durum, uretimdeki is emri, bekleyenler, nedeni sorulmamis duruslar
  *   GET  /api/planning/shop/stops?machine=&hours=       bir tezgahin OLCULMUS duruslari ve baglanmis nedenleri
  *   POST /api/planning/shop/downtime-reasons            duruse neden bagla (JSON: machineId, from, to, code, note?, person?);  DELETE .../:id kaldir
- *   GET  /api/planning/crates?woNo=&machine=&state=     kasalar (Urun Tanitim Karti): state = aktif | acik | kapali (paketleme bekleyen; ret HARIC) | paketlendi | ret (kartta ret tikli, paketlemeye gitmez) | iptal | tumu
+ *   GET  /api/planning/crates?woNo=&machine=&state=&q=   kasalar (Urun Tanitim Karti): state = aktif | acik | kapali (paketleme bekleyen; ret HARIC) | paketlendi | ret (kartta ret tikli, paketlemeye gitmez) | iptal | tumu;
+ *                                                        q verilirse kart no ile arar (DURUM yok sayilir - ret/iptal dahil bulunur)
  *   GET  /api/planning/crates/:id                       kasa + kart bilgileri;  POST .../:id/close {person?}  kapat;  .../:id/pack {qty, person?}  paketleme adedi;  .../:id/void {reason}  iptal
- *   POST /api/planning/work-orders/:no/fields {fields: {usedMaterial?, gkkReportNo?, firstApprovalNo?, measuredNetKg?, note?}} tezgah basindan duzenleme (operator + yonetici)
+ *   POST /api/planning/work-orders/:no/fields {fields: {usedMaterial?, gkkReportNo?, firstApprovalNo?, measuredNetKg?, measuredCycleSec?, note?}} tezgah basindan duzenleme (operator + yonetici)
  *   GET  /api/planning/work-orders/:no/measurements  olcu kontrolu (plan + sutunlar);  PUT .../:no/measure-plan {rows: [{label, nominal?, lower?, upper?}]};  POST .../:no/measurements {slot?, values, checks, person?}  (operator + yonetici)
  *   GET  /api/planning/crates/:id/sheet             urun tanitim kartinin olcu kontrol foyu (kartin zaman araligindaki olcumler)
  *   POST /api/planning/work-orders/:no/cards {person?, gkkReportNo?, steps?, reject?} URUN TANITIM KARTI BAS (steps: yikama/kurutma/tavlama kutulari; reject: URUN RET tiki, ret kasa paketlemeye gitmez) (tek adim: kasa doldu; kart numarasini sistem verir, kasa kaydi kapali olusur);
@@ -113,12 +118,17 @@
  *   GET  /api/planning/material/need                    hammadde IHTIYACI (planlanan + uretimdeki kalan adet; hammadde bazinda kg ve cubuk)
  *   GET  /api/planning/material/stock                   DEPO STOGU (Kaynak klasorunden Mikro goruntusu) + ayrilan/girilmemis tuketim -> hammadde bazinda SERBEST kg
  *   GET  /api/planning/material/consumption?from=&to=&fis=&hidden=1   gerceklesen SARFIYAT (biten is emirleri; fis: bekleyen | girildi | tumu; hidden=1: yalniz GIZLENMIS satirlar);  .../consumption.csv?...&view=is-emri|hammadde
- *   POST /api/planning/material/fis {orders[], docNo?, kg?, note?}   sarfiyat fisi Mikro'ya ELLE girildi isareti;  POST .../fis/undo {orders[]}  geri al
+ *   POST /api/planning/material/fis {orders[], docNo?, kg?, note?, sendVirman?}   sarfiyat fisini GIRILDI isaretle - varsayilan (sendVirman!==false) her is emri icin ONCE gercek Mikro virman fisi (Merkez'den CIKAN) GONDERIR, SONRA isaretler (2026-12-21); biri basarisiz olursa isaretlenmez, digerleri etkilenmez (yanit {marked,kg,failed[]}); sendVirman:false -> eski SALT YEREL davranis ("Virman fisi kes (Mikro)…" ile ELLE, farkli hammadde/kg ile zaten gonderilmis is emirleri icin);  POST .../fis/undo {orders[]}  geri al
  *   POST /api/planning/material/consumption/hide {orders[]}   is emrini bu rapordan GIZLE (yalniz fisi bekleyen; kayit SILINMEZ);  POST .../unhide {orders[]}  geri getir
+ *   GET  /api/planning/material/catch-up?cutoffMs=        bir fiziksel SAYIM ANINDAN SONRA gercek tuketim (2026-12-14): biten is emirlerinin DONDURULMUS toplami DEGIL, HAM uretim olaylarindan [max(cutoffMs, baslangic), bitis] penceresindeki GERCEK adet -> sayimdan ONCE baslayip SONRA biten is emrinin sayim ONCESI kismi IKINCI KEZ dusulmez; her hammadde grubu sentKg/remainingKg/stockKg/shortKg tasir (2026-12-15: sentKg=su ana kadar GERCEKTEN gonderilmis kg, remainingKg=kg-sentKg, shortKg artik remainingKg ile Merkez bakiyesi kiyaslanarak, hic senkron yoksa null)
+ *   POST /api/planning/material/catch-up/virman-send {cutoffMs, material, kg, note?}   catch-up panelindeki bir hammaddenin KALAN kg'ini Merkez'den CIKAN virman fisiyle gonderir VE (basarili/basarisiz) KAYDEDER (material-catchup.js) - bir sonraki materialCatchUp() cagrisi bu kg'i remainingKg'den DUSER, AYNI hammadde yanlislikla IKINCI KEZ gonderilmez
+ *   POST /api/planning/material/catch-up/merge-cutoff {fromCutoffMs, toCutoffMs}   iki FARKLI "sayim ani"nda (ör. kullanici "Sayim ani" sifirlanip farkli saat yazdigi icin) ayri ayri birikmis gonderim gecmisini TEK cutoff altinda birlestirir - SAF SQL re-key, Mikro'ya HICBIR ISTEK GITMEZ (yalniz admin, 2026-12-15)
+ *   GET  /api/planning/material/catch-up/reconcile?cutoffMs=        Mikro'da GERCEKTEN gonderilmis ama bu cutoff'un defterine hic yazilmamis virman kayitlarini kg'a gore esler (cutoff farki VE hammadde degisikligi ikisi icin de) - adaylari (candidates/ambiguousSends/ambiguousRows) doner, HICBIR SEY YAZMAZ
+ *   POST /api/planning/material/catch-up/reconcile {cutoffMs, matches:[...]}   yukaridaki adaylardan ADMIN'in onayladiklarini deftere yazar - Mikro'ya HICBIR YENI istek gitmez (gonderim zaten gercekten olmus), idempotent (ayni evrak ikinci kez eklenmez)
  *   GET  /api/planning/material/mikro/depots             Mikro'daki GERCEK depo listesi (canli okuma, salt SELECT)
  *   GET  /api/planning/material/mikro/materials?q=       hammadde (HM%) arama (canli okuma, salt SELECT)
- *   POST /api/planning/material/mikro/transfer-preview|transfer-send {fromDepotNo, toDepotNo, stockCode, kg, note?}   DEPOLAR ARASI SEVKIYAT fisi: onizle (govde kurulur, GONDERILMEZ) / gonder (yalniz MIKRO_WRITE_ENABLED=1 ise; yoksa 409 mikro-write-disabled)
- *   POST /api/planning/material/mikro/virman-preview|virman-send {depotNo, stockCode, kg, note?}   SARFIYAT (stok virman) fisi: ayni kurallar
+ *   POST /api/planning/material/mikro/transfer-preview|transfer-send {fromDepotNo, toDepotNo, stockCode, kg, note?, belgeNo?}   DEPOLAR ARASI SEVKIYAT fisi: onizle (govde kurulur, GONDERILMEZ) / gonder (yalniz MIKRO_WRITE_ENABLED=1 ise; yoksa 409 mikro-write-disabled). belgeNo -> Mikro'nun sth_belge_no'su ("Belge No" ekrani), is emri numarasini tasimak icin kullanilir
+ *   POST /api/planning/material/mikro/virman-preview|virman-send {depotNo, stockCode, kg, note?, belgeNo?}   SARFIYAT (stok virman) fisi: ayni kurallar
  *   GET  /api/planning/material/quarantine?status=    HAMMADDE KARANTINASI (yanlis teslimat): kayitlar (Merkez->Karantina sevkiyati + "Iade"de sarf ile dusme)
  *   POST /api/planning/material/quarantine {stockCode, stockName?, kg, note?}   "Karantinaya aktar": kaydi olusturur VE Merkez(1)->Karantina(5) sevk fisini hemen dener (MIKRO_WRITE_ENABLED kurali ayni)
  *   POST /api/planning/material/quarantine/:id/retry-transfer   basarisiz sevkiyati elle yeniden dener
@@ -139,10 +149,20 @@
  *   POST /api/planning/work-orders/:no/depot/finish-transfer    is emri BITINCE: uretilen adedin gonderilmemis kismi Merkez->Gecici (ayni MIKRO_WRITE_ENABLED kurali)
  *   POST /api/planning/work-orders/:no/depot/packing-transfer   PAKETLENINCE: paketlenen adedin gonderilmemis kismi (delta) Gecici->Merkez
  *   POST /api/planning/work-orders/:no/depot/clear-remaining     ELLE (geri alinamaz): uretim-paketleme farkini Gecici depodan CIKAN virmanla temizler; yalniz bitti durumunda
+ *   POST /api/planning/work-orders/:no/material-depot/retry   HAMMADDE REZERVASYONU: is emri ACILINCA OTOMATIK denenir (Merkez->Rezerv Hammadde, dep_no=4), bu uc yalniz BASARISIZ/eksik kalani elle yeniden dener (ayni MIKRO_WRITE_ENABLED kurali); durum GET .../work-orders/:no yanitinin icinde (materialDepot alani)
  *   GET  /api/planning/efficiency?from=&to=&machine=&stockCode=    verimlilik raporu (is emri x vardiya; yalniz yonetici); stockCode verilirse
  *        totals/matrix/days/machines/segments/atRisk O URUNE filtrelenir (urun bazli ekran), `products` HER ZAMAN tum urunler (secici icin).
  *        .../efficiency.csv?...&view=gunluk|matris|urun|tezgah (stockCode burada da gecerli)
  *   GET  /api/planning/downtime-report?from=&to=&machine=    durus raporu (neden kodu dakikalari, nedeni belirsiz);  .../downtime-report.csv?...&view=durus|durus-kod-gun
+ *   GET  /api/planning/cycle-compare?from=&to=&machine=&stockCodes=   cevrim karsilastirma (planlanan <-> olculen cevrim, yalniz yonetici):
+ *        stockCodes bos ise `products` TUM urunler (urun bazli gorunum + gun-bazli secim icin arama kaynagi), `days` bos; stockCodes verilirse (virgulle)
+ *        `products`/`days` o urunlere filtrelenir (gun-bazli gorunum). .../cycle-compare.csv?...&view=urun|gun
+ *   GET  /api/planning/scrap-report?from=&to=&machine=&minProduced=&stockCodes=   hurda analizi "Analiz" sekmesi (uretim/karantina + paketleme hurdasi birlesik, URUN
+ *        bazinda toplanir, yalniz BITMIS is emirleri; yalniz yonetici): `products` TOPLAM uretilen adedi `minProduced`'i (vars. 2000) asan urunler;
+ *        stockCodes verilirse (virgulle) o urunlerin TEK TEK is emirleri `orders`'ta da doner (drill-down). .../scrap-report.csv?...&view=urun|is-emri
+ *   GET  /api/planning/scrap-quantities?from=&to=   hurda analizi "Miktarlar" sekmesi (2026-12-16/17, yalniz yonetici): urun basina Paketleme/Uretim/Musteri
+ *        AYRI sutunlarda (Hurda Girisi'nin "uygunsuzluk tespit yeri" alanina gore); TARIH ARALIGINA gore suzulur (vars. bu ayin basindan bugune, en cok 400
+ *        gun, #dayRange ile AYNI); is emri baglantisi/tezgah/esik filtresi hala YOK. .../scrap-quantities.csv?...
  *   GET  /api/planning/programs                         tornalarda gorulen programlar + esleme durumu (operator + yonetici; esleme yazma uclari da)
  *   GET  /api/planning/programs/product-search?q=&limit=  eslemede urun secmek icin DAR arama {total, items: [{stockCode, name, customerCode}]} (operator + yonetici; urun karti degil)
  *   PUT  /api/planning/programs/map                     {program, stockCode}: programi urune bagla
@@ -172,13 +192,15 @@
  *   POST /api/planning/incoming-orders/email-table?kind=&filename=  govde = ham HTML (e-posta govdesindeki tablo)
  *   PUT  /api/planning/incoming-orders/lines/:id {qty?,deliveryDate?,custOrderNo?,price?,stockCode?}   bekleyen satiri duzeltir (onaydan once her sey duzelenebilir)
  *   POST /api/planning/incoming-orders/lines/:id/approve {stockCode?}   POST .../reject   bekleyen bir satiri karara baglar
+ *   POST /api/planning/incoming-orders/:id/approve-matched         tam eslesen TUM bekleyen satirlari tek seferde onaylar (belirsiz/eslesmeyen atlanir)
  *   GET  /api/planning/incoming-orders/mikro/customers?q=&limit=    musteri ara (CARI_HESAPLAR, yalniz admin)
  *   GET  /api/planning/incoming-orders/lines/:id/mikro-customer     urunun siparis gecmisinden musteriyi coz (yalniz admin)
  *   POST /api/planning/incoming-orders/lines/:id/mikro-preview|mikro-send {customerCode?, unitPriceValue?, note?}
  *   GET  /api/planning/incoming-orders/:id/mikro-customer           TASLAGIN TUMU icin: ilk onayli satirin urununden musteriyi coz (yalniz admin)
  *   POST /api/planning/incoming-orders/:id/mikro-preview|mikro-send {customerCode?, note?}   onayli TUM satirlari TEK evrakta (coklu kalem) onizler/gonderir
  *     onaylanmis satiri gercek Mikro siparisine cevirir (SiparisKaydetV2; ARASTIRILDI, GERCEK DENENMEDI, yalniz admin,
- *     mikro-send MIKRO_WRITE_ENABLED=1 olmadan 409 verir)
+ *     mikro-send MIKRO_WRITE_ENABLED=1 olmadan 409 verir; basariyla gonderilen satir(lar) mikroSentAt ile isaretlenir,
+ *     ayni satir/taslak IKINCI KEZ gonderilmeye calisilirsa 409 already-sent)
  */
 import { PlanningError } from './planning.js';
 import { MAX_DRAWING_BYTES } from './quality.js';
@@ -190,6 +212,23 @@ const MAX_JSON_BYTES = 100_000;
 function sendJson(res, status, payload) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   res.end(JSON.stringify(payload));
+}
+
+/**
+ * CSV'yi UTF-16LE + BOM olarak gonderir (2026-12-11, kullanici bulgusu — gercek bir ekran goruntusuyle: "Cevrim
+ * karsilastirma"/"Hurda analizi" CSV'leri Excel'de dogrudan cift tiklanip acilinca Turkce karakterler bozuk
+ * cikiyordu, ör. "Ürün" -> "ÃœrÃ¼n"). KANITLANDI: uretilen dosyanin baytlari zaten dogru UTF-8 BOM (`EF BB BF`)
+ * tasiyordu (xxd ile dogrulandi) — sorun bizim ürettigimiz bayt dizisinde DEGIL, Excel'in bu dosyayi CIFT
+ * TIKLAYIP acarken UTF-8 BOM'u guvenilir sekilde tanimamasinda (bircok Excel kurulumunda bilinen bir davranis).
+ * UTF-16LE + BOM (`FF FE`), Excel'in CSV icin COK DAHA ESKI ve GUVENILIR olarak tanidigi bir isaret — JS string'i
+ * zaten ic olarak UTF-16 oldugu icin `Buffer.from(text, 'utf16le')` metni hic yeniden yorumlamadan doğrudan
+ * baytlara ceviriyor (bilgi kaybi yok). `csvDocument()` (`backend/csv.js`, projedeki TUM CSV'lerin ortak kaynagi)
+ * HIC DEGISTIRILMEDI — yalniz bu iki ucun HTTP gonderimi degisti (kullanicinin bildirdigi kapsam bu ikisiydi;
+ * diger CSV'ler ayni sorunu tasiyor olabilir ama onlar ayrica istenmedikce dokunulmadi).
+ */
+function sendCsvUtf16(res, filename, text) {
+  res.writeHead(200, { 'content-type': 'text/csv; charset=utf-16le', 'content-disposition': `attachment; filename="${filename}"`, 'cache-control': 'no-store' });
+  res.end(Buffer.from(text, 'utf16le'));
 }
 
 function readBuffer(req, max) {
@@ -229,7 +268,7 @@ async function readJson(req) {
  * Operator (fabrika PC'sinin ortak hesabi) is emrini baslatirken yalniz bu alanlari doldurabilir; hedef adet, agirlik, hammadde kodu gibi
  * planlama alanlarini degistiremez (yonetici ister). Sunucu zorlar; arayuz zaten yalniz bunlari gonderir.
  */
-const OPERATOR_START_FIELDS = new Set(['usedMaterial', 'gkkReportNo', 'firstApprovalNo', 'measuredNetKg', 'note']);
+const OPERATOR_START_FIELDS = new Set(['usedMaterial', 'gkkReportNo', 'firstApprovalNo', 'measuredNetKg', 'measuredCycleSec', 'note']);
 
 /** Islemi yapan kisi: giris yapmis kullanici (sunucu belirler); giris kapaliysa (demo/test) null. */
 const who = (req) => (req.user && !req.user.authDisabled ? req.user.username : null);
@@ -347,6 +386,18 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
       /* ---- paketleme formu (EYS.FR.007): operator + yonetici ---- */
       if (method === 'GET' && path === '/api/planning/packing/sheet') {
         return sendJson(res, 200, planning.packing.sheet({ day: url.searchParams.get('day') || undefined, shift: url.searchParams.get('shift') || undefined })), true;
+      }
+      // "Aralik" gorunumu (gun gun + interval, 2026-12-17): "Paketleme formu"nun TEK gun+vardiya sayfasinin
+      // YANINDA, secili tarih araligindaki TUM satirlar + gun x vardiya toplamlari + genel toplam.
+      if (method === 'GET' && /^\/api\/planning\/packing\/range(?:\.csv)?$/.exec(path)) {
+        const q = { from: url.searchParams.get('from') || undefined, to: url.searchParams.get('to') || undefined };
+        if (path.endsWith('.csv')) {
+          const view = url.searchParams.get('view') ?? '';
+          const { filename, text } = planning.packingRangeCsv(q, view === 'gun-gun' ? 'gun-gun' : 'satirlar');
+          sendCsvUtf16(res, filename, text);
+          return true;
+        }
+        return sendJson(res, 200, planning.packingRangeReport(q)), true;
       }
       if (method === 'PUT' && path === '/api/planning/packing/sheet/air') return sendJson(res, 200, planning.packing.setAirBar(await readJson(req), { by: who(req) })), true;
       if (method === 'GET' && path === '/api/planning/packing/suggest') return sendJson(res, 200, planning.packing.suggest(url.searchParams.get('stockCode') ?? '')), true;
@@ -467,7 +518,7 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
         return sendJson(res, 200, { drawings: planning.samples.deleteDrawing(Number(m[1]), Number(m[2])) }), true;
       }
 
-      /* ---- siparis fisi (atolye malzeme/takim talebi) ---- */
+      /* ---- satin alma fisi (atolye malzeme/takim talebi; ekran id'si hala 'siparisfisi') ---- */
       if (path === '/api/planning/supply-requests') {
         if (method === 'GET') {
           return sendJson(res, 200, planning.supplyRequests.list({
@@ -542,6 +593,7 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
           return sendJson(res, 200, planning.measuringDevices.list({
             q: url.searchParams.get('q') ?? '', active: url.searchParams.get('active') ?? '',
             usable: url.searchParams.get('usable') ?? '', calibration: url.searchParams.get('calibration') ?? '',
+            category: url.searchParams.get('category') ?? '',
             name: url.searchParams.get('name') ?? '', department: url.searchParams.get('department') ?? '',
             limit: intParam(url, 'limit', 500, { min: 1, max: 2000 }), offset: intParam(url, 'offset', 0, { max: 1_000_000 }),
           })), true;
@@ -551,6 +603,9 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
       if (method === 'POST' && path === '/api/planning/devices/import') {
         const body = await readBuffer(req, MAX_CSV_BYTES);
         return sendJson(res, 200, planning.measuringDevices.importXlsx(body, { by: who(req) })), true;
+      }
+      if (method === 'GET' && path === '/api/planning/devices/categories') {
+        return sendJson(res, 200, { items: planning.measuringDevices.categories() }), true;
       }
       if (method === 'GET' && path === '/api/planning/devices/names') {
         return sendJson(res, 200, { items: planning.measuringDevices.names() }), true;
@@ -636,6 +691,15 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
         const body = await readJson(req);
         return sendJson(res, 200, planning.maintenance.setAutoTickEnabled(Boolean(body.enabled))), true;
       }
+      // vardiya kadrosu: "kontrol" tikinin Kim alanini doldurur (2026-12-11, kullanici istegi) - kayitsiz
+      // birakildi, yalniz yonetici.
+      if (method === 'GET' && path === '/api/planning/maintenance/shift-roster') {
+        return sendJson(res, 200, planning.maintenance.shiftRoster()), true;
+      }
+      if (method === 'PUT' && path === '/api/planning/maintenance/shift-roster') {
+        const body = await readJson(req);
+        return sendJson(res, 200, planning.maintenance.setShiftRoster(body, { by: who(req) })), true;
+      }
 
       /* ---- takim ve pens takip (EYS.LS.026 + Takim Uclari/Tutuculari) ---- */
       if (method === 'GET' && path === '/api/planning/tool-items/categories') return sendJson(res, 200, { items: planning.toolInventory.categories() }), true;
@@ -673,7 +737,7 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
         return sendJson(res, 200, planning.drawingTracking.update(decodeURIComponent(m[1]), await readJson(req), { by: who(req) })), true;
       }
       if (method === 'GET' && (m = /^\/api\/planning\/drawing-tracking\/([^/]+)\/files$/.exec(path))) {
-        return sendJson(res, 200, { items: planning.productDrawingFiles(decodeURIComponent(m[1])) }), true;
+        return sendJson(res, 200, planning.productDrawingFiles(decodeURIComponent(m[1]))), true;
       }
 
       /* ---- siparisler ---- */
@@ -724,6 +788,9 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
       if (method === 'POST' && (m = /^\/api\/planning\/incoming-orders\/lines\/(\d{1,12})\/reject$/.exec(path))) {
         return sendJson(res, 200, planning.incomingOrders.rejectLine(Number(m[1]), { by: who(req) })), true;
       }
+      if (method === 'POST' && (m = /^\/api\/planning\/incoming-orders\/(\d{1,12})\/approve-matched$/.exec(path))) {
+        return sendJson(res, 200, planning.incomingOrders.approveAllMatched(Number(m[1]), { by: who(req) })), true;
+      }
 
       /* ---- onaylanmis taslak -> gercek Mikro siparisi (SiparisKaydetV2) - ARASTIRILDI (2026-11-18), GERCEK
          Mikro'ya karsi HENUZ DENENMEDI; mikroOrders.send() MIKRO_WRITE_ENABLED=1 olmadan hep 409 verir. Bu
@@ -740,6 +807,9 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
         const line = planning.incomingOrders.getLine(Number(m[1]));
         if (line.status !== 'onaylandi') throw new PlanningError('Bu satır önce onaylanmalı.', 409, 'not-approved');
         if (!line.matchedStockCode) throw new PlanningError('Önce bu satırı bir ürüne eşleyin.', 400, 'no-product');
+        // Ayni satiri IKINCI KEZ gondermek Mikro'da yinelenen bir evrak/satir yaratabilir (kullanici istegi:
+        // "mikroya gönderildiyse o buton tekrar basılamaz olsun") - onizleme zararsiz (yazmaz), yalniz GONDERME engellenir.
+        if (m[2] === 'send' && line.mikroSentAt) throw new PlanningError('Bu satır zaten Mikro\'ya gönderildi.', 409, 'already-sent');
         const b = await readJson(req);
         const customerCode = b.customerCode || (await planning.mikroOrders.resolveCustomerForStock(line.matchedStockCode))?.customerCode;
         if (!customerCode) throw new PlanningError('Müşteri kodu bulunamadı: elle seçin.', 400, 'no-customer');
@@ -766,7 +836,9 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
             });
           })();
         if (m[2] === 'preview') return sendJson(res, 200, preview), true;
-        return sendJson(res, 200, { preview, result: await planning.mikroOrders.send(preview) }), true;
+        const result = await planning.mikroOrders.send(preview);
+        planning.incomingOrders.markLinesSent([line.id]);
+        return sendJson(res, 200, { preview, result }), true;
       }
 
       /* ---- taslagin TUM onayli satirlari -> TEK Mikro siparisi, coklu kalem (2026-11-19, kullanici istegi:
@@ -790,6 +862,13 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
             409, 'revision-in-batch',
           );
         }
+        // AYNI "ikinci kez gonderme" korumasi (yukaridaki satir-bazli yolla AYNI): bu satirlardan biri bile
+        // daha once gonderilmisse (tek satir yoluyla ya da onceki bir toplu gonderimle) bu YENI evrak
+        // denemesi tekrar duplicate yaratir - yalniz SEND engellenir, onizleme zararsiz kalir.
+        if (m[2] === 'send') {
+          const sent = lines.find((l) => l.mikroSentAt);
+          if (sent) throw new PlanningError(`Satır ${sent.id} zaten Mikro'ya gönderilmiş: bu taslak ikinci kez gönderilemez.`, 409, 'already-sent');
+        }
         const b = await readJson(req);
         let customerCode = b.customerCode;
         if (!customerCode) {
@@ -810,7 +889,9 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
           note: b.note, odemePlanNo, docSeri: doc.seri, docSira: doc.sira,
         });
         if (m[2] === 'preview') return sendJson(res, 200, preview), true;
-        return sendJson(res, 200, { preview, result: await planning.mikroOrders.send(preview) }), true;
+        const batchResult = await planning.mikroOrders.send(preview);
+        planning.incomingOrders.markLinesSent(lines.map((l) => l.id));
+        return sendJson(res, 200, { preview, result: batchResult }), true;
       }
 
       /* ---- is emirleri ---- */
@@ -884,6 +965,10 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
           : m[2] === 'packing-transfer' ? await planning.productDepot.sendPackingTransfer(m[1], { by })
           : await planning.productDepot.clearRemaining(m[1], { by });
         return sendJson(res, 200, result), true;
+      }
+      /* ---- hammadde rezervasyonu (Merkez<->Rezerv Hammadde, is emri acilinca OTOMATIK; Mikro yazma MIKRO_WRITE_ENABLED=1 olmadan KAPALI; yalniz yonetici) ---- */
+      if (method === 'POST' && (m = /^\/api\/planning\/work-orders\/(\d{10})\/material-depot\/retry$/.exec(path))) {
+        return sendJson(res, 200, await planning.materialDepot.retry(m[1], { by: who(req) })), true;
       }
       /* ---- olcu kontrolu (EYS.FR.005): operator + yonetici ---- */
       if (method === 'GET' && (m = /^\/api\/planning\/work-orders\/(\d{10})\/measurements$/.exec(path))) return sendJson(res, 200, planning.getMeasurements(m[1])), true;
@@ -1028,7 +1113,7 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
       if (method === 'GET' && path === '/api/planning/crates') {
         const st = url.searchParams.get('state') ?? 'aktif';
         return sendJson(res, 200, planning.listCrates({
-          woNo: url.searchParams.get('woNo') ?? '', machineId: url.searchParams.get('machine') ?? '',
+          q: url.searchParams.get('q') ?? '', woNo: url.searchParams.get('woNo') ?? '', machineId: url.searchParams.get('machine') ?? '',
           state: ['aktif', 'acik', 'kapali', 'paketlendi', 'ret', 'iptal', 'tumu'].includes(st) ? st : 'aktif',
           limit: intParam(url, 'limit', 100, { min: 1, max: 500 }), offset: intParam(url, 'offset', 0, { max: 1_000_000 }),
         })), true;
@@ -1070,6 +1155,49 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
         return sendJson(res, 200, isDowntime ? planning.downtimeReport(q) : planning.efficiencyReport(q)), true;
       }
 
+      /* ---- cevrim karsilastirma: planlanan <-> olculen cevrim, urun/urun-gun bazli (yalniz yonetici) ---- */
+      if (method === 'GET' && /^\/api\/planning\/cycle-compare(?:\.csv)?$/.exec(path)) {
+        const q = {
+          from: url.searchParams.get('from') || undefined, to: url.searchParams.get('to') || undefined, machine: url.searchParams.get('machine') || '',
+          stockCodes: (url.searchParams.get('stockCodes') ?? '').split(',').map((s) => s.trim()).filter(Boolean),
+        };
+        if (path.endsWith('.csv')) {
+          const view = url.searchParams.get('view') ?? '';
+          const { filename, text } = planning.cycleCompareCsv(q, view === 'gun' ? 'gun' : 'urun');
+          sendCsvUtf16(res, filename, text);
+          return true;
+        }
+        return sendJson(res, 200, planning.cycleCompareReport(q)), true;
+      }
+
+      /* ---- hurda analizi: uretim (karantina) + paketleme hurdasi birlesik, urun bazli (yalniz yonetici) ---- */
+      if (method === 'GET' && /^\/api\/planning\/scrap-report(?:\.csv)?$/.exec(path)) {
+        const mp = url.searchParams.get('minProduced');
+        const q = {
+          from: url.searchParams.get('from') || undefined, to: url.searchParams.get('to') || undefined, machine: url.searchParams.get('machine') || '',
+          minProduced: mp != null && mp !== '' ? mp : undefined,
+          stockCodes: (url.searchParams.get('stockCodes') ?? '').split(',').map((s) => s.trim()).filter(Boolean),
+        };
+        if (path.endsWith('.csv')) {
+          const view = url.searchParams.get('view') ?? '';
+          const { filename, text } = planning.scrapCsv(q, view === 'is-emri' ? 'is-emri' : 'urun');
+          sendCsvUtf16(res, filename, text);
+          return true;
+        }
+        return sendJson(res, 200, planning.scrapReport(q)), true;
+      }
+
+      /* ---- hurda analizi "Miktarlar" sekmesi: Paketleme/Uretim/Musteri AYRI sutunlarda, tarih araligiyla (yalniz yonetici) ---- */
+      if (method === 'GET' && /^\/api\/planning\/scrap-quantities(?:\.csv)?$/.exec(path)) {
+        const q = { from: url.searchParams.get('from') || undefined, to: url.searchParams.get('to') || undefined };
+        if (path.endsWith('.csv')) {
+          const { filename, text } = planning.scrapQuantitiesCsv(q);
+          sendCsvUtf16(res, filename, text);
+          return true;
+        }
+        return sendJson(res, 200, planning.scrapQuantitiesReport(q)), true;
+      }
+
       /* ---- hammadde ve sarfiyat (yalniz yonetici) ---- */
       if (method === 'GET' && path === '/api/planning/material/need') return sendJson(res, 200, planning.materialNeed()), true;
       if (method === 'GET' && path === '/api/planning/material/stock') return sendJson(res, 200, planning.materialStock()), true;
@@ -1088,10 +1216,28 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
         }
         return sendJson(res, 200, planning.materialConsumption(q)), true;
       }
-      if (method === 'POST' && path === '/api/planning/material/fis') return sendJson(res, 200, planning.markFis(await readJson(req), { by: who(req) })), true;
+      if (method === 'POST' && path === '/api/planning/material/fis') return sendJson(res, 200, await planning.markFis(await readJson(req), { by: who(req) })), true;
       if (method === 'POST' && path === '/api/planning/material/fis/undo') return sendJson(res, 200, planning.clearFis(await readJson(req), { by: who(req) })), true;
       if (method === 'POST' && path === '/api/planning/material/consumption/hide') return sendJson(res, 200, planning.hideConsumption(await readJson(req), { by: who(req) })), true;
       if (method === 'POST' && path === '/api/planning/material/consumption/unhide') return sendJson(res, 200, planning.unhideConsumption(await readJson(req), { by: who(req) })), true;
+      if (method === 'GET' && path === '/api/planning/material/catch-up') {
+        const cutoffMs = Number(url.searchParams.get('cutoffMs'));
+        return sendJson(res, 200, planning.materialCatchUp({ cutoffMs })), true;
+      }
+      if (method === 'POST' && path === '/api/planning/material/catch-up/virman-send') {
+        return sendJson(res, 200, await planning.materialCatchupSends.sendVirman(await readJson(req), { by: who(req) })), true;
+      }
+      if (method === 'POST' && path === '/api/planning/material/catch-up/merge-cutoff') {
+        const { fromCutoffMs, toCutoffMs } = await readJson(req);
+        return sendJson(res, 200, planning.materialCatchupSends.mergeCutoff(fromCutoffMs, toCutoffMs)), true;
+      }
+      if (method === 'GET' && path === '/api/planning/material/catch-up/reconcile') {
+        const cutoffMs = Number(url.searchParams.get('cutoffMs'));
+        return sendJson(res, 200, await planning.materialCatchupSends.findUnmatchedSends(cutoffMs)), true;
+      }
+      if (method === 'POST' && path === '/api/planning/material/catch-up/reconcile') {
+        return sendJson(res, 200, planning.materialCatchupSends.applyReconciliation(await readJson(req), { by: who(req) })), true;
+      }
 
       /* ---- depolar arasi sevkiyat / sarfiyat (virman) fisi: Mikro yazma, MIKRO_WRITE_ENABLED=1 olmadan KAPALI (yalniz yonetici) ---- */
       if (method === 'GET' && path === '/api/planning/material/mikro/depots') return sendJson(res, 200, { items: await planning.mikroStock.listDepots() }), true;

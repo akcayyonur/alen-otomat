@@ -23,7 +23,7 @@ const ISEMRI = [
 const day = (d, h = 10, m = 0) => new Date(2026, 10, d, h, m).getTime();
 
 /** @param {{writeEnabled?: boolean, depotEnabled?: boolean, call?: (endpoint, body) => any, events?: object[]}} [o] */
-function kur({ writeEnabled = true, depotEnabled = true, call = async () => ({ Data: { list: [{ guid: 'g1', evrakno_seri: 'CNCT', evrakno_sira: '7' }] } }), events = [] } = {}) {
+function kur({ writeEnabled = true, depotEnabled = true, packingTransfer = true, call = async () => ({ Data: { list: [{ guid: 'g1', evrakno_seri: 'CNCT', evrakno_sira: '7' }] } }), events = [] } = {}) {
   const calls = [];
   const client = {
     configured: () => true,
@@ -41,6 +41,9 @@ function kur({ writeEnabled = true, depotEnabled = true, call = async () => ({ D
   // PRODUCT_DEPOT_ENABLED varsayilan KAPALI (gercek kurulumda da oyle, bkz. product-depot.js dosya basi); testler
   // davranisi (ayri bir test disinda) ACIK varsayar, ayri kapi testi `depotEnabled:false` ile denenir.
   p.productDepot.enabled = () => depotEnabled;
+  // Paketleme sevki (Gecici->Merkez) ayri, varsayilan KAPALI kapi (2026-12-23); mevcut testler sevki ACIK varsayar,
+  // kapali davranis `packingTransfer:false` ile ayrica denenir.
+  p.productDepot.packingTransferEnabled = () => packingTransfer;
   // material-depot.js: createWorkOrder artik OTOMATIK bir hammadde rezervasyonu dener (bu dosyanin konusu
   // DEGIL, ama AYNI sahte client/calls sayacini paylasiyor) - bu dosyanin "calls.length" varsayimlarini
   // bozmasin diye bu test harness'inde devre disi birakilir.
@@ -67,6 +70,28 @@ test('ProductDepot: gerçek varsayılan (test harness override\'ı OLMADAN) PROD
   assert.notEqual(process.env.PRODUCT_DEPOT_ENABLED, '1', 'bu test ortami yanlislikla PRODUCT_DEPOT_ENABLED=1 ile calismiyor olmali');
   const p = new Planning({ dbFile: ':memory:', listMachines: () => MAKINELER, productionEvents: () => [], liveMachine: () => null });
   try { assert.equal(p.productDepot.enabled(), false); } finally { p.close(); }
+});
+
+test('Paketleme sevki kapısı: gerçek varsayılan KAPALI (PRODUCT_DEPOT_PACKING_TRANSFER_ENABLED=1 verilmedikçe)', () => {
+  assert.notEqual(process.env.PRODUCT_DEPOT_PACKING_TRANSFER_ENABLED, '1');
+  const p = new Planning({ dbFile: ':memory:', listMachines: () => MAKINELER, productionEvents: () => [], liveMachine: () => null });
+  try { assert.equal(p.productDepot.packingTransferEnabled(), false); } finally { p.close(); }
+});
+
+test('Paketleme sevki KAPALIYKEN: akış/Mikro yazma açık olsa bile sendPackingTransfer ve clearRemaining 409 packing-transfer-disabled verir, Mikro\'ya HİÇ gidilmez; Geçici\'ye GİRİŞ (bitiş) etkilenmez', async () => {
+  const { p, calls } = kur({ packingTransfer: false });
+  const no = bitmisIsEmri(p, 500);
+  await p.productDepot.sendFinishTransfer(no); // Geçici'ye giriş: kapıdan bağımsız
+  const girisCalls = calls.length;
+  assert.equal(girisCalls, 1);
+  p.packing.addRow({ stockCode: 'SR001.013', operator: 'Ali', woNo: no, boxes: 1, boxQty: 500 }, { now: NOW });
+  await assert.rejects(() => p.productDepot.sendPackingTransfer(no), (e) => e.status === 409 && e.code === 'packing-transfer-disabled');
+  await assert.rejects(() => p.productDepot.clearRemaining(no), (e) => e.status === 409 && e.code === 'packing-transfer-disabled');
+  assert.equal(calls.length, girisCalls, 'kapalıyken Mikro\'ya ek istek gitmemeli');
+  const s = p.productDepot.statusFor(no);
+  assert.equal(s.packingTransferEnabled, false);
+  assert.equal(s.paketleme.sent, 0);
+  assert.equal(s.bitis.sent, 500);
 });
 
 test('statusFor: planlandı/üretimdeki iş emrinde bitiş aktarımı yok (pending 0), paketleme de 0', () => {

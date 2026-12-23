@@ -1,6 +1,6 @@
 {
   "name": "cnc-telemetri",
-  "version": "1.0.44",
+  "version": "1.0.46",
   "private": true,
   "type": "module",
   "description": "CNC Telemetri Platformu - Edge Agent + backend + canli dashboard (CNC-TLM-001)",

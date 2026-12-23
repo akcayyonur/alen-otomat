@@ -28,12 +28,15 @@ export function depotPanelHtml(w) {
     : !d.writeEnabled ? (d.configured ? 'Mikro yazma şu an kapalı (onay bekliyor ya da ağ dışı).' : 'MikroAPI yapılandırılmadı.')
     : null;
 
-  const line = (label, h, act, btnLabel) => {
+  // Paketleme sevki (Geçici→Merkez) AYRI, varsayılan kapalı bir kapıdır (2026-12-23): kapalıyken paketlenen ürünler Geçici'de kalır.
+  const packBlocked = blocked || (!d.packingTransferEnabled ? 'Paketleme sevki şu an kapalı: paketlenen ürünler Geçici depoda kalır.' : null);
+
+  const line = (label, h, act, btnLabel, lineBlocked = blocked) => {
     const parts = [];
     if (h.sent > 0) parts.push(chip('ok', '✓', `${fmtNum(h.sent)} adet gönderildi`));
     if (h.pending > 0) {
       parts.push(chip('warn', '◔', `${fmtNum(h.pending)} adet bekliyor`));
-      parts.push(`<button type="button" class="icon-btn icon-btn-sm" data-act="${act}"${blocked ? ` disabled title="${escapeHtml(blocked)}"` : ''}>${escapeHtml(btnLabel)}</button>`);
+      parts.push(`<button type="button" class="icon-btn icon-btn-sm" data-act="${act}"${lineBlocked ? ` disabled title="${escapeHtml(lineBlocked)}"` : ''}>${escapeHtml(btnLabel)}</button>`);
     }
     if (parts.length === 0) parts.push('<span class="is-null">—</span>');
     return `<div class="pl-kpi"><span class="pl-kpi-l">${escapeHtml(label)}</span><span class="pl-kpi-v">${parts.join(' ')}</span></div>`;
@@ -45,7 +48,7 @@ export function depotPanelHtml(w) {
   if (clearedTotal > 0) clearParts.push(chip('none', '−', `${fmtNum(clearedTotal)} adet temizlendi`));
   if (t?.remaining > 0) {
     clearParts.push(chip('warn', '◔', `${fmtNum(t.remaining)} adet (paketlenmeyecek fark)`));
-    if (t.canClear) clearParts.push(`<button type="button" class="icon-btn icon-btn-sm" data-act="depot-clear-ask"${blocked ? ` disabled title="${escapeHtml(blocked)}"` : ''}>Farkı temizle…</button>`);
+    if (t.canClear) clearParts.push(`<button type="button" class="icon-btn icon-btn-sm" data-act="depot-clear-ask"${packBlocked ? ` disabled title="${escapeHtml(packBlocked)}"` : ''}>Farkı temizle…</button>`);
   }
   const clearLine = clearParts.length
     ? `<div class="pl-kpi"><span class="pl-kpi-l">Geçici'de kalan</span><span class="pl-kpi-v">${clearParts.join(' ')}</span></div>` : '';
@@ -74,11 +77,13 @@ export function depotPanelHtml(w) {
   return (
     '<section class="pl-prog" data-role="depot">' +
     '<h4 class="sub">Bitmiş ürün depo akışı (Mikro)</h4>' +
-    '<p class="hint">İş emri bitince ya da her üretim günü kapanınca üretilen adet Geçici depoda GİRİŞ virmanıyla otomatik oluşur, paketlenince (paketleme formu toplamı) Geçici\'den Merkez depoya Depolar Arası Sevk Fişiyle aktarılır.</p>' +
+    '<p class="hint">İş emri bitince ya da her üretim günü kapanınca üretilen adet Geçici depoda GİRİŞ virmanıyla otomatik oluşur, ' + (d.packingTransferEnabled
+      ? 'paketlenince (paketleme formu toplamı) Geçici\'den Merkez depoya Depolar Arası Sevk Fişiyle aktarılır.'
+      : 'Paketleme sevki (Geçici→Merkez) şu an KAPALI: paketlenen ürünler de Geçici depoda kalır.') + '</p>' +
     karantinaLine +
     '<div class="pl-kpis">' +
     line('Geçici depoya aktarım', d.bitis, 'depot-finish-send', 'Geçici depoya aktar…') +
-    line('Merkez depoya sevk', d.paketleme, 'depot-pack-send', 'Merkeze sevk et…') +
+    line('Merkez depoya sevk', d.paketleme, 'depot-pack-send', 'Merkeze sevk et…', packBlocked) +
     clearLine +
     '</div>' + confirmBox +
     (lastError ? `<p class="notice notice-sim">Son deneme başarısız (${escapeHtml(KIND_LABEL[lastError.kind] ?? lastError.kind)}): ${escapeHtml(lastError.error ?? '')}</p>` : '') +

@@ -179,9 +179,18 @@ export class ProductDepot {
   #busy = new Set();
 
   /** @param {{planning: import('./planning.js').Planning, enabled?: () => boolean}} deps `enabled`: MIKRO_WRITE_ENABLED'dan AYRI, bu modüle özel kapı (bkz. dosya başı). */
-  constructor({ planning, enabled = () => process.env.PRODUCT_DEPOT_ENABLED === '1' }) {
+  constructor({
+    planning,
+    enabled = () => process.env.PRODUCT_DEPOT_ENABLED === '1',
+    packingTransferEnabled = () => process.env.PRODUCT_DEPOT_PACKING_TRANSFER_ENABLED === '1',
+  }) {
     this.planning = planning;
     this.enabled = enabled;
+    /** Paketleme sevki (Geçici->Merkez) için AYRI, VARSAYILAN KAPALI kapı (2026-12-23, kullanıcı kararı: "paketleme sevki
+     * off olsun, ürünler Geçici depoda kalsın"). `enabled` (PRODUCT_DEPOT_ENABLED) bitiş/günlük sweep (Geçici'ye GİRİŞ)
+     * akışını açıp kapatır; bu kapı yalnız `sendPackingTransfer`i (paketleme satırı eklenince OTOMATİK tetiklenen sevk +
+     * "Merkeze sevk et…" düğmesi) ve onunla anlamlı olan `clearRemaining`'i kapatır — sweep etkilenmez. */
+    this.packingTransferEnabled = packingTransferEnabled;
     this.db = planning.db.db;
     this.db.exec(SCHEMA);
   }
@@ -270,6 +279,8 @@ export class ProductDepot {
       writeEnabled: this.planning.mikroStock.writeEnabled(),
       // MIKRO_WRITE_ENABLED'dan AYRI kapı: bu modüle özel, "fabrika PC'si/paketleme sahada kuruluncaya kadar kapalı" (bkz. dosya başı).
       flowEnabled: this.enabled(),
+      // Paketleme sevki (Geçici->Merkez) için ayrı, varsayılan KAPALI kapı (bkz. constructor).
+      packingTransferEnabled: this.packingTransferEnabled(),
       // history: 'bitis' + 'gunluk' BIRLESIK (ikisi de Gecici'ye GIRIS; usta/admin icin tek bir "aktarim" akisidir).
       bitis: { history: this.#girisHistory(w.no), produced, sent: girisSent, pendingQuarantine, pending: w.status === 'bitti' ? Math.max(0, produced - pendingQuarantine - girisSent) : 0 },
       paketleme: { history: this.#history(w.no, 'paketleme'), packedTotal, sent: paketlemeSent, pending: Math.max(0, packedTotal - paketlemeSent) },
@@ -387,6 +398,7 @@ export class ProductDepot {
    * "bekleyen kısmi delta" takibi GEREKMEZ, `#sentTotal('paketleme')` zaten yalnız GERÇEKTEN gönderileni sayar.
    */
   async sendPackingTransfer(woNo, { by = null, now = Date.now() } = {}) {
+    this.#requirePackingTransfer();
     const { w, packedTotal } = this.#load(woNo);
     const naiveQty = packedTotal - this.#sentTotal(w.no, 'paketleme');
     if (naiveQty <= 0) {
@@ -415,6 +427,9 @@ export class ProductDepot {
    * bittiğinden emin olunca tetikler; sistem "paketleme kapandı" diye bir durum TUTMAZ, kendiliğinden ateşlenmez.
    */
   async clearRemaining(woNo, { by = null, now = Date.now() } = {}) {
+    // "Paketlenmeyen fark" yalnız paketleme sevki açıkken anlamlıdır: kapalıyken paketlenen adetler de Geçici'de DURUR
+    // ve "kalan" hepsini kapsar - temizlemek paketlenmiş ürünü de düşerdi.
+    this.#requirePackingTransfer();
     const { w } = this.#load(woNo);
     if (w.status !== 'bitti') throw new PlanningError('Yalnız biten iş emrinde Geçici depoda kalan fark temizlenebilir.', 409, 'bad-status');
     // `statusFor`'un zaten hesapladigi (Math.max(0,...) ile guardli) ayni degeri yeniden kullan - burada ayrica,
@@ -427,6 +442,15 @@ export class ProductDepot {
       preview: this.planning.mikroStock.previewProductVirman({ depotNo: GECICI_DEPO_NO, stockCode: w.stockCode, qty: remaining, direction: 'cikan', note: `İş emri ${w.no}: paketlenmeyen fark temizlendi (${remaining} adet)` }),
       eventType: 'gecici-depo-farki-temizlendi', by, now,
     });
+  }
+
+  #requirePackingTransfer() {
+    if (!this.packingTransferEnabled()) {
+      throw new PlanningError(
+        'Paketleme sevki (Geçici→Merkez) şu an kapalı: paketlenen ürünler Geçici depoda kalır. Açmak için sunucuyu PRODUCT_DEPOT_PACKING_TRANSFER_ENABLED=1 ile başlatın.',
+        409, 'packing-transfer-disabled',
+      );
+    }
   }
 
   async #send({ woNo, kind, stockCode, qty, fromDepot, toDepot, preview, eventType, eventNote = null, by, now }) {

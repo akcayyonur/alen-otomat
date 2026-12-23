@@ -409,3 +409,19 @@ test('HTTP: is emri olustur / oku / guncelle / iptal / numara uclari ve hata kod
     planning.close();
   }
 });
+
+test('materialOptions: depo stoğu + ürün kartı hammadde/alternatif hammadde değerleri, tekilleştirilmiş (büyük/küçük harf duyarsız) ve alfabetik', () => {
+  const p = kur();
+  p.db.replaceMaterialStock([
+    { stockCode: 'HM614.AA12.00', depotNo: 1, materialKey: 'HM614AA1200', name: 'A', onHandKg: 10 },
+    { stockCode: 'hm617.yu18.00', depotNo: 1, materialKey: 'HM617YU1800', name: 'B', onHandKg: 5 }, // ürün kartındaki HM617.YU18.00 ile aynı (küçük harf)
+    { stockCode: '  HM3604.AA12.00 ', depotNo: 2, materialKey: 'HM3604AA1200', name: 'C', onHandKg: 1 },
+  ], { depotNos: [1, 2] });
+  const items = p.db.materialOptions();
+  assert.ok(items.includes('HM614.AA12.00'), 'stok kodu');
+  assert.ok(items.includes('HM614.YU23.00'), 'ürün kartı hammaddesi');
+  assert.ok(items.includes('HM3604.AA12.00'), 'baştaki/sondaki boşluk kırpılır');
+  assert.equal(items.filter((v) => v.toLowerCase() === 'hm617.yu18.00').length, 1, 'büyük/küçük harf farkı tekilleştirilir');
+  assert.deepEqual(items, [...items].sort((a, b) => a.localeCompare(b, 'tr', { sensitivity: 'base' })));
+  p.close();
+});

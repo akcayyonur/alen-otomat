@@ -906,6 +906,8 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
         if (method === 'POST') return sendJson(res, 201, planning.createWorkOrder(await readJson(req), { by: who(req) })), true;
       }
       if (method === 'GET' && path === '/api/planning/work-orders/next') return sendJson(res, 200, planning.nextWorkOrderNo()), true;
+      // İş emri formunun hammadde/alternatif hammadde "yazınca seç" listesi (yalnız öneri; alan serbest yazılabilir). Kayıtsız -> admin.
+      if (method === 'GET' && path === '/api/planning/work-orders/material-options') return sendJson(res, 200, { items: planning.db.materialOptions() }), true;
       if (method === 'PUT' && path === '/api/planning/work-orders/sequence') {
         return sendJson(res, 200, planning.setWorkOrderSequence((await readJson(req)).last)), true;
       }

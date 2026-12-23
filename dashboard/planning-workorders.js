@@ -229,6 +229,15 @@ function openLegacyImportDialog(onDone) {
 /* ===================================================== yeni is emri */
 
 /** Numara tabani bilinmiyorsa (Excel'den gelen yok, hic is emri yok) uyar ve ayarlatir: Excel ile numara cakismasin. */
+/** Hammadde / alternatif hammadde alanlarının "yazınca seç" önerileri (2026-12-23): depo stoğundaki ve ürün kartlarındaki
+ * hammadde kodları. Yalnız ÖNERİ (<datalist>): alan yine serbest yazılabilir. Alınamazsa (ör. yetkisiz rol) liste boş kalır. */
+async function loadMaterialOptions() {
+  try { return (await api('/api/planning/work-orders/material-options')).items ?? []; } catch { return []; }
+}
+function materialDatalist(id, items) {
+  return `<datalist id="${id}">${items.map((v) => `<option value="${escapeHtml(v)}"></option>`).join('')}</datalist>`;
+}
+
 function sequenceNotice(meta) {
   const n = meta.nextWorkOrder;
   if (n.floor > 0 || n.max > 0) return `<p class="hint">Sıradaki iş emri numarası: <b class="mono">${escapeHtml(n.no)}</b>.</p>`;
@@ -343,6 +352,7 @@ export async function openNewWorkOrder({ line = null } = {}, onDone = () => {}) 
     const p = st.product;
     const l = st.line;
     const defaultQty = l && l.unplanned > 0 ? l.unplanned : ''; // zaten tamami is emrinde olan satirda adet bos: yanlislikla ikinci kez planlanmasin
+    const materialOptions = await loadMaterialOptions();
     const missing = [];
     if (!p.material) missing.push('hammadde');
     if (p.grossKg == null) missing.push('brüt ağırlık');
@@ -362,8 +372,9 @@ export async function openNewWorkOrder({ line = null } = {}, onDone = () => {}) 
       `<label class="fld"><span>Hedef adet</span><input name="targetQty" inputmode="numeric" required value="${escapeHtml(String(defaultQty))}"></label>` +
       `<label class="fld"><span>Termin</span><input name="dueDate" type="date" value="${escapeHtml(isoDate(l?.dueDate))}"></label>` +
       `<label class="fld"><span>Tezgah (isteğe bağlı: başlatırken de seçilir)</span><select name="machineId">${machineOptions(meta.machines, '', '— sonra seçilecek —')}</select></label>` +
-      `<label class="fld"><span>Alternatif hammadde (isteğe bağlı)</span><input name="altMaterial" maxlength="80" value="${escapeHtml(p.altMaterial ?? '')}" placeholder="yoksa boş"></label>` +
+      `<label class="fld"><span>Alternatif hammadde (isteğe bağlı)</span><input name="altMaterial" maxlength="80" list="wo-material-options" value="${escapeHtml(p.altMaterial ?? '')}" placeholder="yazmaya başlayın, listeden seçin (yoksa boş)"></label>` +
       '<label class="fld"><span>Numune adedi (isteğe bağlı)</span><input name="sampleQty" inputmode="numeric" placeholder="numune yapılmayacaksa boş"></label>' +
+      materialDatalist('wo-material-options', materialOptions) +
       '<label class="fld pl-wide"><span>Açıklama</span><input name="note" maxlength="500"></label></div>' +
       '<p class="hint" data-role="calc"></p>' +
       '<p class="notice notice-sim" data-role="err" hidden></p>' +
@@ -456,8 +467,9 @@ export async function openWorkOrderDialog(no, onChanged = () => {}) {
   m.body.innerHTML = '<p class="empty">Yükleniyor…</p>';
   let meta;
   let w;
+  let materialOptions = [];
   try {
-    [meta, w] = await Promise.all([api('/api/planning/summary'), api(`/api/planning/work-orders/${encodeURIComponent(no)}`)]);
+    [meta, w, materialOptions] = await Promise.all([api('/api/planning/summary'), api(`/api/planning/work-orders/${encodeURIComponent(no)}`), loadMaterialOptions()]);
   } catch (err) {
     m.body.innerHTML = `<p class="notice notice-sim">Alınamadı: ${escapeHtml(err.message)}</p>`;
     return;
@@ -480,7 +492,7 @@ export async function openWorkOrderDialog(no, onChanged = () => {}) {
       `<label class="fld"><span>Termin</span><input name="dueDate" type="date" value="${escapeHtml(isoDate(w.dueDate))}"${dis}></label>` +
       `<label class="fld"><span>Tezgah</span><select name="machineId"${lockMachine ? ' disabled' : ''}>${machineOptions(meta.machines, w.machineId ?? '', '— atanmadı —')}</select></label>` +
       input('sampleQty', 'Numune adedi', w.sampleQty, ' inputmode="numeric"') +
-      input('usedMaterial', 'Kullanılan hammadde (gerçek)', w.usedMaterial ?? '', ' maxlength="80"') +
+      input('usedMaterial', 'Kullanılan hammadde (gerçek)', w.usedMaterial ?? '', ' maxlength="80" list="wo-material-options"') +
       `<label class="fld"><span>GKK rapor no</span><span class="fld-row"><input name="gkkReportNo" value="${escapeHtml(w.gkkReportNo ?? '')}" maxlength="40" autocomplete="off"${dis}>` +
       `<button type="button" class="icon-btn icon-btn-sm" data-act="gkk-pick"${dis} title="Hammaddeye uyan GK numaralarını listeler">Listeden seç…</button></span></label>` +
       `<label class="fld"><span>İlk onay rapor no</span><span class="fld-row"><input name="firstApprovalNo" value="${escapeHtml(w.firstApprovalNo ?? '')}" maxlength="40" autocomplete="off"${dis}>` +
@@ -488,11 +500,11 @@ export async function openWorkOrderDialog(no, onChanged = () => {}) {
       input('measuredNetG', 'Ölçülen net gramaj (gram)', gramInput(w.measuredNetKg), ' inputmode="decimal"') +
       input('measuredCycle', 'Ölçülen üretim süresi (sn)', decInput(w.measuredCycleSec), ' inputmode="decimal"') +
       '</div><h4 class="sub">İş emrine özel ürün değerleri (açıldığı andaki kopya; buradan düzeltilebilir)</h4><div class="fld-grid">' +
-      input('material', 'Hammadde', w.material ?? '', ' maxlength="80"') + input('altMaterial', 'Alternatif hammadde', w.altMaterial ?? '', ' maxlength="80"') +
+      input('material', 'Hammadde', w.material ?? '', ' maxlength="80" list="wo-material-options"') + input('altMaterial', 'Alternatif hammadde', w.altMaterial ?? '', ' maxlength="80" list="wo-material-options"') +
       input('lengthMm', 'Tam boy (mm)', decInput(w.lengthMm), ' inputmode="decimal"') +
       input('netG', 'Net ağırlık (gram)', gramInput(w.netKg), ' inputmode="decimal"') + input('grossG', 'Brüt ağırlık (gram)', gramInput(w.grossKg), ' inputmode="decimal"') +
       input('plannedSec', 'Planlanan çevrim (sn)', decInput(w.plannedSec), ' inputmode="decimal"') +
-      '</div>' + input('note', 'Açıklama', w.note ?? '', ' maxlength="500"') +
+      '</div>' + materialDatalist('wo-material-options', materialOptions) + input('note', 'Açıklama', w.note ?? '', ' maxlength="500"') +
       `<section class="dr-box"><h4 class="sub">Ölçü satırları (ölçü kontrol föyü)</h4><p class="hint" data-role="plan-summary">${planSummary(w)}</p>` +
       `<button type="button" class="icon-btn" data-act="measure-plan"${dis}>Ölçü satırlarını tanımla / düzenle…</button></section>` +
       drawingsEditorHtml(w) +

@@ -1219,6 +1219,26 @@ export class PlanningDb {
     });
   }
 
+  /**
+   * İş emri formundaki hammadde/alternatif hammadde alanlarının "yazınca seç" listesi (2026-12-23): depo stoğunda
+   * görülen hammadde kodları + ürün kartlarında kullanılmış hammadde/alternatif hammadde değerleri, tekilleştirilmiş
+   * ve alfabetik. Yalnız ÖNERİDİR — alan yine serbest yazılabilir (kart değeri/yeni bir kod listede olmayabilir).
+   * @returns {string[]}
+   */
+  materialOptions() {
+    const rows = this.db.prepare(
+      `SELECT stock_code AS v FROM material_stock
+       UNION SELECT material FROM products WHERE material IS NOT NULL
+       UNION SELECT alt_material FROM products WHERE alt_material IS NOT NULL`,
+    ).all();
+    const seen = new Map();
+    for (const r of rows) {
+      const v = String(r.v ?? '').trim();
+      if (v && !seen.has(v.toLowerCase())) seen.set(v.toLowerCase(), v);
+    }
+    return [...seen.values()].sort((a, b) => a.localeCompare(b, 'tr', { sensitivity: 'base' }));
+  }
+
   /** @param {{depotNo?: number|null}} [opts] verilirse yalnız o deponun satırları. */
   listMaterialStock({ depotNo = null } = {}) {
     const sql = `SELECT * FROM material_stock${depotNo == null ? '' : ' WHERE depot_no = ?'} ORDER BY stock_code COLLATE NOCASE, depot_no`;

@@ -118,7 +118,7 @@ test('ekran: is emirleri - HER ZAMAN salt okunur, hic yazma rotasi yok', () => {
     ['POST', '/api/planning/work-orders/2026001055/cancel'], ['POST', '/api/planning/work-orders/2026001055/reopen'],
     ['POST', '/api/planning/work-orders/2026001055/finish-manual'], ['POST', '/api/planning/work-orders/2026001055/reassign-machine'],
     ['POST', '/api/planning/work-orders/2026001055/correct-qty'],
-    ['GET', '/api/planning/work-orders/next'], ['PUT', '/api/planning/work-orders/sequence'],
+    ['GET', '/api/planning/work-orders/next'], ['PUT', '/api/planning/work-orders/sequence'], ['GET', '/api/planning/work-orders/material-options'],
   ]) assert.equal(K(m, p), 'admin', `${m} ${p}`);
 });
 

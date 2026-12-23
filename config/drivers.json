@@ -65,9 +65,9 @@
           "package": "22BLathe_W32_10.118.88Z",
           "clientDll": "Syntec.OpenCNC.dll",
           "agentDir": "agent22",
-          "status": "experimental",
-          "verifiedOn": "2026-10-08",
-          "verifiedAgainst": "Syntec W32 PC Simulator 10.118.88Z (2026-10-07) ve GERÇEK 22TB tezgah (10.118.88.20, 2026-10-08, ~4 dk, yalnız okuma): kimlik tam, 193 okuma = 193 gönderim, Status START → RUNNING, FTP salt okunur tarama çalıştı. Uzun süreli kararlılık ve FTP'de YAZMA denenmedi.",
+          "status": "supported",
+          "verifiedOn": "2026-12-23",
+          "verifiedAgainst": "Syntec W32 PC Simulator 10.118.88Z (2026-10-07) ve GERÇEK 22TB tezgah (10.118.88.20, 2026-10-08, ~4 dk, yalnız okuma): kimlik tam, 193 okuma = 193 gönderim, Status START → RUNNING, FTP salt okunur tarama çalıştı. Fabrikada CNC-08 üretimde okunuyor (2026-10-14 gecesinden örnek: 55.530 okuma, 0 düşen).",
           "fileTransfer": {
             "sendEnabled": true,
             "deleteEnabled": false,
@@ -130,7 +130,9 @@
       "id": "focas",
       "label": "Fanuc FOCAS",
       "vendor": "Fanuc",
-      "status": "planned",
+      "status": "supported",
+      "verifiedOn": "2026-12-23",
+      "verifiedAgainst": "Gerçek tezgah (CNC-09, NIDEC TAKISAWA ST-366, FANUC Oi-TF Plus): durum, program, parça sayacı, çevrim süresi, kablo kopması sonrası toparlanma.",
       "protocol": "FOCAS2 / Ethernet",
       "transport": "TCP",
       "defaultPort": 8193,
@@ -145,7 +147,7 @@
         "Fanuc FOCAS2 kütüphanesi (Fwlib32.dll) — Fanuc'tan lisanslı alınır",
         "Kontrolcüde Ethernet opsiyonu etkin"
       ],
-      "notes": "Ajan henüz yazılmadı. Yazıldığında backend tarafında hiçbir şey değişmez — aynı ingest sözleşmesini konuşur."
+      "notes": "FOCAS ajanı (tools/focas-agent) CNC-09'da (FANUC Oi-TF Plus) doğrulandı."
     },
     {
       "id": "opcua",

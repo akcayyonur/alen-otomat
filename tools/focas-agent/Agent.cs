@@ -590,7 +590,9 @@ static class Agent
             if (!t.Bagli)
             {
                 KapatIsciyle(t, 3000);
+                CevrimSayaci cevrim = t.Okuyucu.Cevrim;
                 t.Okuyucu = new FocasReader(t.Host, t.Port, t.Id);
+                t.Okuyucu.Cevrim = cevrim;
                 t.Isci = new FocasIsci("focas-" + t.Id);
                 FocasReader okuyucu = t.Okuyucu;
                 FocasIsci isci = t.Isci;

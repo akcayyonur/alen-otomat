@@ -190,7 +190,7 @@ function machineTable(machines, drivers, defaultDriver) {
         '</td>' +
         `<td>${modelCell(m, drivers.find((d) => d.id === (m.driverId || defaultDriver)), i)}</td>` +
         `<td><input data-row="${i}" data-key="ip" value="${escapeHtml(m.ip ?? '')}" placeholder="192.168.1.101" size="13" class="mono"></td>` +
-        `<td><input data-row="${i}" data-key="port" value="${escapeHtml(m.port ?? '')}" placeholder="5566" size="6" class="mono"></td>` +
+        `<td><input data-row="${i}" data-key="port" value="${escapeHtml(m.port ?? '')}" placeholder="${escapeHtml(drivers.find((d) => d.id === (m.driverId || defaultDriver))?.defaultPort ?? 5566)}" size="6" class="mono"></td>` +
         '<td><label class="chk">' +
         `<input type="checkbox" data-row="${i}" data-key="identified"${m.identified ? ' checked' : ''}>` +
         ' toplandı</label></td>' +

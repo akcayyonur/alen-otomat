@@ -316,6 +316,24 @@ test('izleyici: sayac cevrim sifirlanmadan ONCE artsa da sonraki parcanin suresi
   for (const ev of olaylar.slice(1)) assert.equal(ev.cycleSec, 20);
 });
 
+test('izleyici: FOCAS bicimi - artis mesaji cevrimin tamamini tasir, sure aynen yazilir', () => {
+  // focas-agent (CevrimSayaci): sayacin arttigi mesajda cycleTimeSec = tamamlanan cevrim, sonraki mesajda 1'den baslar.
+  const t = new PartTracker();
+  const olaylar = [];
+  let toplam = 1000;
+  let ts = T0;
+  t.observe(mesaj(ts, { total: null, count: toplam, cycle: null }));
+  for (const sure of [45, 44, 46]) {
+    for (let s = 1; s <= sure; s += 1) {
+      ts += SN;
+      if (s === sure) toplam += 1;
+      const ev = t.observe(mesaj(ts, { total: null, count: toplam, cycle: s }));
+      if (ev) olaylar.push(ev);
+    }
+  }
+  assert.deepEqual(olaylar.map((ev) => ev.cycleSec), [null, 44, 46]);
+});
+
 test('izleyici: program degisiminden sonraki ilk parcanin cevrim suresi yok; ikincisinden itibaren var', () => {
   const t = new PartTracker();
   akis(t, { cevrim: true, sure: 10, sayi: 3, program: 'A' });

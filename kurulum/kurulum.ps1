@@ -338,6 +338,15 @@ if (-not (Test-Path $mikroEnvHedef)) {
     Tamam 'data\mikro.env zaten var, dokunulmadi (mevcut yapilandirma korundu)'
 }
 
+# Sonradan gelen tezgah (CNC-09): kurulum kullanicinin machines.json'ini ezmedigi icin eksikse bir kez eklenir
+# (yedek alinir, digerlerine dokunulmaz; bkz. backend\envanter-ekle.js). Basarisiz olursa kurulum surer.
+$envanterBetik = Join-Path $ProjeKok 'backend\envanter-ekle.js'
+if (Test-Path $envanterBetik) {
+    $cikti = & $nodeYol $envanterBetik $ProjeKok
+    if ($LASTEXITCODE -eq 0) { $cikti | ForEach-Object { Tamam $_ } }
+    else { Uyari 'Tezgah listesine yeni tezgah eklenemedi (config\machines.json okunamadi?) - kurulum suruyor' }
+}
+
 $backendLog = Join-Path $LogDizin 'backend.log'
 GorevKur $BackendGorev $nodeYol ('--env-file "{0}" backend\server.js --log "{1}"' -f $mikroEnvHedef, $backendLog) $ProjeKok
 

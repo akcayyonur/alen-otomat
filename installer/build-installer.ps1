@@ -378,6 +378,9 @@ New-Item -ItemType Directory -Force -Path $Payload | Out-Null
 foreach ($d in 'backend', 'shared', 'dashboard', 'config', 'optimizer') {
     Copy-Item (Join-Path $Kok $d) (Join-Path $Payload $d) -Recurse
 }
+# Tezgah listesinin paketteki kopyasi her guncellemede yazilir (machines.json kullanicinindir, ezilmez):
+# kurulum.ps1 > backend\envanter-ekle.js sonradan gelen tezgahi (CNC-09) buradan ekler.
+Copy-Item (Join-Path $Payload 'config\machines.json') (Join-Path $Payload 'config\machines.paket.json')
 # Cozucunun elle calistirilan Python testi (test_schedule_solver.py) gelistirme icindir, pakete girmez.
 Remove-Item (Join-Path $Payload 'optimizer\test_schedule_solver.py') -Force -ErrorAction SilentlyContinue
 # Kurulumda kapali bolumler: depodaki config\features.json her seyi acik birakir; paketteki dosyayi bu derleme yazar.
@@ -570,8 +573,8 @@ if ($focasVar) {
     @"
 Bu klasordeki Fwlib32.dll ve fwlibe1.dll FANUC'un FOCAS2 kutuphanesidir (telif: FANUC CORPORATION).
 Resmi olmayan bir kaynaktan (ladder99/fanuc-driver deposu) alinmistir; yalnizca bu isletmenin kendi izleme PC'lerinde
-kullanilir, DAGITILMAZ. Makine satici tarafi (2026-12-22) acik kaynak projelerinin kullanilabilecegini sozlu olarak bildirdi;
-resmi FANUC SDK lisansi YOKTUR. Depoya koyma, herkese acik paylasma. Bkz. CLAUDE.md (FANUC/FOCAS ailesi).
+kullanilir, DAGITILMAZ. Kullanici beyani (2026-12-23): Istanbul Makina ile gorusuldu, FANUC'tan izin alindi.
+Depoya koyma, herkese acik paylasma. Bkz. CLAUDE.md (FANUC/FOCAS ailesi).
 "@ | Set-Content (Join-Path $focasDizin 'FOCAS-NOTICE.txt') -Encoding UTF8
     Tamam "FOCAS ajani derlendi (x86) + Fwlib32.dll/fwlibe1.dll -> agent-focas\ (FANUC, CNC-09)"
 } else {

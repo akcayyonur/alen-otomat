@@ -53,7 +53,13 @@ export function loadInventory() {
       }
     }
 
-    const merged = { ...shared, ...fromModel, ...own };
+    // Ortak ayarlar (marka, model, kontrolcu...) varsayilan surucunun filosuna aittir: baska surucudeki tezgah
+    // (ayarlar ekranindan el ile eklenen FANUC gibi) bunlari devralmaz, bilinmeyen alan bos kalir.
+    const base = shared.driverId == null || shared.driverId === driver.id
+      ? shared
+      : { ...Object.fromEntries(Object.keys(shared).map((key) => [key, null])), vendor: driver.vendor, controller: driver.label };
+
+    const merged = { ...base, ...fromModel, ...own };
 
     return {
       ...merged,

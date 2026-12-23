@@ -32,7 +32,7 @@ writeFileSync(
       { id: 'SIM-1', name: 'S', ip: '10.0.0.6', driverId: 'simulator' },
       // Ajani olmayan (planned, secilemez) bir surucuye ZATEN atanmis placeholder bir tezgah - CNC-09
       // benzeri senaryoyu sinamak icin (bkz. CLAUDE.md, 2026-12-21).
-      { id: 'CNC-F', name: 'F (FOCAS placeholder)', driverId: 'focas', schedulable: false, ip: null },
+      { id: 'CNC-F', name: 'F (placeholder)', driverId: 'opcua', schedulable: false, ip: null },
     ],
   }),
 );
@@ -55,7 +55,7 @@ test('surucu kaydi: Syntec surucusunun iki modeli var; 22TB gonderme 2026-10-30d
   assert.equal(d.defaultModel, '11TB');
   assert.equal(by(d.models, '11TB').clientDll, 'Syntec.RemoteCNC.Win32.dll');
   assert.equal(by(d.models, '22TB').clientDll, 'Syntec.OpenCNC.dll');
-  assert.equal(by(d.models, '22TB').status, 'experimental', '22TB gercek tezgahta uzun sureli denenmedi: supported olamaz');
+  assert.equal(by(d.models, '22TB').status, 'supported', '22TB fabrikada uretimde okunuyor (CNC-08)');
   assert.equal(by(d.models, '22TB').fileTransfer.sendEnabled, true, 'kullanici karariyla acildi (kendi izole test klasorunde deneyecek)');
   assert.equal(by(d.models, '22TB').fileTransfer.deleteEnabled, false, 'silme (DELE) ayrica ve hala kapali');
   assert.notEqual(by(d.models, '11TB').fileTransfer.sendEnabled, false);
@@ -97,6 +97,18 @@ test('envanter: modeli olmayan surucuda controllerModel null', () => {
   const s = by(loadInventory(), 'SIM-1');
   assert.equal(s.controllerModel, null);
   assert.equal(s.controllerModelLabel, null);
+});
+
+test('envanter: varsayilanlardan FARKLI surucudeki tezgah (el ile eklenen FANUC) Syntec kimligini devralmaz', () => {
+  // SIM-1'in surucusu defaults.driverId'den farkli: marka/model bilgisi ona ait degil.
+  const s = by(loadInventory(), 'SIM-1');
+  const surucu = getDriver('simulator');
+  assert.equal(s.controller, surucu.label);
+  assert.equal(s.vendor, surucu.vendor);
+  assert.equal(s.controllerPanel, null);
+  assert.equal(s.softwareVersion, null);
+  // Varsayilan surucudeki tezgah ortak bilgileri eskisi gibi alir.
+  assert.equal(by(loadInventory(), 'CNC-A').controller, 'SYNTEC 11B');
 });
 
 /* ------------------------------------------------------------- ajan listesi */
@@ -154,19 +166,19 @@ test('dogrulama: bilinmeyen/ekstra alanlar (ornegin tezgahin kendi kimlik overri
   );
 });
 
-test('dogrulama: zaten kayitli, secilemez bir surucuye (CNC-F = "focas") DOKUNULMADAN kayit kabul edilir; AYNI surucu YENI bir tezgaha secilemez', () => {
-  // CNC-F dosyada zaten driverId:"focas" ile duruyor (bkz. yukaridaki MACHINES_FILE). Ayni degerle
+test('dogrulama: zaten kayitli, secilemez bir surucuye (CNC-F = "opcua") DOKUNULMADAN kayit kabul edilir; AYNI surucu YENI bir tezgaha secilemez', () => {
+  // CNC-F dosyada zaten driverId:"opcua" ile duruyor (bkz. yukaridaki MACHINES_FILE). Ayni degerle
   // (degismemis) tekrar gonderilmesi -  Ayarlar ekranindan ALAKASIZ bir duzenleme sonrasi Kaydet'e
   // basilmasiyla ayni senaryo - reddedilmemeli.
   const r = validateMachines([
-    { id: 'CNC-F', name: 'F (FOCAS placeholder)', driverId: 'focas', schedulable: false, ip: null },
+    { id: 'CNC-F', name: 'F (placeholder)', driverId: 'opcua', schedulable: false, ip: null },
   ]);
   assert.equal(r.ok, true, JSON.stringify(r));
-  assert.equal(r.machines[0].driverId, 'focas');
+  assert.equal(r.machines[0].driverId, 'opcua');
 
-  // Ama HENUZ "focas" olmayan (yeni) bir tezgaha bu surucu YENIDEN secilmeye calisilirsa hala reddedilir.
+  // Ama HENUZ "opcua" olmayan (yeni) bir tezgaha bu surucu YENIDEN secilmeye calisilirsa hala reddedilir.
   const yeni = validateMachines([
-    { id: 'CNC-G', name: 'G', driverId: 'focas', ip: '10.0.0.9' },
+    { id: 'CNC-G', name: 'G', driverId: 'opcua', ip: '10.0.0.9' },
   ]);
   assert.equal(yeni.ok, false);
   assert.match(yeni.errors[0], /henüz seçilemez/);

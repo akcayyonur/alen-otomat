@@ -42,9 +42,62 @@ using NativeFocas = l99.driver.fanuc.Focas;
 
 namespace FocasAgent.Telemetri
 {
+    /// "O anki cevrimde gecen sure" - FOCAS'ta parca basina cevrim sayaci YOK (cnc_rdtimer type=3 programin
+    /// baslatilmasindan beri artar, parcada sifirlanmaz), bu yuzden parca sayaci artislarindan sayilir.
+    /// Anlami Syntec'in CycleTime'i ile AYNI: backend artistan onceki en yuksek degeri parcanin suresi sayar.
+    ///  - Yalniz tezgah CALISIRKEN birikir (durus/bekleme dahil degil).
+    ///  - Artisin goruldugu ornekte cevrimin TAMAMI verilir, sonra sifirdan baslar.
+    ///  - Cevrimin basi bilinmiyorsa (ilk ornek, uzun kopukluk, sayac sicramasi/sifirlanmasi/okunamamasi)
+    ///    sonraki artisa kadar null: tahmin yazilmaz.
+    public class CevrimSayaci
+    {
+        /// backend/production.js'teki veri boslugu esigi (10 sn) ile AYNI olmali.
+        const double KopuklukSn = 10;
+
+        double? _sonSn;
+        double? _sonSayac;
+        double _gecen;
+        bool _basiBiliniyor;
+
+        public double? Isle(double simdiSn, bool calisiyor, double? sayac)
+        {
+            if (sayac == null)
+            {
+                _sonSayac = null;
+                _basiBiliniyor = false;
+                return null;
+            }
+
+            // Kopukluktan sonraki ilk ornekte sayac artmis olabilir: taban yeniden alinir.
+            bool kopuk = _sonSn == null || _sonSayac == null || simdiSn - _sonSn.Value > KopuklukSn;
+            double artis = kopuk ? 0 : sayac.Value - _sonSayac.Value;
+            if (kopuk) _basiBiliniyor = false;
+            else if (_basiBiliniyor && calisiyor) _gecen += simdiSn - _sonSn.Value;
+
+            double? sonuc = null;
+            if (artis == 1)
+            {
+                if (_basiBiliniyor) sonuc = _gecen;
+                _basiBiliniyor = true;
+                _gecen = 0;
+            }
+            else if (artis != 0) _basiBiliniyor = false;
+            else if (_basiBiliniyor) sonuc = _gecen;
+
+            _sonSn = simdiSn;
+            _sonSayac = sayac;
+            return sonuc;
+        }
+    }
+
     /// Tek bir kontrolcuye (NIDEC TAKISAWA ST-366 / FANUC Oi-TF Plus) bagli okuyucu.
     public class FocasReader
     {
+        static readonly System.Diagnostics.Stopwatch Saat = System.Diagnostics.Stopwatch.StartNew();
+
+        /// Ajan yeniden baglaninca yeni okuyucuya AKTARILIR (kisa kopuklukta cevrim sayimi surer).
+        public CevrimSayaci Cevrim = new CevrimSayaci();
+
         public readonly string Host;
         public readonly ushort Port;
         public readonly string MakineId;
@@ -366,7 +419,8 @@ namespace FocasAgent.Telemetri
             j.Append("{\"machineId\":").Append(Js(MakineId));
             j.Append(",\"ts\":").Append(Js(DateTime.UtcNow.ToString("o")));
             j.Append(",\"source\":\"focas\"");
-            j.Append(",\"status\":").Append(Js(DurumEsle(d)));
+            string durum = DurumEsle(d);
+            j.Append(",\"status\":").Append(Js(durum));
 
             j.Append(",\"spindleRpm\":").Append(Sayi(Al(d, "ActSpindle")));
             j.Append(",\"feedRate\":").Append(Sayi(Al(d, "ActFeed")));
@@ -388,13 +442,13 @@ namespace FocasAgent.Telemetri
             // fonksiyonu 0i ailesinde "kullanilamaz" isaretliyor - yani bu dort alanin
             // GERCEK tezgahta hep null kalmasi beklenen bir sonuc olabilir; o zaman
             // bile kod zarar vermez (Cagir EW_OK disi donunce alan hic dolmaz).
-            // cycleTimeSec BILEREK null (GERCEK TEZGAH, CNC-09, 2026-12-22): cnc_rdtimer type=3
-            // PARCA BASINA cevrim suresi DEGIL - programin BASLATILMASINDAN beri calisan sure; parca
-            // sayaci arttiginda sifirlanmiyor (790->791'de 809,568 sn'de sabit kaldi), kayar otomatta
-            // bir program baslatmasi birden cok parca uretiyor. PartTracker bunu "cevrim sayacinin
-            // parca artmadan onceki tepe degeri" sanip parca basina dakikalar yazardi. Ham deger
-            // controller/probe kaydinda ("CycleSec") kalir; parca-basina sure icin bkz. CLAUDE.md.
-            j.Append(",\"cycleTimeSec\":null");
+            // cycleTimeSec cnc_rdtimer type=3'ten ALINMAZ (GERCEK TEZGAH, CNC-09, 2026-12-22): o deger parca
+            // basina degil, programin BASLATILMASINDAN beri calisan sure (790->791'de 809,568 sn'de kaldi).
+            // Parca basina sure, parca sayaci artislarindan sayilir (CevrimSayaci, 2026-12-23).
+            object sayac = Al(d, "Macro3901");
+            double? gecen = Cevrim.Isle(Saat.Elapsed.TotalSeconds, durum == "RUNNING",
+                sayac == null ? (double?)null : Convert.ToDouble(sayac, CultureInfo.InvariantCulture));
+            j.Append(",\"cycleTimeSec\":").Append(gecen == null ? "null" : Sayi(Math.Round(gecen.Value, 1)));
             j.Append(",\"cuttingTimeSec\":").Append(Sayi(Al(d, "CuttingSec")));
             j.Append(",\"powerOnTimeSec\":").Append(Sayi(Al(d, "PowerOnSec")));
             j.Append(",\"workTimeSec\":").Append(Sayi(Al(d, "OperatingSec")));

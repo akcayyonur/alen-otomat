@@ -304,7 +304,9 @@ export class Packing {
     const ranged = fromKey != null && toKey != null;
     return this.db.prepare(
       `SELECT code_key, stock_code, product_name, COALESCE(SUM(scrap_qty), 0) AS scrap
-         FROM packing_rows WHERE voided_at IS NULL${ranged ? ' AND day BETWEEN ? AND ?' : ''} GROUP BY code_key HAVING scrap > 0`,
+         FROM packing_rows WHERE voided_at IS NULL${ranged ? ' AND day BETWEEN ? AND ?' : ''}
+          AND (wo_no IS NULL OR wo_no NOT IN (SELECT no FROM work_orders WHERE sample_id IS NOT NULL))
+        GROUP BY code_key HAVING scrap > 0`,
     ).all(...(ranged ? [fromKey, toKey] : [])).map((r) => ({ codeKey: r.code_key, stockCode: r.stock_code, productName: r.product_name, scrapQty: Number(r.scrap) }));
   }
 

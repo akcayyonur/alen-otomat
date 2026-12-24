@@ -985,6 +985,7 @@ export class Planning {
     if (changed.length > 0) this.db.addWorkOrderEvent(cur.no, 'guncellendi', changed.join('; ').slice(0, 500), { by, now });
 
     // Hammadde rezervasyonu (F): uretime baslayinca hedef adet x brut gramaj kadar "ayrilir" (bir kez, dondurulur).
+    if (cur.sampleId != null) return; // numune: hammadde ayrilmaz
     const matText = next.usedMaterial ?? next.material;
     if (next.grossKg != null && next.grossKg > 0 && matText) {
       const kg = reservedKgOf(next.targetQty, next.grossKg);
@@ -1126,6 +1127,7 @@ export class Planning {
     this.db.tx(() => {
       this.db.updateWorkOrder(cur.no, { machine_id: machineId, started_at: now, start_total: startTotal }, { by, now });
       this.db.addWorkOrderEvent(cur.no, 'tezgah-duzeltildi', `${cur.machineId} → ${machineId} (yanlış tezgaha bağlıydı; sayım ${machineId}'te şimdiden yeniden başladı)`, { by, now });
+      if (cur.sampleId != null) this.samples.setMachine(cur.sampleId, machineId, { by, now });
     });
     return { ...this.getWorkOrder(cur.no, { now }), warnings };
   }
@@ -1274,6 +1276,7 @@ export class Planning {
       const parts = [`${prevQty} → ${qty} adet`];
       if (note) parts.push(note);
       this.db.addWorkOrderEvent(cur.no, 'adet-duzeltildi', parts.join(' · '), { by, now });
+      if (cur.sampleId != null) this.samples.correctProduced(cur.sampleId, prevQty, qty, { by, now });
     });
     return { ...this.getWorkOrder(cur.no, { now }), warnings };
   }
@@ -1288,6 +1291,9 @@ export class Planning {
     if (cur.status !== 'bitti') throw new PlanningError('Yalnız biten iş emri üretime geri alınabilir.', 409, 'bad-status');
     const manual = cur.result?.source === 'elle';
     if (!manual) {
+      const other = cur.sampleId == null ? null
+        : this.db.sampleWorkOrders(cur.sampleId).find((o) => o.no !== cur.no && (o.status === 'uretimde' || o.status === 'duraklatildi'));
+      if (other) throw new PlanningError(`Bu numune ${other.no} numaralı iş emrinde açık: önce onu bitirin ya da iptal edin.`, 409, 'sample-in-production');
       for (const o of this.db.machineWindows(cur.machineId, cur.no)) {
         if (o.status === 'uretimde') throw new PlanningError(`${cur.machineId} tezgahında ${o.no} numaralı iş emri üretimde: önce onu bitirin.`, 409, 'machine-busy');
         if (o.startedAt >= cur.startedAt) throw new PlanningError(`${cur.machineId} tezgahında bundan sonra ${o.no} numaralı iş emri çalışmış: geri alınamaz.`, 409, 'overlap');
@@ -1390,7 +1396,7 @@ export class Planning {
    * asiyorsa fark, asmiyorsa 0). Brut agirligi olmayan is emri kg'a katilmaz, ayrica sayilir.
    */
   materialNeed({ now = Date.now() } = {}) {
-    const open = [...this.db.listWorkOrders({ status: 'uretimde', limit: 500 }).items, ...this.db.listWorkOrders({ status: 'planlandi', limit: 500 }).items];
+    const open = [...this.db.listWorkOrders({ status: 'uretimde', limit: 500, samples: '0' }).items, ...this.db.listWorkOrders({ status: 'planlandi', limit: 500, samples: '0' }).items];
     const rows = open.map((w) => {
       const done = w.status === 'uretimde' ? this.#progressOf(w, now)?.produced ?? 0 : 0;
       const remaining = Math.max(0, w.targetQty - done);

@@ -63,7 +63,7 @@ final class FileFeature {
         }
         try {
             activity.startActivityForResult(intent, REQUEST_FILES);
-        } catch (ActivityNotFoundException e) {
+        } catch (ActivityNotFoundException | SecurityException e) {
             answerChooser(null);
             Toast.makeText(activity, R.string.file_no_picker, Toast.LENGTH_LONG).show();
         }

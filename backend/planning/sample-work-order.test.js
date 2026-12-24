@@ -86,6 +86,43 @@ test('başlatma: değerler önce numune formundan, sonra ürün kartından; tuta
   p.close();
 });
 
+test('numune: geri alma ikinci açık iş emri oluşturmaz; tezgah/adet düzeltmesi forma yansır; yerel hammadde ayrılmaz', () => {
+  const { p } = kur();
+  const s = numune(p, { stockCode: 'SR001.013' });
+  const w = basla(p, s.id, { machineId: 'CNC-01' });
+  assert.equal(say(p, 'material_reservations'), 0);
+
+  p.reassignMachine(w.no, { machineId: 'CNC-02' }, { now: at(11) });
+  assert.equal(p.samples.get(s.id).machineId, 'CNC-02');
+
+  p.finishWorkOrder(w.no, { qty: 4 }, { now: at(12) });
+  assert.equal(p.samples.get(s.id).producedQty, 4);
+  p.correctFinishedQty(w.no, { qty: 6 }, { now: at(13) });
+  assert.equal(p.samples.get(s.id).producedQty, 6);
+
+  const second = basla(p, s.id, { machineId: 'CNC-01', startAt: at(13) }, at(13));
+  assert.notEqual(second.no, w.no);
+  assert.throws(() => p.reopenWorkOrder(w.no, { now: at(14) }), (e) => e.status === 409 && e.code === 'sample-in-production');
+  p.close();
+});
+
+test('numune hurdası "Miktarlar" raporuna girmez', () => {
+  const { p } = kur();
+  const s = numune(p, { stockCode: 'SR001.013' });
+  const w = basla(p, s.id);
+  p.packing.addRow({ day: '2026-12-24', shift: 'gunduz', stockCode: 'SR001.013', woNo: w.no, boxes: 1, boxQty: 10, scrapQty: 7, operator: 'Ali' }, { now: NOW });
+  p.quarantine.create({ productLabel: 'SR001.013', stockCode: 'SR001.013', issue: 'deneme', enteredBy: 'Ali', woNo: w.no, detectedAt: 'ÜRETİM', scrapQty: 5 }, { now: NOW });
+  assert.deepEqual(p.scrapQuantitiesReport({ from: '2026-12-01', to: '2026-12-31', now: NOW }).products, []);
+  p.close();
+});
+
+test('üretimdeki numune hammadde ihtiyacına katılmaz', () => {
+  const { p } = kur();
+  basla(p, numune(p, { stockCode: 'SR001.013' }).id);
+  assert.deepEqual(p.materialNeed({ now: NOW }).rows, []);
+  p.close();
+});
+
 test('başlatma reddi: durum, tezgah, adet, süren iş emri', () => {
   const { p } = kur();
   const s = numune(p);

@@ -610,6 +610,12 @@ export class SampleTracking {
         WHERE id = ? AND (produced_qty IS NULL OR produced_on IS NULL)`,
     ).run(qty, localMidnight(producedOn), now, by, Number(id));
   }
+
+  /** İş emrinde adet düzeltilince: formdaki miktar eski adetle AYNIYSA (kendiliğinden yazılmış) yenisi yazılır; elle girilen ezilmez. */
+  correctProduced(id, prevQty, qty, { by = null, now = Date.now() } = {}) {
+    this.db.prepare('UPDATE sample_requests SET produced_qty = ?, updated_at = ?, updated_by = ? WHERE id = ? AND produced_qty = ?')
+      .run(qty, now, by, Number(id), prevQty);
+  }
 }
 
 /** Başlatma penceresinin önerdiği adet: üretim miktarı, yoksa "numune miktarı" metninin baştaki tam sayısı ("3 adet" -> 3); yoksa null. */

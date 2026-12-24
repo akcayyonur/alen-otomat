@@ -382,7 +382,8 @@ export class Quarantine {
   quantitiesByProduct({ fromMs, toMs } = {}) {
     const ranged = fromMs != null && toMs != null;
     const rows = this.db.prepare(
-      `SELECT id, stock_code, product_label, detected_at, batch_qty, scrap_qty FROM quarantine_entries${ranged ? ' WHERE entered_on >= ? AND entered_on < ?' : ''}`,
+      `SELECT id, stock_code, product_label, detected_at, batch_qty, scrap_qty FROM quarantine_entries
+        WHERE (wo_no IS NULL OR wo_no NOT IN (SELECT no FROM work_orders WHERE sample_id IS NOT NULL))${ranged ? ' AND entered_on >= ? AND entered_on < ?' : ''}`,
     ).all(...(ranged ? [fromMs, toMs] : []));
     if (rows.length === 0) return [];
     const ids = rows.map((r) => Number(r.id));

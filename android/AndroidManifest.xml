@@ -28,7 +28,10 @@
             </intent-filter>
         </activity>
 
-        <activity android:name=".SetupActivity" android:exported="false" />
+        <activity
+            android:name=".SetupActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|density|uiMode" />
 
         <activity
             android:name=".PdfViewerActivity"

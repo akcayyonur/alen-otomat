@@ -340,6 +340,7 @@ public class MainActivity extends Activity {
         public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
             // Islenmezse uygulama coker. Eski WebView kullanilamaz: pencere yeniden kurulur.
             Toast.makeText(MainActivity.this, R.string.shell_renderer_restarted, Toast.LENGTH_LONG).show();
+            lastUrl = null; // cokerten sayfaya donulurse surekli yeniden cokme dongusu olur
             recreate();
             return true;
         }

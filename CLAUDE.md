@@ -6448,9 +6448,9 @@ düzeltmekti.
       **"Numune formu başlat…"** düğmesi (`GET /api/planning/shop/samples` · `POST .../shop/samples/:id/start`, `tezgahbasi` yetkisi). Başlatınca numune
       işaretli gerçek bir iş emri açılır (`work_orders.sample_id/sample_code`, numara `yıl + 900001…`, normal sıra ilerlemez); başlat/duraklat/bitir, ilk
       onay, ölçü, kart aynen çalışır. Numune iş emri Mikro'ya hammadde/ürün YAZMAZ (rezervasyon, Geçici, paketleme, karantina kapalı), verimlilik/hurda
-      raporuna ve çizelgeleme kuyruğuna girmez; "Sarfiyat ve fiş" ile "Sayım sonrası yakalama" listelerinde YOKTUR ve numuneye fiş
+      raporuna ve çizelgeleme kuyruğuna girmez; "Sarfiyat ve fiş", "Sayım sonrası yakalama" ve "İhtiyaç" listelerinde YOKTUR ve numuneye fiş
       kesilemez (409 `sample-order`; kullanıcı kararı).
-      **Kalan:** fabrikada gerçek kullanım; `reopen` aynı numunenin başka açık iş emrini denetlemiyor.
+      **Kalan:** fabrikada gerçek kullanım.
 
 - [ ] **Takım-uç-pens eşleme ekranı (plan `docs/takim-uc-pens-esleme-plani.md`): aşama 1-4 KODLANDI (2026-12-24), henüz commit/installer YOK.**
       Planlama > Üretim > "Takım-uç-pens eşleme" (`takimesleme` rol ekranı; göçle gelen roller almadı). Programlar **kütüphaneden**

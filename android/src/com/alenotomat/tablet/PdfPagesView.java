@@ -201,6 +201,7 @@ final class PdfPagesView extends View {
             layoutNumber++;
             cache.evictAll();
             pending.clear();
+            failed.clear(); // bellek yetmedigi icin uretilemeyen sayfa yeni yerlesimde yeniden denenir
             details = new ArrayList<>();
         }
         scroller.forceFinished(true);

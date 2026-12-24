@@ -20,7 +20,8 @@ function cardHtml(d, v, machineId) {
     '<tr><th>T</th><th>Programda</th><th>Takım</th><th>Uç</th><th>Not</th></tr></thead><tbody>' +
     c.tools.map((t) =>
       `<tr><td class="sc-code">${e(t.code)}</td><td>${t.comments.map((x) => escapeHtml(x)).join('<br>')}</td>` +
-      `<td>${e(t.setup?.holder?.label)}</td><td>${e(t.setup?.insert?.label)}</td><td>${e(t.setup?.note)}</td></tr>`).join('') +
+      `<td>${e(t.setup?.holder?.label)}</td><td>${e(t.setup?.insert?.label)}</td><td>${e(t.setup?.note)}` +
+      `${t.setup?.inheritedFrom ? `<div><i>▲ “${e(t.setup.inheritedFrom)}” eşlemesinden alındı, kontrol edin</i></div>` : ''}</td></tr>`).join('') +
     '</tbody></table>').join('');
   return '<div class="pl-form pl-lf">' +
     '<div class="pl-f-head"><div class="pl-f-title pl-lf-title">AYAR KARTI</div>' +

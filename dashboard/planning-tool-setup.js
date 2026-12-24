@@ -84,6 +84,14 @@ export async function renderToolSetup(host) {
       (part ? `<button type="button" class="chip-x" data-act="clear" ${attrs} aria-label="Kaldır" title="Kaldır">×</button>` : '') + '</div>';
   }
 
+  /** Ayrılan kopyanın başka varyanttan devraldığı satır: kontrol uyarısı ve "Doğru". */
+  function inheritedMark(t, channel) {
+    const from = t.setup?.inheritedFrom;
+    if (!from) return '';
+    return `<div class="ts-pick">${chip('warn', '▲', `“${from}” eşlemesinden alındı, kontrol edin`)}` +
+      (editable ? `<button type="button" class="icon-btn icon-btn-sm" data-act="confirm" data-channel="${escapeHtml(channel)}" data-code="${t.code}">Doğru</button>` : '') + '</div>';
+  }
+
   function toolsHtml(v) {
     if (v.channels.length === 0) return '<p class="empty">Bu programda T kodu yok.</p>';
     return v.channels.map((c) =>
@@ -91,7 +99,7 @@ export async function renderToolSetup(host) {
       '<div class="table-wrap ts-wrap"><table class="tbl tbl-pl ts-tools"><thead><tr><th>T</th><th>Satır · programdaki yorum</th><th>Takım</th><th>Uç</th><th>Not</th></tr></thead><tbody>' +
       c.tools.map((t) =>
         `<tr><td class="ts-code">${t.code}</td>` +
-        `<td><span class="hint-meta">${t.lines.join(', ')}</span>${t.comments.length ? `<div>${t.comments.map((x) => escapeHtml(x)).join('<br>')}</div>` : ''}</td>` +
+        `<td><span class="hint-meta">${t.lines.join(', ')}</span>${t.comments.length ? `<div>${t.comments.map((x) => escapeHtml(x)).join('<br>')}</div>` : ''}${inheritedMark(t, c.channel)}</td>` +
         `<td>${partCell('holder', t, c.channel)}</td><td>${partCell('insert', t, c.channel)}</td>` +
         `<td>${editable
           ? `<input class="ts-note" data-role="note" data-channel="${escapeHtml(c.channel)}" data-code="${t.code}" maxlength="300" value="${escapeHtml(t.setup?.note ?? '')}" placeholder="ör. 15 mm açıkta bağla" aria-label="${t.code} notu">`
@@ -227,8 +235,13 @@ export async function renderToolSetup(host) {
   host.oninput = (ev) => { if (ev.target.dataset?.role === 'q') search(ev.target.value); };
   host.onchange = (ev) => {
     const el = ev.target;
-    if (el.dataset?.role === 'note') saveTool(el.dataset.channel, el.dataset.code, { note: el.value }, { redraw: false });
-    else if (el.dataset?.role === 'person') rememberPerson(el.value);
+    if (el.dataset?.role === 'note') {
+      saveTool(el.dataset.channel, el.dataset.code, { note: el.value }, { redraw: false }).then(() => {
+        // Sayfa yeniden cizilmez; devralinan satirin "kontrol edin" isareti yine de kalkmali.
+        const tool = current().channels.find((c) => c.channel === el.dataset.channel)?.tools.find((t) => t.code === el.dataset.code);
+        if (!tool?.setup?.inheritedFrom) el.closest('tr')?.querySelector('[data-act="confirm"]')?.closest('.ts-pick').remove();
+      });
+    } else if (el.dataset?.role === 'person') rememberPerson(el.value);
   };
   host.onclick = (ev) => {
     const b = ev.target.closest('[data-act]');
@@ -243,6 +256,7 @@ export async function renderToolSetup(host) {
     else if (act === 'second-slot') { st.showSecondSlot = true; drawDetail(); }
     else if (act === 'card') showSetupCard({ ...st.detail, preferred: st.variant });
     else if (act === 'pick') pick(b.dataset.kind, b.dataset.channel, b.dataset.code);
+    else if (act === 'confirm') saveTool(b.dataset.channel, b.dataset.code, { confirm: true });
     else if (act === 'clear') saveTool(b.dataset.channel, b.dataset.code, { [b.dataset.kind === 'holder' ? 'holderId' : 'insertId']: null });
     else if (act === 'copy') save(() => post(`${BASE}/program/copy`, { name: st.detail.program, from: b.dataset.from, to: st.variant, person: personValue() }));
     else if (act === 'pens-add') {

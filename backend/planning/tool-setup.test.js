@@ -119,7 +119,7 @@ test('program duzenlenince esleme kaybolmaz; kaldirilan T eski esleme olarak gor
   assert.deepEqual([v.channels[0].tools[0].setup.holder.missing, v.channels[0].tools[0].setup.holder.label], [true, 'ORNEK · SDJCR 1212']);
 });
 
-test('varyant ayrilmasi ve kopyalama: ayrilan kopya bos baslar, ortak T kodlari kopyalanir, dolu olan ezilmez', () => {
+test('varyant ayrilmasi: ayrilan kopya eslemeleri "kontrol edin" isaretiyle devralir; onaylayinca ya da degistirince isaret kalkar', () => {
   const copies = [copy('CNC-01', 'T4\nT5'), copy('CNC-02', 'T4\nT5')];
   const { p, ids } = kur(copies);
   const s = p.toolSetups;
@@ -127,18 +127,47 @@ test('varyant ayrilmasi ve kopyalama: ayrilan kopya bos baslar, ortak T kodlari 
   s.saveTool('SR001-016', { variant, channel: '', code: 'T4', holderId: ids.tutucu, note: 'n' }, { now: NOW });
   s.saveTool('SR001-016', { variant, channel: '', code: 'T5', holderId: ids.matkap }, { now: NOW });
   copies[1].text = 'T4\nT5\nT7';
-  const d = s.get('SR001-016');
-  const [a, b] = d.variants;
-  assert.deepEqual(d.variants.map((v) => v.label), ['CNC-01', 'CNC-02']);
-  assert.equal(a.channels[0].tools[0].setup.holder.id, ids.tutucu);
-  assert.equal(b.channels[0].tools[0].setup, null);
+  const [a, b] = s.get('SR001-016').variants;
+  const tools = (label) => s.get('SR001-016').variants.find((v) => v.label === label).channels[0].tools;
+  const own = () => tools('CNC-02').map((t) => (t.setup ? [t.setup.holder.id, t.setup.note, t.setup.inheritedFrom] : null));
+  assert.equal(a.channels[0].tools[0].setup.inheritedFrom, null);
+  assert.deepEqual(own(), [[ids.tutucu, 'n', 'CNC-01'], [ids.matkap, null, 'CNC-01'], null]);
+  const forM = s.forMachine({ machineId: 'CNC-02', program: 'SR001-016' });
+  assert.equal(forM.variants.find((v) => v.key === forM.preferred).channels[0].tools[0].setup.inheritedFrom, 'CNC-01');
+
+  // kaynak sonradan degisse de ayrilan kopya ayrildigi andaki eslemeyi korur
+  s.saveTool('SR001-016', { variant: a.key, channel: '', code: 'T4', note: 'yeni' }, { now: NOW });
+  assert.deepEqual(own()[0], [ids.tutucu, 'n', 'CNC-01']);
+  // "Dogru": deger ayni kalir, isaret kalkar ve gecmise yazilir
+  s.saveTool('SR001-016', { variant: b.key, channel: '', code: 'T4', confirm: true }, { now: NOW });
+  assert.deepEqual(own().slice(0, 2), [[ids.tutucu, 'n', null], [ids.matkap, null, 'CNC-01']]);
+  assert.match(s.get('SR001-016').history[0].after, /kontrol edildi/);
+  // degistirince de kalkar
   s.saveTool('SR001-016', { variant: b.key, channel: '', code: 'T5', note: 'elle' }, { now: NOW });
+  assert.deepEqual(own()[1], [ids.matkap, 'elle', null]);
   const r = s.copy('SR001-016', { from: a.key, to: b.key, person: 'Ali' }, { now: NOW });
-  assert.deepEqual([r.copied, r.skipped], [1, 1]);
-  const tools = r.detail.variants[1].channels[0].tools;
-  assert.deepEqual([tools[0].setup.holder.id, tools[0].setup.note, tools[1].setup.note], [ids.tutucu, 'n', 'elle']);
+  assert.deepEqual([r.copied, r.skipped], [0, 2]);
   assert.throws(() => s.copy('SR001-016', { from: a.key, to: a.key }), /aynı varyant/);
   assert.equal(s.list().programs[0].tools, 2); // iki varyantta ayni yuva tek sayilir
+
+  // hepsi temizlenince kaynaktan yeniden devralinmaz
+  for (const code of ['T4', 'T5']) s.saveTool('SR001-016', { variant: b.key, channel: '', code, holderId: null, note: '' }, { now: NOW });
+  assert.deepEqual(own(), [null, null, null]);
+  p.close();
+});
+
+test('kopyalama: hic ortak olmamis varyanta yalniz bos yuvalar kopyalanir', () => {
+  const { p, ids } = kur([copy('CNC-01', 'T4\nT5'), copy('CNC-02', 'T4\nT5\nT7')]);
+  const s = p.toolSetups;
+  const [a, b] = s.get('SR001-016').variants.map((v) => v.key);
+  s.saveTool('SR001-016', { variant: a, channel: '', code: 'T4', holderId: ids.tutucu, note: 'n' }, { now: NOW });
+  s.saveTool('SR001-016', { variant: a, channel: '', code: 'T5', holderId: ids.matkap }, { now: NOW });
+  s.saveTool('SR001-016', { variant: b, channel: '', code: 'T5', note: 'elle' }, { now: NOW });
+  const r = s.copy('SR001-016', { from: a, to: b, person: 'Ali' }, { now: NOW });
+  assert.deepEqual([r.copied, r.skipped], [1, 1]);
+  const tools = r.detail.variants[1].channels[0].tools;
+  assert.deepEqual([tools[0].setup.holder.id, tools[0].setup.note, tools[0].setup.inheritedFrom, tools[1].setup.note], [ids.tutucu, 'n', null, 'elle']);
+  p.close();
 });
 
 test('bos varyant kaydi birakilmaz: sonradan ayni T kumesine gelen kopyanin dolu eslemesi gorunur kalir', () => {

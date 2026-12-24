@@ -31,6 +31,9 @@ usta giderse baştan öğrenilmesin.
   yoksa adından (`SR004-016` → `SR004.016`).
 - **Varyant:** aynı adlı kopyalardan T listesi aynı olanlar tek eşleme paylaşır; farklı olanlar ayrı sekme olur (ör. "CNC1" / "CNC3, CNC4").
   Usta tezgah seçmek zorunda kalmaz; bir varyanttan diğerine "eşlemeyi kopyala" düğmesi.
+  Ortak eşlemeden ayrılan kopya (programı düzenlenip T listesi değişen) eskisinin eşlemelerini kendiliğinden alır;
+  satırlar "… eşlemesinden alındı, kontrol edin" diye işaretlidir (ekran ve ayar kartı), "Doğru" ya da değiştirme işareti kaldırır.
+  Sınır: eşleme girildikten SONRA kütüphaneye eklenip hiç ortak kaydedilmemiş kopya boş başlar.
 - Program sayfası: `$1`/`$2` altında her T kodu bir kez: kullanıldığı satırlar, programdaki yorum, **Takım**, **Uç** (isteğe bağlı), **Not**.
   Program metni T satırları vurgulu.
 - Eşleme anahtarı (program, varyant, kanal, T kodu) — satır numarası değil; program düzenlenince bozulmaz.

@@ -9,6 +9,8 @@
  * olanlar ayrı varyanttır. Varyant kaydı imzayla (kanal + T kümesi) bulunur; program düzenlenip imza değişirse
  * aynı kopyayı taşıyan sahipsiz kayıt devralınır (eşlemeler kaybolmaz). Eşleme anahtarı (varyant, kanal, T kodu):
  * satır numarası değil. GET hiçbir şey yazmaz; devralma ilk kayıtta kalıcılaşır.
+ * AYRILAN KOPYA (ortak kayıt öteki grupta kalır): eşlemeleri oradan alır ve her satır `inheritedFrom` ("kontrol
+ * edin") işaretiyle gösterilir; usta "Doğru" deyince ya da satırı değiştirince işaret kalkar.
  */
 import { PlanningError } from './errors.js';
 import { text } from './fields.js';
@@ -39,6 +41,7 @@ CREATE TABLE IF NOT EXISTS tool_setup_tools (
   person       TEXT,
   updated_at   INTEGER NOT NULL,
   updated_by   TEXT,
+  inherited_from TEXT,
   PRIMARY KEY (variant_id, channel, code)
 );
 CREATE TABLE IF NOT EXISTS tool_setup_pens (
@@ -80,6 +83,9 @@ export class ToolSetups {
     this.planning = planning;
     this.db = planning.db.db; // ayni sqlite baglantisi
     this.db.exec(SCHEMA);
+    if (!this.db.prepare('PRAGMA table_info(tool_setup_tools)').all().some((c) => c.name === 'inherited_from')) {
+      this.db.exec('ALTER TABLE tool_setup_tools ADD COLUMN inherited_from TEXT');
+    }
   }
 
   /* -------------------------------------------------------------- liste */
@@ -167,10 +173,14 @@ export class ToolSetups {
     for (const g of groups.values()) {
       if (g.recordId) continue;
       const overlap = (v) => g.copies.filter((c) => v.copies.has(copyId(c))).length;
-      const best = stored.filter((v) => !claimed.has(v.id) && overlap(v) > 0).sort((a, b) => overlap(b) - overlap(a))[0];
+      const byOverlap = stored.filter((v) => overlap(v) > 0).sort((a, b) => overlap(b) - overlap(a) || b.id - a.id);
+      const best = byOverlap.find((v) => !claimed.has(v.id));
       if (best) claim(g, best);
+      else g.inheritId = byOverlap[0]?.id; // kayit baska grupta kaldi: kopya ondan ayrildi
     }
-    return { key, name: copies[0].name, groups: this.#labelled([...groups.values()]) };
+    const labelled = this.#labelled([...groups.values()]);
+    for (const g of labelled) if (g.inheritId) g.inheritFrom = labelled.find((x) => x.recordId === g.inheritId).label;
+    return { key, name: copies[0].name, groups: labelled };
   }
 
   /** Sekme adı: kopyaların durduğu kütüphaneler ("CNC-03, CNC-04"); iki varyant aynı adı alırsa klasör de yazılır. */
@@ -191,6 +201,18 @@ export class ToolSetups {
     return new Map(this.db.prepare('SELECT * FROM tool_setup_tools WHERE variant_id = ?').all(variantId).map((r) => [`${r.channel}\u0000${r.code}`, r]));
   }
 
+  /** Grubun eşleme satırları; henüz yazılmamış ayrılan kopyada kaynak kaydın satırları, işaretli. */
+  #rowsOf(g) {
+    const rows = this.#rows(g.recordId ?? g.inheritId);
+    if (!g.recordId && g.inheritId) for (const r of rows.values()) r.inherited_from = g.inheritFrom;
+    return rows;
+  }
+
+  /** Ayrılan kopyaların devraldığı satırları kalıcılaştırır: kaynak kayıt değişmeden ÖNCE, ilk yazmada. */
+  #materialize(loaded, now) {
+    for (const g of loaded.groups) if (!g.recordId && g.inheritId) this.#record(loaded.key, g, now);
+  }
+
   /** Kayıtlı satır -> ekran biçimi. Listeden silinmiş takım/uç, eşlendiği andaki adıyla ve `missing` ile gösterilir. */
   #setup(r) {
     if (!r) return null;
@@ -201,7 +223,7 @@ export class ToolSetups {
     };
     return {
       holder: part(r.holder_id, r.holder_label), insert: part(r.insert_id, r.insert_label), note: r.note,
-      person: r.person, updatedAt: Number(r.updated_at), updatedBy: r.updated_by,
+      person: r.person, updatedAt: Number(r.updated_at), updatedBy: r.updated_by, inheritedFrom: r.inherited_from ?? null,
     };
   }
 
@@ -209,7 +231,7 @@ export class ToolSetups {
   get(name) {
     const { key, name: program, groups } = this.#load(name);
     const variants = groups.map((g) => {
-      const rows = this.#rows(g.recordId);
+      const rows = this.#rowsOf(g);
       const channels = g.parsed.channels.map((c) => ({
         channel: c.channel,
         tools: c.tools.map((t) => {
@@ -287,6 +309,13 @@ export class ToolSetups {
     }
     g.recordId = Number(this.db.prepare('INSERT INTO tool_setup_variants (program_key, signature, copies, created_at) VALUES (?,?,?,?)')
       .run(key, g.signature, copies, now).lastInsertRowid);
+    if (g.inheritId) {
+      this.db.prepare(
+        `INSERT INTO tool_setup_tools (variant_id, channel, code, holder_id, holder_label, insert_id, insert_label, note, person, updated_at, updated_by, inherited_from)
+         SELECT ?, channel, code, holder_id, holder_label, insert_id, insert_label, note, person, updated_at, updated_by, ?
+           FROM tool_setup_tools WHERE variant_id = ?`,
+      ).run(g.recordId, g.inheritFrom, g.inheritId);
+    }
     return g.recordId;
   }
 
@@ -315,9 +344,10 @@ export class ToolSetups {
 
   /**
    * Bir T kodunun takım/uç/not eşlemesini yazar. Yalnız GÖNDERİLEN alanlar değişir; takım değişir ya da
-   * boşaltılırsa (uç takıma bağlıdır) uç da boşalır. Üçü de boşsa eşleme kaldırılır.
+   * boşaltılırsa (uç takıma bağlıdır) uç da boşalır. Üçü de boşsa eşleme kaldırılır. `confirm`: devralınan satır
+   * "doğru" denip değiştirilmeden onaylanır.
    * @param {string} name
-   * @param {{variant: string, channel?: string, code: string, holderId?: number|null, insertId?: number|null, note?: string, person?: string}} input
+   * @param {{variant: string, channel?: string, code: string, holderId?: number|null, insertId?: number|null, note?: string, person?: string, confirm?: boolean}} input
    */
   saveTool(name, input = {}, { by = null, now = Date.now() } = {}) {
     const loaded = this.#load(name);
@@ -331,9 +361,7 @@ export class ToolSetups {
     const has = (k) => Object.hasOwn(input, k);
 
     this.#tx(() => {
-      const cur = g.recordId
-        ? this.db.prepare('SELECT * FROM tool_setup_tools WHERE variant_id = ? AND channel = ? AND code = ?').get(g.recordId, channel, code)
-        : undefined;
+      const cur = this.#rowsOf(g).get(`${channel}\u0000${code}`);
       const next = {
         holderId: cur?.holder_id ?? null, holderLabel: cur?.holder_label ?? null,
         insertId: cur?.insert_id ?? null, insertLabel: cur?.insert_label ?? null, note: cur?.note ?? null,
@@ -356,24 +384,30 @@ export class ToolSetups {
 
       const before = setupText(cur && { holderLabel: cur.holder_label, insertLabel: cur.insert_label, note: cur.note });
       const after = setupText(next);
-      if (before === after && (cur?.holder_id ?? null) === next.holderId && (cur?.insert_id ?? null) === next.insertId) return;
+      const unchanged = before === after && (cur?.holder_id ?? null) === next.holderId && (cur?.insert_id ?? null) === next.insertId;
+      const confirmed = input.confirm === true && cur?.inherited_from != null;
+      if (unchanged && !confirmed) return;
 
+      this.#materialize(loaded, now);
       const variantId = this.#record(loaded.key, g, now); // yalniz gercekten yazilacaksa
       if (next.holderId == null && next.insertId == null && !next.note) {
         this.db.prepare('DELETE FROM tool_setup_tools WHERE variant_id = ? AND channel = ? AND code = ?').run(variantId, channel, code);
         // Bos kayit kalmasin: imzasi tam uydugu icin, ayni kopyanin DOLU kaydinin onune gecerdi.
-        this.db.prepare('DELETE FROM tool_setup_variants WHERE id = ? AND NOT EXISTS (SELECT 1 FROM tool_setup_tools WHERE variant_id = ?)').run(variantId, variantId);
+        // Ayni kopyayi tasiyan baska kayit varsa bos kayit KALIR: yoksa temizlenen esleme oradan geri devralinirdi.
+        const shared = this.db.prepare('SELECT copies FROM tool_setup_variants WHERE program_key = ? AND id <> ?').all(loaded.key, variantId)
+          .some((v) => JSON.parse(v.copies).some((c) => g.copies.some((own) => copyId(own) === c)));
+        if (!shared) this.db.prepare('DELETE FROM tool_setup_variants WHERE id = ? AND NOT EXISTS (SELECT 1 FROM tool_setup_tools WHERE variant_id = ?)').run(variantId, variantId);
       } else {
         this.db.prepare(
           `INSERT INTO tool_setup_tools (variant_id, channel, code, holder_id, holder_label, insert_id, insert_label, note, person, updated_at, updated_by)
            VALUES (?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT (variant_id, channel, code) DO UPDATE SET holder_id = excluded.holder_id, holder_label = excluded.holder_label,
              insert_id = excluded.insert_id, insert_label = excluded.insert_label, note = excluded.note,
-             person = excluded.person, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+             person = excluded.person, updated_at = excluded.updated_at, updated_by = excluded.updated_by, inherited_from = NULL`,
         ).run(variantId, channel, code, next.holderId, next.holderLabel, next.insertId, next.insertLabel, next.note, person, now, by);
       }
       if (next.holderId != null && next.insertId != null) this.planning.toolInventory.link(next.holderId, next.insertId, { by, now });
-      this.#log(loaded.key, [g.label, channel ? `$${channel}` : null, code].filter(Boolean).join(' · '), before, after, { by, person, now });
+      this.#log(loaded.key, [g.label, channel ? `$${channel}` : null, code].filter(Boolean).join(' · '), before, unchanged ? `${after} (kontrol edildi)` : after, { by, person, now });
     });
     return this.get(name);
   }
@@ -385,11 +419,12 @@ export class ToolSetups {
     const target = this.#variantOf(loaded, to);
     if (source === target) throw new PlanningError('Kaynak ve hedef aynı varyant.');
     const person = text(rawPerson, 'İsim', 60);
-    const sourceRows = this.#rows(source.recordId);
+    const sourceRows = this.#rowsOf(source);
     let copied = 0;
     let skipped = 0;
     this.#tx(() => {
-      const targetRows = this.#rows(target.recordId);
+      this.#materialize(loaded, now);
+      const targetRows = this.#rowsOf(target);
       let variantId = target.recordId;
       for (const c of target.parsed.channels) {
         for (const t of c.tools) {

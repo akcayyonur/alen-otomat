@@ -26,3 +26,9 @@ tools/focas-agent/vendor/
 # Claude Code arac/skill durumu: kisisel gelistirme araci, uygulamanin bir parcasi degil (binari icerir).
 .claude/
 .impeccable/
+
+# Android tablet uygulamasi: derleme ciktilari ve imza anahtarlari depoya GIRMEZ.
+android/build/
+*.apk
+*.jks
+*.keystore

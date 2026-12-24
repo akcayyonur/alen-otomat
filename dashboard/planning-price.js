@@ -234,9 +234,14 @@ async function openDetailDialog(id, onDone) {
   const yazabilir = canWrite('fiyat');
   const url = `/api/planning/price-studies/${id}/drawing.pdf`;
   const decInput = (v) => (v == null ? '' : String(v).replace('.', ','));
+  // Tablet uygulaması (window.AlenApp) sayfaya gömülü PDF'i gösteremez: çerçeve yerine uygulamanın görüntüleyicisi açılır.
+  const inApp = typeof window.AlenApp?.openPdf === 'function';
+  const openInApp = () => window.AlenApp.openPdf(url, p.title ?? 'Teknik resim');
   m.body.innerHTML =
-    '<div class="dt-actions pl-form-actions"><a class="icon-btn" href="' + url + '" target="_blank" rel="noopener">Yeni sekmede aç</a></div>' +
-    `<iframe class="pl-f-pdf" title="Teknik resim (PDF)" src="${url}#view=FitH"></iframe>` +
+    (inApp
+      ? '<div class="dt-actions pl-form-actions"><button type="button" class="icon-btn" data-act="open-pdf">Teknik resmi aç</button></div>'
+      : '<div class="dt-actions pl-form-actions"><a class="icon-btn" href="' + url + '" target="_blank" rel="noopener">Yeni sekmede aç</a></div>' +
+        `<iframe class="pl-f-pdf" title="Teknik resim (PDF)" src="${url}#view=FitH"></iframe>`) +
     (p.status === 'dolduruldu'
       ? `<p class="hint">${escapeHtml(p.createdBy ?? '')} yükledi, ${escapeHtml(p.filledBy ?? '')} doldurdu (${escapeHtml(dateTimeText(p.filledAt))}).</p>`
       : '') +
@@ -248,6 +253,10 @@ async function openDetailDialog(id, onDone) {
         '<p class="notice notice-sim" data-role="err" hidden></p>' +
         `<div class="dt-actions"><button type="submit" class="icon-btn btn-primary">${p.status === 'dolduruldu' ? 'Güncelle' : 'Kaydet'}</button></div></form>`
       : (p.status === 'bekliyor' ? '<p class="hint">Henüz doldurulmadı.</p>' : ''));
+  if (inApp) {
+    m.body.querySelector('[data-act="open-pdf"]').addEventListener('click', openInApp);
+    if (m.dlg.isConnected) openInApp();
+  }
   m.body.querySelector('[data-role="fill"]')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const form = ev.currentTarget;

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shell_ok">Tamam</string>
+    <string name="shell_cancel">Vazgeç</string>
+
+    <string name="shell_connecting">Sunucuya bağlanılıyor…</string>
+    <string name="shell_unreachable_title">Sunucuya ulaşılamıyor</string>
+    <string name="shell_unreachable_body">%1$s adresine bağlanılamadı.\n\nTabletin fabrika Wi-Fi ağına bağlı olduğunu ve sunucu bilgisayarının açık olduğunu kontrol edin.</string>
+    <string name="shell_auto_retry">Kendiliğinden yeniden deneniyor.</string>
+    <string name="shell_retry">Tekrar dene</string>
+    <string name="shell_address">Sunucu adresi</string>
+
+    <string name="shell_blocked_address">Bu adres tablette açılamaz.</string>
+    <string name="shell_exit_hint">Uygulamadan çıkmak için geri tuşuna tekrar basın.</string>
+    <string name="shell_renderer_restarted">Sayfa görüntüleyicisi kapandı, yeniden açılıyor.</string>
+
+    <string name="shell_pin_title">Tablet ayarları</string>
+    <string name="shell_pin_message">Ayarlar için PIN girin.</string>
+    <string name="shell_pin_hint">PIN</string>
+    <string name="shell_pin_open">Ayarlar</string>
+    <string name="shell_pin_reload">Sayfayı yenile</string>
+    <string name="shell_pin_wrong">PIN yanlış.</string>
+    <string name="shell_pin_locked">Çok fazla yanlış deneme. %1$d saniye bekleyin.</string>
+
+    <string name="setup_title_first">İlk kurulum</string>
+    <string name="setup_title">Tablet ayarları</string>
+    <string name="setup_address_label">Sunucu adresi</string>
+    <string name="setup_test">Bağlantıyı dene</string>
+    <string name="setup_testing">Deneniyor…</string>
+    <string name="setup_result_ok">✓ Bağlantı başarılı.</string>
+    <string name="setup_result_wrong">✕ Adres cevap veriyor ama CNC sunucusu değil. Adresi ve kapıyı (:3000) kontrol edin.</string>
+    <string name="setup_result_timeout">✕ Sunucu zamanında cevap vermedi. Wi-Fi bağlantısını ve adresi kontrol edin.</string>
+    <string name="setup_result_unknown_host">✕ Bu isimde bir bilgisayar bulunamadı.</string>
+    <string name="setup_result_unreachable">✕ Sunucuya ulaşılamadı. Sunucu açık mı, adres doğru mu?</string>
+    <string name="setup_invalid_address">Geçerli bir adres yazın. Örnek: 192.168.1.50:3000</string>
+    <string name="setup_pin_label_new">Ayar PIN\'i belirleyin (4–8 rakam)</string>
+    <string name="setup_pin_label_change">Yeni PIN (boş bırakırsanız değişmez)</string>
+    <string name="setup_pin_repeat">PIN (tekrar)</string>
+    <string name="setup_pin_help">Ayarlara sonradan ekranın sol üst köşesine 2 saniye basılı tutarak girilir. PIN\'i not edin.</string>
+    <string name="setup_pin_invalid">PIN 4 ile 8 arasında rakam olmalı.</string>
+    <string name="setup_pin_mismatch">İki PIN aynı değil.</string>
+    <string name="setup_save">Kaydet</string>
+    <string name="setup_save_anyway">Yine de kaydet</string>
+    <string name="setup_save_unreachable">Bu adrese şu anda bağlanılamıyor. Yine de kaydedilsin mi?</string>
+    <string name="setup_version">Uygulama sürümü %1$s (%2$d)</string>
+</resources>

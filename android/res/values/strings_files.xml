@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="file_downloading">İndiriliyor…</string>
+    <string name="file_busy">Bu dosya zaten indiriliyor.</string>
+    <string name="file_saved_title">Dosya indirildi</string>
+    <string name="file_saved_message">“%1$s” İndirilenler klasörüne kaydedildi.</string>
+    <string name="file_open">Aç</string>
+    <string name="file_close">Kapat</string>
+    <string name="file_no_app">Bu dosyayı açacak bir uygulama yok. Dosya İndirilenler klasöründe.</string>
+    <string name="file_error_session">Oturum kapanmış olabilir. Yeniden giriş yapıp tekrar deneyin.</string>
+    <string name="file_error_forbidden">Bu dosya için yetkiniz yok.</string>
+    <string name="file_error_missing">Dosya sunucuda bulunamadı.</string>
+    <string name="file_error_server">Sunucu dosyayı veremedi (hata %1$d).</string>
+    <string name="file_error_network">Dosya indirilemedi. Bağlantıyı kontrol edip tekrar deneyin.</string>
+    <string name="file_error_storage">Dosya kaydedilemedi. Tabletin depolama alanını kontrol edin.</string>
+    <string name="file_blocked">Bu bağlantı uygulamada açılamaz.</string>
+    <string name="file_no_picker">Dosya seçici açılamadı.</string>
+</resources>

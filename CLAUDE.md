@@ -6440,6 +6440,10 @@ düzeltmekti.
 
 ## 10. Sıradaki işler
 
+- [ ] **Tablet Android uygulaması (3 Oukitel RT7) KODLANDI (2026-12-24), tablette/emülatörde HİÇ denenmedi.** Siteyi WebView'de açan küçük uygulama `android/` altında (Java, kütüphanesiz; `android\build.ps1` / `test.ps1`, araçlar `C:\Users\akcay\android-tools`).
+      Plan `docs/tablet-android-uygulamasi-plani.md`, görev ve sözleşme `docs/tablet-android-gorevler.md`. Sitede iki küçük değişiklik: `window.AlenApp` varsa iş emri formu/fiyat penceresi PDF'i uygulamanın görüntüleyicisinde açar; baskı genişliği `afterprint`'e bağlı değil.
+      **Kalan:** tabletle deneme (A5 kart tek sayfa, A4 yatay form, iş emri PDF'i, indirme/yükleme, PIN/adres ekranı); sürüm imza anahtarı (parolayı kullanıcı belirler, depo dışında yedeklenir); yazı tiplerini sunucudan verme; installer.
+
 - [ ] **Numune Tezgah başında iş emri gibi (2026-12-24) KODLANDI, henüz commit/installer YOK.** Kartta "Başka iş emri başlat…" altında AYRI
       **"Numune formu başlat…"** düğmesi (`GET /api/planning/shop/samples` · `POST .../shop/samples/:id/start`, `tezgahbasi` yetkisi). Başlatınca numune
       işaretli gerçek bir iş emri açılır (`work_orders.sample_id/sample_code`, numara `yıl + 900001…`, normal sıra ilerlemez); başlat/duraklat/bitir, ilk

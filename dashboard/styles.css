@@ -828,7 +828,9 @@ dialog.pl-form-dlg-pdf .modal-body{overflow:hidden;}
 .pl-pk-foot{margin:6px 0 0;font-size:8px;color:#555;text-align:right;}
 @page paket{size:A4 landscape;margin:8mm;}
 @media print {
-  body.pl-printing .pl-pk{border:none;padding:0;margin:0;min-width:0;}
+  /* `body.pl-printing` DEĞİL: o sınıf `afterprint`te kalkar, tablet uygulaması ise sayfayı yazdırma penceresi açıkken
+     (kâğıt değişince yeniden) çizer. Açık pencere tek başına yeterli (ana `@media print` bloğu). */
+  dialog.pl-form-dlg[open] .pl-pk{border:none;padding:0;margin:0;min-width:0;}
 }
 
 /* Bakim kayit formu (EYS.FR.016, 2026-12-03): "Gecmis" tiklaninca acilan basilabilir form - kagit formdaki gibi
@@ -852,7 +854,7 @@ dialog.pl-form-dlg-pdf .modal-body{overflow:hidden;}
 .pl-mnt-log td{height:18px;}
 .pl-mnt-foot{margin:8px 0 0;font-size:9px;color:#555;text-align:right;}
 @media print {
-  body.pl-printing .pl-mnt{border:none;padding:0;margin:0;max-width:none;}
+  dialog.pl-form-dlg[open] .pl-mnt{border:none;padding:0;margin:0;max-width:none;}
 }
 .pl-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:4px 0 6px;}
 /* Bolum basligindaki ozet seridi: tam genislige gerilmez, icerigi kadar yer kaplayan kucuk kutular. */
@@ -974,9 +976,9 @@ dialog.pl-form-dlg-pdf .modal-body{overflow:hidden;}
 .pl-ms-foot{margin:6px 0 0;font-size:8px;color:#555;text-align:right;}
 @page olcu{size:A4 landscape;margin:8mm;}
 @media print {
-  body.pl-printing .pl-ms{border:none;padding:0;margin:0;min-width:0;break-after:page;}
-  body.pl-printing .pl-ms:last-child{break-after:auto;}
-  body.pl-printing .pl-ms-scroll{overflow:visible;}
+  dialog.pl-form-dlg[open] .pl-ms{border:none;padding:0;margin:0;min-width:0;break-after:page;}
+  dialog.pl-form-dlg[open] .pl-ms:last-child{break-after:auto;}
+  dialog.pl-form-dlg[open] .pl-ms-scroll{overflow:visible;}
 }
 @page kart{size:A5 portrait;margin:8mm;}
 @media print {

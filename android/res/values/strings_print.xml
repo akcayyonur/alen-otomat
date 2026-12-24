@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="print_failed">Yazdırma açılamadı. Yazıcı ayarlarını kontrol edip yeniden deneyin.</string>
+
+    <string name="pdf_title">PDF belgesi</string>
+    <string name="pdf_loading">PDF indiriliyor…</string>
+    <string name="pdf_print">Yazdır</string>
+    <string name="pdf_close">Kapat</string>
+    <string name="pdf_retry">Tekrar dene</string>
+    <string name="pdf_zoom_in">+</string>
+    <string name="pdf_zoom_out">−</string>
+    <string name="pdf_zoom_in_label">Yakınlaştır</string>
+    <string name="pdf_zoom_out_label">Uzaklaştır</string>
+
+    <string name="pdf_foreign_address">Bu adres ayarlı sunucuya ait değil, açılmadı.</string>
+    <string name="pdf_error_network">Sunucuya ulaşılamadı. Wi-Fi bağlantısını kontrol edip yeniden deneyin.</string>
+    <string name="pdf_error_session">Oturum sona ermiş. Bu pencereyi kapatıp yeniden giriş yapın.</string>
+    <string name="pdf_error_forbidden">Bu dosyaya erişim yetkiniz yok.</string>
+    <string name="pdf_error_missing">Dosya sunucuda bulunamadı.</string>
+    <string name="pdf_error_server">Sunucu dosyayı hazırlayamadı. Biraz sonra yeniden deneyin.</string>
+    <string name="pdf_error_not_pdf">Sunucudan gelen dosya PDF değil.</string>
+    <string name="pdf_error_broken">PDF açılamadı (bozuk ya da şifreli olabilir).</string>
+    <string name="pdf_error_too_big">PDF çok büyük, tablette açılamıyor.</string>
+    <string name="pdf_error_storage">Tablette geçici dosya yazılamadı. Boş yeri kontrol edin.</string>
+</resources>

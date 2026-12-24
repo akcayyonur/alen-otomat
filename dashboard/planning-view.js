@@ -31,6 +31,7 @@ import { renderMeasureReports } from './planning-reports.js';
 import { renderDevices } from './planning-devices.js';
 import { renderMaintenance } from './planning-maintenance.js';
 import { renderToolInventory } from './planning-tool-inventory.js';
+import { renderToolSetup } from './planning-tool-setup.js';
 import { renderDrawingTracking } from './planning-drawing-tracking.js';
 import { renderIncomingOrders } from './planning-incoming-orders.js';
 import { showSourceStatus, runRefresh, openSourcesDialog } from './planning-sources.js';
@@ -48,6 +49,7 @@ const TABS = Object.freeze([
   { key: 'hurda', label: 'Hurda girişi', sub: 'EYS.FR.043 · EYS.FR.049', hint: 'Karantina giriş-çıkış formu + tashih sonrası tekrar kontrol formu. Üretimde fark edilen hurda karantinaya çekilir.', plain: true, render: renderQuarantine },
   { key: 'isemirleri', label: 'İş emirleri', sub: 'EYS.FR.002', hint: 'İş emri formu. Satıra basınca form açılır; "Düzenle" ile değiştirin.', render: renderWorkOrders },
   { key: 'siparisfisi', label: 'Satın alma fişi', sub: '', hint: 'Malzeme/takım talebi (dahili form, resmi EYS dokümanı değil). Bekliyor → sipariş verildi → teslim alındı.', plain: true, render: renderSupplyRequests },
+  { key: 'takimesleme', label: 'Takım-uç-pens eşleme', sub: '', hint: 'Programda hangi T yuvasına hangi takım ve uç takılır, hangi pens kullanılır. Program kütüphanesinden gelir.', plain: true, render: renderToolSetup },
   { key: 'gkk', label: 'GKK rapor no', sub: 'EYS.FR.011', hint: 'Giriş kalite kontrol rapor no takibi. Hammadde → rapor numarası.', plain: true, importer: true, render: renderGkk },
   { key: 'ilkonay', label: 'İlk onay raporu', sub: 'EYS.FR.013', hint: 'İlk baskı onay listesi.', plain: true, importer: true, render: renderApprovals },
   { key: 'numune', label: 'Numune takip', sub: 'EYS.FR.012', hint: 'Numune talep/takip formu. Müşteriye numune üretilip gönderilmesi ve onay/ret takibi.', plain: true, render: renderSamples },
@@ -90,7 +92,7 @@ const NAV_LAYOUT = Object.freeze([
   { id: null, label: null, keys: ['siparisler'] },
   { id: null, label: null, keys: ['yenisiparis'] },
   { id: 'g-depo', label: 'Depo', keys: ['paketleme', 'hurda'] },
-  { id: 'g-uretim', label: 'Üretim', keys: ['isemirleri', 'numune', 'hammadde', 'fiyat', 'siparisfisi'] },
+  { id: 'g-uretim', label: 'Üretim', keys: ['isemirleri', 'numune', 'hammadde', 'fiyat', 'siparisfisi', 'takimesleme'] },
   { id: 'g-kalite', label: 'Kalite', keys: ['gkk', 'ilkonay', 'olcuraporlari', 'olcucihazlari', 'bakim', 'takimtakip'] },
   { id: 'g-urunler', label: 'Ürünler', keys: ['programlar', 'urunler', 'teknikresim'] },
   { id: 'g-analiz', label: 'Analiz', keys: ['verimlilik', 'cevrimkarsilastirma', 'hurdaanalizi', 'cizelgeleme'] },

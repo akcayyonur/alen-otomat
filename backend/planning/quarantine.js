@@ -340,7 +340,8 @@ export class Quarantine {
       } else {
         this.planning.db.addWorkOrderEvent(
           entry.woNo, 'karantina-tashih',
-          `${entry.code}: ${okQty} adet OK (iş emri bitince Geçici'ye aktarılacak)${scrapQty > 0 ? `, ${scrapQty} adet hurda` : ''}`,
+          // numune is emri Mikro'ya hicbir sey yazmaz: "aktarilacak" denmez
+          `${entry.code}: ${okQty} adet OK${wo?.sampleId == null ? ' (iş emri bitince Geçici\'ye aktarılacak)' : ''}${scrapQty > 0 ? `, ${scrapQty} adet hurda` : ''}`,
           { by, now },
         );
       }

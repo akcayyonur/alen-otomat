@@ -13,7 +13,7 @@ import { loadDowntimeCodes } from '../shared/downtime-codes.js';
 import { loadFeatures } from '../shared/features.js';
 import { loadInventory, loadConfig, validateMachines, saveMachines, agentMachines } from '../shared/inventory.js';
 import { TelemetryStore, SHIFT_WINDOW_MS } from './store.js';
-import { Library } from './programs/library.js';
+import { Library, decodeText } from './programs/library.js';
 import { MachineFiles } from './programs/machine-files.js';
 import { Planning } from './planning/planning.js';
 import { MikroClient } from './planning/mikro-client.js';
@@ -108,6 +108,9 @@ const planning = new Planning({
   // kutuphanedeki TUM programlar (hangi kutuphanede olursa olsun - ortak + her tezgahin kendi kutuphanesi):
   // tornada hic calismasa da Program eslemede gorunsun (kullanici isteği). library:null = kutuphane sinirlamasi yok.
   listLibraryPrograms: () => library.db.listPrograms({ library: null }).map((p) => p.name),
+  // Takim-uc-pens esleme: kopyalarin listesi ve icerikleri (kutuphane kodu planlamaya import edilmez).
+  libraryIndex: () => library.db.listPrograms({ library: null }).map((p) => ({ library: p.library, customer: p.customer, name: p.name })),
+  libraryCopies: (names) => library.db.copiesByNames(names).map(({ content, ...c }) => ({ ...c, text: decodeText(content).text })),
   listMachines: () => loadInventory(), // is emrine atanabilecek tezgahlar
   productionEvents: (machineId, fromMs, toMs) => store.db.productionEvents(machineId, fromMs, toMs), // is emrinin gerceklesen adedi
   liveMachine: (machineId) => store.liveInfo(machineId), // canli durum/program/sayac (is emri baslat-bitir)
@@ -191,6 +194,8 @@ const STATIC_FILES = {
   '/planning-devices.js': ['../dashboard/planning-devices.js', 'text/javascript; charset=utf-8'],
   '/planning-maintenance.js': ['../dashboard/planning-maintenance.js', 'text/javascript; charset=utf-8'],
   '/planning-tool-inventory.js': ['../dashboard/planning-tool-inventory.js', 'text/javascript; charset=utf-8'],
+  '/planning-tool-setup.js': ['../dashboard/planning-tool-setup.js', 'text/javascript; charset=utf-8'],
+  '/planning-setup-card.js': ['../dashboard/planning-setup-card.js', 'text/javascript; charset=utf-8'],
   '/planning-drawing-tracking.js': ['../dashboard/planning-drawing-tracking.js', 'text/javascript; charset=utf-8'],
   '/planning-incoming-orders.js': ['../dashboard/planning-incoming-orders.js', 'text/javascript; charset=utf-8'],
   '/planning-depot.js': ['../dashboard/planning-depot.js', 'text/javascript; charset=utf-8'],

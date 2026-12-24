@@ -544,12 +544,80 @@ export class SampleTracking {
     return this.get(id);
   }
 
-  /** Yanlış açılmış kaydı sil (yalnız yönetici; onay/ret kararı verilmiş bir kayıt da silinebilir - geçmiş kayıt değil, bu bir form). */
+  /**
+   * Yanlış açılmış kaydı sil (yalnız yönetici; onay/ret kararı verilmiş bir kayıt da silinebilir - geçmiş kayıt değil, bu bir form).
+   * Numunenin tezgahta süren (üretimde / duraklatılmış) bir iş emri varsa silinmez: iş emri sahipsiz kalırdı.
+   */
   delete(id) {
     this.get(id);
+    const open = this.planning.db.sampleWorkOrders(id).find((w) => w.status === 'uretimde' || w.status === 'duraklatildi');
+    if (open) {
+      throw new PlanningError(
+        `Bu numune ${open.no} numaralı iş emrinde ${open.status === 'uretimde' ? 'üretimde' : 'duraklatılmış'}: önce iş emrini bitirin ya da iptal edin.`,
+        409, 'sample-in-production',
+      );
+    }
     this.db.prepare('DELETE FROM sample_requests WHERE id = ?').run(Number(id));
     return { ok: true };
   }
+
+  /* ----------------------------------------------------------------------- tezgah basi (numune is emri) */
+
+  /**
+   * "Numune formu başlat…" listesi: kararı bekleyen ve tezgahta süren (üretimde / duraklatılmış) iş emri OLMAYAN
+   * numuneler. `machine` tezgahına atanmış olanlar önce, sonra en yeni; en çok 100 kayıt.
+   * @param {{machine?: string, q?: string}} [f]
+   */
+  openForShop({ machine = '', q = '' } = {}) {
+    const conds = [
+      "s.status = 'bekliyor'",
+      "NOT EXISTS (SELECT 1 FROM work_orders w WHERE w.sample_id = s.id AND w.status IN ('uretimde', 'duraklatildi'))",
+    ];
+    const args = [];
+    if (String(q).trim() !== '') { conds.push("s.search_key LIKE ? ESCAPE '\\'"); args.push(`%${foldTr(q).replace(/[\\%_]/g, (c) => `\\${c}`)}%`); }
+    const rows = this.db.prepare(
+      `SELECT s.* FROM sample_requests s WHERE ${conds.join(' AND ')} ORDER BY CASE WHEN s.machine_id = ? THEN 0 ELSE 1 END, s.id DESC LIMIT 100`,
+    ).all(...args, String(machine)).map(row);
+    return {
+      items: rows.map((s) => {
+        const wo = this.planning.db.sampleWorkOrders(s.id)[0] ?? null;
+        const product = s.stockCode ? this.planning.db.getProduct(foldTr(s.stockCode)) : null;
+        return {
+          id: s.id, code: s.code, customer: s.customer, stockCode: s.stockCode || null, productName: product?.name || null,
+          sampleQty: s.sampleQty, suggestedQty: suggestedQty(s), machineId: s.machineId, woNo: wo?.no ?? null, woStatus: wo?.status ?? null,
+        };
+      }),
+    };
+  }
+
+  /** Numunenin teknik resimleri (ad + içerik özeti): numune iş emrine bağlamak için; dosya kopyalanmaz. */
+  drawingLinks(id) {
+    return this.#drawingsRaw(Number(id)).map(({ name, sha }) => ({ name, sha }));
+  }
+
+  /** Numune iş emri başlatılınca numunenin tezgahı o tezgah olur. */
+  setMachine(id, machineId, { by = null, now = Date.now() } = {}) {
+    this.db.prepare('UPDATE sample_requests SET machine_id = ?, updated_at = ?, updated_by = ? WHERE id = ?').run(machineId, now, by, Number(id));
+  }
+
+  /**
+   * Numune iş emri bitince "üretim miktarı" ve "üretim tarihi" YALNIZ BOŞSA doldurulur (elle girilen ezilmez).
+   * `qty` null ise (hiç sayılamadı) miktar boş kalır. Numune silinmişse sessizce hiçbir şey olmaz.
+   */
+  recordProduction(id, { qty = null, producedOn }, { by = null, now = Date.now() } = {}) {
+    this.db.prepare(
+      `UPDATE sample_requests SET produced_qty = COALESCE(produced_qty, ?), produced_on = COALESCE(produced_on, ?), updated_at = ?, updated_by = ?
+        WHERE id = ? AND (produced_qty IS NULL OR produced_on IS NULL)`,
+    ).run(qty, localMidnight(producedOn), now, by, Number(id));
+  }
+}
+
+/** Başlatma penceresinin önerdiği adet: üretim miktarı, yoksa "numune miktarı" metninin baştaki tam sayısı ("3 adet" -> 3); yoksa null. */
+function suggestedQty(s) {
+  if (s.producedQty > 0) return s.producedQty;
+  const m = /^\s*(\d{1,3}(?:\.\d{3})+|\d+)/.exec(s.sampleQty ?? '');
+  const qty = m ? Number(m[1].replace(/\./g, '')) : 0;
+  return qty >= 1 && qty <= 10_000_000 ? qty : null;
 }
 
 function intOrThrow(value, label) {

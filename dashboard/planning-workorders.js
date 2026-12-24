@@ -13,7 +13,7 @@ import {
 } from './planning-common.js';
 import { openWorkOrderForm } from './planning-wo-form.js';
 import { openProductDialog } from './planning-products.js';
-import { progressHtml, openStartDialog, openFinishDialog, openPauseDialog, openResumeDialog } from './planning-production.js';
+import { progressHtml, openStartDialog, openFinishDialog, openPauseDialog, openResumeDialog, sampleChip } from './planning-production.js';
 import { cratesHtml, openCrateCard, openIssueCard, openCrateIssueDialog } from './planning-card.js';
 import { openMeasureDialog, openMeasureSheet, openMeasurePlanDialog } from './planning-measure.js';
 import { openGkkPicker } from './planning-gkk.js';
@@ -74,7 +74,7 @@ export async function renderWorkOrders(host) {
         const stateClass = w.status === 'iptal' ? ' pl-cancelled' : w.status === 'uretimde' ? ' pl-running' : (w.status === 'planlandi' || w.status === 'duraklatildi') ? ' pl-waiting' : w.status === 'bitti' ? ' pl-done' : '';
         return `<tr class="pl-row${stateClass}" data-no="${no}" tabindex="0">` +
           `<td class="mono"><b>${no}</b></td>` +
-          `<td class="prod-cell"><span class="mono"><b>${escapeHtml(w.stockCode)}</b></span> <span class="prod-name"${truncCell(w.productName)}>${cellText(w.productName)}</span></td><td class="mono trunc"${truncCell(w.custOrderNo)}>${cellText(w.custOrderNo)}</td>` +
+          `<td class="prod-cell">${w.sampleId != null ? `${sampleChip(w)} ` : ''}<span class="mono"><b>${escapeHtml(w.stockCode)}</b></span><span class="prod-name"${truncCell(w.productName)}>${cellText(w.productName)}</span></td><td class="mono trunc"${truncCell(w.custOrderNo)}>${cellText(w.custOrderNo)}</td>` +
           `<td class="mono">${w.machineId ? escapeHtml(w.machineId) : '<span class="is-null" title="Tezgah başlatırken seçilir">atanmadı</span>'}</td><td class="num">${fmtNum(w.targetQty)}</td>` +
           `<td class="num">${w.produced == null ? cellText(null) : `${fmtNum(w.produced)} <small class="hint">%${fmtDec(w.pct ?? 0, 0)}</small>`}</td>` +
           `<td>${dateText(w.dueDate)}</td><td>${woStatusChip(w.status)}</td>` +
@@ -482,11 +482,12 @@ export async function openWorkOrderDialog(no, onChanged = () => {}) {
     const canCancel = w.status === 'planlandi' || w.status === 'uretimde' || w.status === 'duraklatildi';
     const input = (name, label, value, extra = '') => `<label class="fld"><span>${escapeHtml(label)}</span><input name="${name}" value="${escapeHtml(value ?? '')}" autocomplete="off"${dis}${extra}></label>`;
     m.body.innerHTML =
-      `<p class="pl-wohead">${woStatusChip(w.status)} <b class="mono">${escapeHtml(w.no)}</b> · ${escapeHtml(w.stockCode)} ${escapeHtml(w.productName ?? '')} · oluşturan ${escapeHtml(w.createdBy ?? '—')}, ${escapeHtml(dateTimeText(w.createdAt))}</p>` +
+      `<p class="pl-wohead">${woStatusChip(w.status)} ${sampleChip(w)} <b class="mono">${escapeHtml(w.no)}</b> · ${escapeHtml(w.stockCode)} ${escapeHtml(w.productName ?? '')} · oluşturan ${escapeHtml(w.createdBy ?? '—')}, ${escapeHtml(dateTimeText(w.createdAt))}</p>` +
       (ro ? `<p class="notice notice-sim"><b>İptal edildi</b> (${escapeHtml(dateTimeText(w.cancelledAt))}): ${escapeHtml(w.cancelReason ?? '')}</p>` : '') +
-      (w.line ? `<p class="notice"><b>Sipariş:</b> ${escapeHtml(w.customer)} · müşteri sip. no <b class="mono">${escapeHtml(w.custOrderNo || '—')}</b> · evrak ${escapeHtml(w.docNo || '—')} · satır: sipariş ${fmtNum(w.line.qty)}, kalan ${fmtNum(w.line.remaining)}, iş emrinde ${fmtNum(w.line.planned)}, planlanmamış ${fmtNum(w.line.unplanned)}</p>` : '<p class="notice">Siparişsiz iş emri.</p>') +
+      (w.line ? `<p class="notice"><b>Sipariş:</b> ${escapeHtml(w.customer)} · müşteri sip. no <b class="mono">${escapeHtml(w.custOrderNo || '—')}</b> · evrak ${escapeHtml(w.docNo || '—')} · satır: sipariş ${fmtNum(w.line.qty)}, kalan ${fmtNum(w.line.remaining)}, iş emrinde ${fmtNum(w.line.planned)}, planlanmamış ${fmtNum(w.line.unplanned)}</p>` : w.sampleId != null ? `<p class="notice"><b>Numune iş emri</b> · müşteri ${cellText(w.customer)}</p>` : '<p class="notice">Siparişsiz iş emri.</p>') +
       `<p class="hint" data-role="calc">${[w.plannedHours !== null ? `planlanan süre ${fmtDec(w.plannedHours)} saat` : null, w.rawKg !== null ? `hammadde ${fmtDec(w.rawKg)} kg` : null, w.bars !== null ? `${fmtDec(w.bars)} çubuk` : null].filter(Boolean).join(' · ')}</p>` +
-      progressHtml(w) + materialPanelHtml(w) + materialDepotPanelHtml(w) + depotPanelHtml(w) + secondPassHtml(w) + cratesHtml(w) +
+      // numune iş emrinde Mikro depo panelleri (hammadde rezervasyonu, bitmiş ürün akışı) gösterilmez
+      progressHtml(w) + materialPanelHtml(w) + (w.sampleId != null ? '' : materialDepotPanelHtml(w) + depotPanelHtml(w)) + secondPassHtml(w) + cratesHtml(w) +
       '<form autocomplete="off" data-role="form"><div class="fld-grid">' +
       input('targetQty', 'Hedef adet', w.targetQty, ' inputmode="numeric"') +
       `<label class="fld"><span>Termin</span><input name="dueDate" type="date" value="${escapeHtml(isoDate(w.dueDate))}"${dis}></label>` +

@@ -58,7 +58,7 @@ export function materialPanelHtml(w) {
   if (!c || c.qty == null) return '<section class="pl-prog" data-role="material" hidden></section>';
   const fis = c.fis ?? {};
   // Hammadde bolumu bu kurulumda kapaliysa Mikro fisi isaretlenemez: "bekliyor" hep orada kalirdi, bu yuzden o kutu gosterilmez (kg ve cubuk bilgi olarak kalir).
-  const fisTile = sectionClosed('hammadde') ? '' : (
+  const fisTile = sectionClosed('hammadde') || w.sampleId != null ? '' : ( // numune: sarfiyat fisi yok
     `<div class="pl-kpi"><span class="pl-kpi-l">Mikro sarfiyat fişi</span><span class="pl-kpi-v">${fis.status === 'girildi'
       ? `${chip('ok', '✓', 'girildi')} ${fis.docNo ? escapeHtml(fis.docNo) : ''} <small class="hint">${kg(fis.kg)} kg · ${escapeHtml(dateTimeText(fis.at))}</small>`
       : fis.status === 'bekliyor' ? chip('none', '◔', 'bekliyor') : '<span class="is-null">iş emri bitince</span>'}</span></div>`);

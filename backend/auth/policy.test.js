@@ -75,9 +75,11 @@ test('ekran: tezgah basi (fabrika PC\'si) - baslat/bitir/duraklat/devam ettir/te
     ['POST', '/api/planning/work-orders/2026001055/measurements'],
     ['POST', '/api/planning/crates/7/close'], ['POST', '/api/planning/crates/7/void'], ['POST', '/api/planning/crates/7/issue'],
     ['POST', '/api/planning/work-orders/2026001055/second-pass'], ['POST', '/api/planning/second-pass/7/finish'], ['POST', '/api/planning/second-pass/7/cancel'],
+    ['POST', '/api/planning/shop/samples/7/start'],
   ]) S(m, p, 'tezgahbasi', 'write');
+  S('GET', '/api/planning/shop/samples', 'tezgahbasi', 'read');
   for (const [m, p] of [
-    ['GET', '/api/planning/downtime-codes'], ['GET', '/api/planning/shop/overview'], ['GET', '/api/planning/shop/stops'],
+    ['GET', '/api/planning/downtime-codes'], ['GET', '/api/planning/shop/overview'], ['GET', '/api/planning/shop/stops'], ['GET', '/api/planning/shop/setup'],
     ['GET', '/api/planning/crates'], ['GET', '/api/planning/crates/7'], ['GET', '/api/planning/crates/7/sheet'],
     ['GET', '/api/planning/work-orders/2026001055/measurements'], ['GET', '/api/planning/second-pass/7'],
   ]) S(m, p, 'tezgahbasi', 'read');
@@ -167,6 +169,15 @@ test('ekran: GKK kalite kontrol onayi (EYS.FR.006, dijital) - okuma herkese, kay
 });
 
 test('ekran: takim ve pens takip (EYS.LS.026) - okuma/ekleme/duzenleme role\'e; silme ve Excel iceri aktarma kayitsiz -> admin', () => {
+  S('GET', '/api/planning/tool-setups', 'takimesleme', 'read');
+  S('GET', '/api/planning/tool-setups/items', 'takimesleme', 'read');
+  S('GET', '/api/planning/tool-setups/program', 'takimesleme', 'read');
+  S('PUT', '/api/planning/tool-setups/program/tool', 'takimesleme', 'write');
+  S('POST', '/api/planning/tool-setups/program/copy', 'takimesleme', 'write');
+  S('POST', '/api/planning/tool-setups/program/pens', 'takimesleme', 'write');
+  S('DELETE', '/api/planning/tool-setups/program/pens', 'takimesleme', 'write');
+  S('POST', '/api/planning/tool-items/5/holders', 'takimtakip', 'write');
+  S('DELETE', '/api/planning/tool-items/5/holders/7', 'takimtakip', 'write');
   S('GET', '/api/planning/tool-items', 'takimtakip', 'read');
   S('POST', '/api/planning/tool-items', 'takimtakip', 'write');
   S('GET', '/api/planning/tool-items/categories', 'takimtakip', 'read');

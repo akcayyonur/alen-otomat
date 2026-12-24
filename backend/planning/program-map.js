@@ -22,6 +22,12 @@ const CODE_LIKE = /^([A-Z]{2})(\d{3})[-_. ](\d{3})(?:\s*\(\d+\))?$/;
 /** Esleme anahtari: buyuk/kucuk harf ve Turkce harf duyarsiz (tornanin dosya sistemi de buyuk/kucuk duyarsiz). */
 export const programKey = (name) => foldTr(name);
 
+/** Ad stok koduna benziyorsa kodu verir ("SR004-016" → "SR004.016"; Türkçe harf katlanmış), değilse null. */
+export function stockCodeFromProgramName(name) {
+  const m = CODE_LIKE.exec(foldTr(name));
+  return m ? `${m[1]}${m[2]}.${m[3]}` : null;
+}
+
 /**
  * @param {string} programName
  * @param {{productByCodeKey: (key: string) => (object|null), productsByCustomerCode: (code: string) => object[],
@@ -29,9 +35,9 @@ export const programKey = (name) => foldTr(name);
  * @returns {{kind: 'kod'|'musteri-kodu'|'ad'|null, candidates: object[]}}
  */
 export function suggestProducts(programName, lookup) {
-  const m = CODE_LIKE.exec(foldTr(programName));
-  if (m) {
-    const p = lookup.productByCodeKey(`${m[1]}${m[2]}.${m[3]}`);
+  const code = stockCodeFromProgramName(programName);
+  if (code) {
+    const p = lookup.productByCodeKey(code);
     if (p) return { kind: 'kod', candidates: [p] };
   }
   const name = String(programName ?? '').trim();

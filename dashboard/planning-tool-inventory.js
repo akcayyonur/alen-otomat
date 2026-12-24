@@ -9,7 +9,12 @@
  */
 import { escapeHtml } from './format.js';
 import { api, post } from './lib-common.js';
-import { put, del, cellText, fmtNum, debounce, openModal, canWrite, isAdminRole, openListPrint, truncCell } from './planning-common.js';
+import { put, del, cellText, fmtNum, debounce, openModal, openItemPicker, canWrite, isAdminRole, openListPrint, truncCell } from './planning-common.js';
+
+/* backend/planning/tool-inventory.js isInsert/isPens ile AYNI tur ayrimi (yalniz gorunum icin). */
+const foldCategory = (c) => String(c ?? '').trim().toLocaleLowerCase('tr-TR');
+const isInsertCategory = (c) => foldCategory(c) === 'takım ucu';
+const canHold = (item) => !foldCategory(item.category).startsWith('pens') && !isInsertCategory(item.category);
 
 /* ============================================================================================== liste */
 
@@ -97,6 +102,24 @@ export async function openToolDialog(id, categories, onDone = () => {}) {
   const v = (key) => (d ? d[key] : null);
   const txt = (key, label, max, extra = '') => `<label class="fld"><span>${escapeHtml(label)}</span><input name="${key}" value="${escapeHtml(v(key) ?? '')}" maxlength="${max}" autocomplete="off"${editable ? '' : ' readonly'}${extra}></label>`;
 
+  /** Uç kaydında: hangi takımlara bağlı (eşleme ekranında o takım seçilince bu uç en üstte gelir). */
+  function holdersHtml() {
+    if (!d || (!isInsertCategory(d.category) && !d.holders?.length)) return '';
+    return '<div class="dr-box" data-role="holders"><h4 class="sub">Bağlı olduğu takımlar</h4>' +
+      (d.holders?.length
+        ? '<ul class="dr-list">' + d.holders.map((h) => `<li>${escapeHtml(h.category)} · <b>${escapeHtml(h.label)}</b>` +
+          (editable ? ` <button type="button" class="chip-x" data-act="holder-remove" data-holder="${h.id}" aria-label="Bağlantıyı kaldır">×</button>` : '') + '</li>').join('') + '</ul>'
+        : '<p class="hint">Henüz bağlı takım yok. Eşleme ekranında ikisi birlikte seçilince de kendiliğinden bağlanır.</p>') +
+      (editable ? '<button type="button" class="icon-btn icon-btn-sm" data-act="holder-add">Takım ekle…</button>' : '') + '</div>';
+  }
+
+  /** Bağlantı isteği: başarıda kayıt güncel döner. YALNIZ bağlantı kutusu yenilenir: formda henüz kaydedilmemiş yazılar silinmesin. */
+  function changeHolder(request) {
+    const box = () => m.body.querySelector('[data-role="holders"]');
+    request().then((r) => { d = r; box().outerHTML = holdersHtml(); })
+      .catch((e) => { box().insertAdjacentHTML('beforeend', `<p class="notice notice-sim">${escapeHtml(e.message)}</p>`); });
+  }
+
   function draw() {
     m.body.innerHTML =
       (d ? `<p class="pl-wohead"><b>${escapeHtml(d.category)}</b> · ${escapeHtml(d.name)}</p>` : '') +
@@ -106,7 +129,8 @@ export async function openToolDialog(id, categories, onDone = () => {}) {
       txt('qty', 'Stok/Adet', 20, ' placeholder="ör. 5 ya da X"') + txt('criticalQty', 'Kritik stok', 20) +
       '</div>' +
       `<label class="fld"><span>Açıklama</span><textarea name="note" rows="2" maxlength="500"${editable ? '' : ' readonly'}>${escapeHtml(v('note') ?? '')}</textarea></label>` +
-      (error ? `<p class="notice notice-sim">${escapeHtml(error)}</p>` : '') +
+      holdersHtml() +
+      (error ?`<p class="notice notice-sim">${escapeHtml(error)}</p>` : '') +
       '<div class="dt-actions">' +
       (isAdminRole() && d ? '<button type="button" class="icon-btn" data-act="delete">Sil…</button>' : '') +
       '<button type="button" class="icon-btn" data-act="close">Kapat</button>' +
@@ -118,6 +142,20 @@ export async function openToolDialog(id, categories, onDone = () => {}) {
 
   m.body.addEventListener('click', (ev) => {
     if (ev.target.closest('[data-act="close"]')) { m.close(); return; }
+    const remove = ev.target.closest('[data-act="holder-remove"]');
+    if (remove) { changeHolder(() => del(`/api/planning/tool-items/${d.id}/holders/${remove.dataset.holder}`)); return; }
+    if (ev.target.closest('[data-act="holder-add"]')) {
+      openItemPicker({
+        title: 'Takım seç',
+        search: async (q) => {
+          const r = await api(`/api/planning/tool-items?${new URLSearchParams({ q, limit: 2000 })}`);
+          const found = r.items.filter(canHold);
+          return { total: found.length, items: found.slice(0, 40).map((it) => ({ id: it.id, category: it.category, label: [it.brand, it.name, it.code !== it.name ? it.code : null].filter(Boolean).join(' · ') })) };
+        },
+        onPick: (it) => changeHolder(() => post(`/api/planning/tool-items/${d.id}/holders`, { holderId: it.id })),
+      });
+      return;
+    }
     if (ev.target.closest('[data-act="delete"]')) {
       if (!window.confirm(`"${d.name}" silinsin mi? Bu geri alınamaz.`)) return;
       del(`/api/planning/tool-items/${d.id}`).then(() => { onDone(); m.close(); }).catch((e) => { error = e.message; draw(); });

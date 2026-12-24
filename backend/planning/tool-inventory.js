@@ -46,7 +46,30 @@ CREATE TABLE IF NOT EXISTS tool_items (
 );
 CREATE INDEX IF NOT EXISTS idx_tool_items_category ON tool_items (category, name);
 CREATE INDEX IF NOT EXISTS idx_tool_items_search ON tool_items (search_key);
+-- Uc <-> takim baglantisi (takim-uc-pens eslemesi): usta ikisini birlikte secince ogrenilir ya da listede elle eklenir.
+CREATE TABLE IF NOT EXISTS tool_links (
+  holder_id  INTEGER NOT NULL,
+  insert_id  INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  created_by TEXT,
+  PRIMARY KEY (holder_id, insert_id)
+);
 `;
+
+/* Turler kategori metninden: "Pens - …" pens; "Takım Ucu" uc; kalan her sey (tutucu, matkap, freze...) takim. */
+export const isPens = (item) => foldTr(item.category).startsWith('PENS');
+export const isInsert = (item) => foldTr(item.category) === foldTr('Takım Ucu');
+/** Kaydin adi: marka + tanim + (farkliysa) kod. */
+export const itemName = (item) => [item.brand, item.name, item.code && item.code !== item.name ? item.code : null].filter(Boolean).join(' · ');
+
+/**
+ * Eslemede gorunen ad: Takim Takip listesinde kategori takimin TURUDUR ("Matkap", "1,5mm Alin Kanal Basma") ve basa
+ * yazilir; genel kategoriler (uc, tutucu, pens) ve tanimla ayni olan tur tekrarlanmaz.
+ */
+export const itemLabel = (item) => {
+  const generic = isPens(item) || isInsert(item) || foldTr(item.category) === foldTr('Takım Tutucu') || foldTr(item.category) === foldTr(item.name);
+  return generic ? itemName(item) : `${item.category} · ${itemName(item)}`;
+};
 
 const row = (r) => (r == null ? null : {
   id: Number(r.id), category: r.category, name: r.name, brand: r.brand, code: r.code, qty: r.qty, criticalQty: r.critical_qty,
@@ -187,7 +210,31 @@ export class ToolInventory {
   get(id) {
     const r = this.db.prepare('SELECT * FROM tool_items WHERE id = ?').get(Number(id));
     if (!r) throw new PlanningError('Takım/pens kaydı bulunamadı.', 404);
-    return row(r);
+    // `holders`: bu kayit bir uc ise bagli oldugu takimlar (pencerede listelenir).
+    const holders = this.db.prepare(
+      'SELECT i.* FROM tool_links l JOIN tool_items i ON i.id = l.holder_id WHERE l.insert_id = ? ORDER BY i.category, i.name',
+    ).all(Number(id)).map((h) => ({ id: Number(h.id), category: h.category, label: itemName(h) }));
+    return { ...row(r), holders };
+  }
+
+  /** Ucu bir takima baglar (ayni cift ikinci kez eklenmez). */
+  link(holderId, insertId, { by = null, now = Date.now() } = {}) {
+    this.db.prepare('INSERT OR IGNORE INTO tool_links (holder_id, insert_id, created_at, created_by) VALUES (?,?,?,?)')
+      .run(Number(holderId), Number(insertId), now, by);
+  }
+
+  /** "Takım ve Pens Takip"ten elle baglama: takim tarafi pens ya da uc olamaz. */
+  addHolder(insertId, holderId, opts) {
+    const insert = this.get(insertId);
+    const holder = this.get(holderId);
+    if (isPens(insert) || isPens(holder) || isInsert(holder) || insert.id === holder.id) throw new PlanningError('Uç yalnız bir takıma bağlanabilir.');
+    this.link(holder.id, insert.id, opts);
+    return this.get(insert.id);
+  }
+
+  removeHolder(insertId, holderId) {
+    this.db.prepare('DELETE FROM tool_links WHERE insert_id = ? AND holder_id = ?').run(Number(insertId), Number(holderId));
+    return this.get(insertId);
   }
 
   /** Yeni kayıt ekle. Yalnız kategori ve tanım zorunlu. */
@@ -220,6 +267,7 @@ export class ToolInventory {
   /** Yanlış açılmış kaydı sil. Yalnız yönetici (kayıtsız uç → admin). */
   delete(id) {
     this.get(id);
+    this.db.prepare('DELETE FROM tool_links WHERE holder_id = ? OR insert_id = ?').run(Number(id), Number(id));
     this.db.prepare('DELETE FROM tool_items WHERE id = ?').run(Number(id));
     return { ok: true };
   }

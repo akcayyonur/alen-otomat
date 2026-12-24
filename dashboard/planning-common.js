@@ -176,6 +176,47 @@ export function printModal() {
   window.print();
 }
 
+/**
+ * Takım/uç/pens "yazınca seç" penceresi: arama kutusu + tıklanabilir sonuçlar. `search(q)` -> {total, items:
+ * [{id, category, label, linked?}]}; seçince pencere kapanır ve `onPick(item)` çağrılır.
+ */
+export function openItemPicker({ title, hint = '', search, onPick }) {
+  const m = openModal({ title, wide: true });
+  m.body.innerHTML =
+    `<input type="search" class="pl-search pick-q" placeholder="Yazın: kategori, marka, kod ya da tanım…" aria-label="Ara">` +
+    (hint ? `<p class="hint">${escapeHtml(hint)}</p>` : '') +
+    '<p class="hint-meta" data-role="count"></p><div class="pick-list" data-role="list"></div>';
+  const input = m.body.querySelector('input');
+  const count = m.body.querySelector('[data-role="count"]');
+  const list = m.body.querySelector('[data-role="list"]');
+  let items = [];
+  let seq = 0;
+  async function load() {
+    const mine = ++seq;
+    try {
+      const r = await search(input.value.trim());
+      if (mine !== seq) return;
+      items = r.items;
+      count.textContent = r.total === 0 ? 'Eşleşen kayıt yok. Listede yoksa önce "Takım ve Pens Takip"e ekleyin.' : r.total > items.length ? `${r.total} kayıttan ilk ${items.length}; daraltmak için yazın.` : `${r.total} kayıt`;
+      list.innerHTML = items.map((it, i) =>
+        `<button type="button" class="pick-row" data-i="${i}"><span class="pick-cat">${escapeHtml(it.category)}</span><span class="pick-label">${escapeHtml(it.label)}</span>` +
+        `${it.linked ? chip('ok', '✓', 'bu takıma bağlı') : ''}</button>`).join('');
+    } catch (err) {
+      if (mine === seq) count.textContent = `Alınamadı: ${err.message}`;
+    }
+  }
+  input.addEventListener('input', debounce(load, 200));
+  list.addEventListener('click', (ev) => {
+    const b = ev.target.closest('.pick-row');
+    if (!b) return;
+    m.close();
+    onPick(items[Number(b.dataset.i)]);
+  });
+  input.focus();
+  load();
+  return m;
+}
+
 /** Bayt -> "123 KB" / "1,2 MB". */
 export const sizeText = (bytes) => (bytes == null ? '' : bytes < 1048576 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1048576).toFixed(1).replace('.', ',')} MB`);
 

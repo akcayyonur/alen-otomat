@@ -397,7 +397,7 @@ test('shopOverview: duraklatilan is emri "paused" alaninda gorunur, tezgah "acti
 
   const m = p.shopOverview({ now: day(8, 5) }).machines.find((x) => x.id === 'CNC-01');
   assert.equal(m.active, null, 'tezgah artik serbest');
-  assert.deepEqual(m.paused, { no: a.no, stockCode: 'SR001.013', productName: 'TEST SOMUN A', targetQty: 100, produced: 25, pct: 25, pausedAt: day(8), pauseReason: 'acil' });
+  assert.deepEqual(m.paused, { no: a.no, stockCode: 'SR001.013', productName: 'TEST SOMUN A', targetQty: 100, produced: 25, pct: 25, pausedAt: day(8), pauseReason: 'acil', sampleId: null, sampleCode: null, customer: '' });
 });
 
 test('elle bitirme: hic baslatilmamis eski is emri GERIYE DONUK bitirilir (adet elle, telemetriden SAYILMAZ); geri alinca PLANLANDI\'ya doner, UretIMDE\'ye degil', () => {

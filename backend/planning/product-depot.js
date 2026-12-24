@@ -80,6 +80,9 @@
  * Üretimdeyken karantinaya (Hurda Girişi) düşen kısım burada da `pendingQuarantine` ile dışarıda bırakılır — AYNI
  * "iki kez sayılmasın" kuralı `sendFinishTransfer`'la paylaşılır.
  *
+ * NUMUNE İŞ EMRİ (`isSampleOrder`): bu modülün HİÇBİR yolu Mikro'ya yazmaz. Günlük sweep sessizce atlar, elle
+ * çağrılan gönderimler 409 `sample-order` verir (hiçbir kayıt açılmadan); `#send` ayrıca son kapı olarak denetler.
+ *
  * PAKETLEME ↔ GÜNLÜK SWEEP ETKİLEŞİMİ (2026-12-15, kullanıcının "paketleme de buna bağlı mı" sorusuyla netleşti):
  * `sendPackingTransfer` (yukarıda) STATÜDEN BAĞIMSIZ her zaman çalışır, bu yüzden günlük sweep'in getirdiği ek
  * esneklikten (iş emri bitmeden de Geçici'de stok birikmesi) OTOMATİK yararlanır — AYRI bir kod gerekmedi, ikisi
@@ -130,6 +133,14 @@ export const GECICI_DEPO_NO = 2;
 /** `settings` tablosundaki anahtar: günlük sweep'in bir kerelik, kalıcı başlangıç cutoff'u (bkz. dosya başı "SWEEP
  * BAŞLANGIÇ CUTOFF'U"). Dışa aktarılır, yalnız testler doğrudan `planning.db.setSetting`/`getSetting` ile okur/seeder. */
 export const SWEEP_CUTOFF_KEY = 'productDepot.sweepCutoffMs';
+
+/**
+ * NUMUNE İŞ EMRİ mi (`work_orders.sample_id` dolu)? Atölyede normal iş emri gibi yürür ama Mikro'ya ASLA hiçbir şey
+ * yazmaz (bitmiş ürün, karantina ve hammadde depoları bu tek tanımı kullanır).
+ */
+export const isSampleOrder = (w) => w?.sampleId != null;
+
+export const SAMPLE_ORDER_MESSAGE = 'Numune iş emri Mikro\'ya yazılmaz: depo hareketi gönderilemez.';
 
 /**
  * Verilen anın İÇİNDE bulunduğu üretim gününün BAŞLANGIÇ anı (07:00 sınırı) — `sendDailyTransfer`'ın üst sınırı
@@ -265,16 +276,19 @@ export class ProductDepot {
    */
   statusFor(woNo, { now = Date.now() } = {}) {
     const { w, packedTotal } = this.#load(woNo);
+    const sample = isSampleOrder(w);
     const produced = this.#liveProduced(w, now);
     const girisSent = this.#girisSentTotal(w.no);
     const paketlemeSent = this.#sentTotal(w.no, 'paketleme');
     const temizleSent = this.#sentTotal(w.no, 'temizle');
-    const remaining = Math.max(0, girisSent - paketlemeSent - temizleSent);
+    // Numune is emrinde Mikro'ya gonderilecek/temizlenecek HICBIR SEY yoktur: bekleyen miktarlar hep 0.
+    const remaining = sample ? 0 : Math.max(0, girisSent - paketlemeSent - temizleSent);
     // Karantinada (tashih sonucu belirlenmemis) bekleyen kisim: "Gecici depoya aktar"ilabilir toplamdan ayri
     // raporlanir (bkz. quarantine-depot.js); iki kez sayilmaz, pending hesabindan dusulur.
     const pendingQuarantine = this.planning.quarantineDepot.pendingQtyForWorkOrder(w.no);
     return {
       stockCode: w.stockCode,
+      sample,
       configured: this.planning.mikroStock.configured(),
       writeEnabled: this.planning.mikroStock.writeEnabled(),
       // MIKRO_WRITE_ENABLED'dan AYRI kapı: bu modüle özel, "fabrika PC'si/paketleme sahada kuruluncaya kadar kapalı" (bkz. dosya başı).
@@ -282,8 +296,8 @@ export class ProductDepot {
       // Paketleme sevki (Geçici->Merkez) için ayrı, varsayılan KAPALI kapı (bkz. constructor).
       packingTransferEnabled: this.packingTransferEnabled(),
       // history: 'bitis' + 'gunluk' BIRLESIK (ikisi de Gecici'ye GIRIS; usta/admin icin tek bir "aktarim" akisidir).
-      bitis: { history: this.#girisHistory(w.no), produced, sent: girisSent, pendingQuarantine, pending: w.status === 'bitti' ? Math.max(0, produced - pendingQuarantine - girisSent) : 0 },
-      paketleme: { history: this.#history(w.no, 'paketleme'), packedTotal, sent: paketlemeSent, pending: Math.max(0, packedTotal - paketlemeSent) },
+      bitis: { history: this.#girisHistory(w.no), produced, sent: girisSent, pendingQuarantine, pending: !sample && w.status === 'bitti' ? Math.max(0, produced - pendingQuarantine - girisSent) : 0 },
+      paketleme: { history: this.#history(w.no, 'paketleme'), packedTotal, sent: paketlemeSent, pending: sample ? 0 : Math.max(0, packedTotal - paketlemeSent) },
       // "remaining": Gecici'de bu is emrinden kalan, hic Merkez'e donmemis adet (= paketlenmeyecek fark); yalniz is emri
       // bittiyse ve hala temizlenmemis bir sey varsa elle temizlenebilir (bkz. clearRemaining, dosya basindaki not).
       temizle: { history: this.#history(w.no, 'temizle'), sent: temizleSent, remaining, canClear: w.status === 'bitti' && remaining > 0 },
@@ -297,6 +311,7 @@ export class ProductDepot {
    */
   async sendFinishTransfer(woNo, { by = null, now = Date.now() } = {}) {
     const { w } = this.#load(woNo);
+    this.#requireNotSample(w);
     if (w.status !== 'bitti') throw new PlanningError('Yalnız biten iş emri için Geçici depoya aktarılabilir.', 409, 'bad-status');
     const produced = w.result?.produced ?? 0;
     // Karantinada (henuz tashih sonucu belirlenmemis) bekleyen kisim Gecici'ye "dogmaz" - ayri bir TRANSFER'le
@@ -345,6 +360,7 @@ export class ProductDepot {
    */
   async sendDailyTransfer(woNo, { by = 'otomatik', now = Date.now(), cutoffMs = null } = {}) {
     const { w } = this.#load(woNo);
+    if (isSampleOrder(w)) return null;
     if (!['uretimde', 'duraklatildi'].includes(w.status) || w.startedAt == null) return null;
     const fromMs = cutoffMs != null ? Math.max(w.startedAt, cutoffMs) : w.startedAt;
     const lastSentAt = this.#lastGirisSentAt(w.no);
@@ -374,7 +390,7 @@ export class ProductDepot {
   async sweepDailyTransfers({ by = 'otomatik', now = Date.now() } = {}) {
     if (!this.enabled()) return { attempted: 0 };
     const cutoffMs = this.#sweepCutoffMs(now);
-    const list = this.planning.db.listActiveWorkOrders();
+    const list = this.planning.db.listActiveWorkOrders().filter((w) => !isSampleOrder(w));
     await Promise.allSettled(list.map((w) => this.sendDailyTransfer(w.no, { by, now, cutoffMs }).catch(() => {})));
     return { attempted: list.length };
   }
@@ -398,8 +414,9 @@ export class ProductDepot {
    * "bekleyen kısmi delta" takibi GEREKMEZ, `#sentTotal('paketleme')` zaten yalnız GERÇEKTEN gönderileni sayar.
    */
   async sendPackingTransfer(woNo, { by = null, now = Date.now() } = {}) {
-    this.#requirePackingTransfer();
     const { w, packedTotal } = this.#load(woNo);
+    this.#requireNotSample(w);
+    this.#requirePackingTransfer();
     const naiveQty = packedTotal - this.#sentTotal(w.no, 'paketleme');
     if (naiveQty <= 0) {
       throw new PlanningError(packedTotal === 0 ? 'Henüz paketlenmiş adet yok.' : 'Son paketleme bu iş emri için zaten Merkez depoya sevk edildi.', 409, 'nothing-to-send');
@@ -429,8 +446,9 @@ export class ProductDepot {
   async clearRemaining(woNo, { by = null, now = Date.now() } = {}) {
     // "Paketlenmeyen fark" yalnız paketleme sevki açıkken anlamlıdır: kapalıyken paketlenen adetler de Geçici'de DURUR
     // ve "kalan" hepsini kapsar - temizlemek paketlenmiş ürünü de düşerdi.
-    this.#requirePackingTransfer();
     const { w } = this.#load(woNo);
+    this.#requireNotSample(w);
+    this.#requirePackingTransfer();
     if (w.status !== 'bitti') throw new PlanningError('Yalnız biten iş emrinde Geçici depoda kalan fark temizlenebilir.', 409, 'bad-status');
     // `statusFor`'un zaten hesapladigi (Math.max(0,...) ile guardli) ayni degeri yeniden kullan - burada ayrica,
     // guardsiz bir formulle tekrar hesaplanirsa iki kopya zamanla birbirinden sapabilir (2026-11-10, kod
@@ -444,6 +462,10 @@ export class ProductDepot {
     });
   }
 
+  #requireNotSample(w) {
+    if (isSampleOrder(w)) throw new PlanningError(SAMPLE_ORDER_MESSAGE, 409, 'sample-order');
+  }
+
   #requirePackingTransfer() {
     if (!this.packingTransferEnabled()) {
       throw new PlanningError(
@@ -454,6 +476,7 @@ export class ProductDepot {
   }
 
   async #send({ woNo, kind, stockCode, qty, fromDepot, toDepot, preview, eventType, eventNote = null, by, now }) {
+    this.#requireNotSample(this.planning.db.getWorkOrder(woNo)); // son kapi: yeni bir gonderim yolu eklense de numune gecemez
     if (!this.enabled()) {
       throw new PlanningError(
         'Bitmiş ürün depo akışı (Geçici↔Merkez) şu an kapalı: fabrika PC\'si/paketleme sahada kurulana kadar devre dışı bırakıldı.',

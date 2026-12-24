@@ -32,11 +32,14 @@
  * BİLİNEN SINIR: hedef adet ya da hammadde kodu sonradan (hâlâ 'planlandı' iken) DÜŞÜRÜLÜRSE kalan fazlalık
  * otomatik geri alınmaz (yalnız ARTARSA "Yeniden dene" ile tamamlanabilir) — admin elle Hammadde ekranından düzeltir.
  *
+ * NUMUNE İŞ EMRİ (`isSampleOrder`): Mikro'ya ASLA yazılmaz — açılışta ayırma ve iptalde geri alma hiçbir şey
+ * yapmaz, elle "Yeniden dene" 409 `sample-order` verir.
+ *
  * GERÇEK Mikro'ya karşı HENÜZ DENENMEDİ (yalnız sentetik istemciyle test edildi) — ilk gerçek deneme yönetici ile
  * birlikte, `MIKRO_WRITE_ENABLED` kapalı kaldığı sürece risksiz.
  */
 import { PlanningError } from './errors.js';
-import { MERKEZ_DEPO_NO } from './product-depot.js';
+import { MERKEZ_DEPO_NO, SAMPLE_ORDER_MESSAGE, isSampleOrder } from './product-depot.js';
 
 /** REZERV HAMMADDE (gerçek, SqlVeriOkuV2 ile salt okuma doğrulandı, CLAUDE.md "G aşaması"): dep_no=4. */
 export const REZERV_DEPO_NO = 4;
@@ -97,6 +100,7 @@ export class MaterialDepot {
   statusFor(woNo) {
     const history = this.#history(woNo);
     return {
+      sample: isSampleOrder(this.planning.db.getWorkOrder(String(woNo))),
       configured: this.planning.mikroStock.configured(),
       writeEnabled: this.planning.mikroStock.writeEnabled(),
       history,
@@ -113,6 +117,7 @@ export class MaterialDepot {
    * @param {{no: string, material?: string|null, usedMaterial?: string|null, grossKg?: number|null, targetQty: number}} w ham iş emri satırı
    */
   async reserveOnCreate(w, { by = null, now = Date.now() } = {}) {
+    if (isSampleOrder(w)) return null;
     const material = w.usedMaterial ?? w.material;
     if (!material || w.grossKg == null || w.grossKg <= 0) return null;
     const kg = round(w.targetQty * w.grossKg, 3);
@@ -128,6 +133,7 @@ export class MaterialDepot {
   async retry(woNo, { by = null, now = Date.now() } = {}) {
     const w = this.planning.db.getWorkOrder(String(woNo));
     if (!w) throw new PlanningError(`İş emri bulunamadı: ${woNo}`, 404);
+    if (isSampleOrder(w)) throw new PlanningError(SAMPLE_ORDER_MESSAGE, 409, 'sample-order');
     if (w.status !== 'planlandi' && w.status !== 'uretimde') throw new PlanningError('Bu iş emri için hammadde rezervasyonu artık geçerli değil.', 409, 'bad-status');
     const material = w.usedMaterial ?? w.material;
     if (!material || w.grossKg == null || w.grossKg <= 0) throw new PlanningError('Hammadde kodu ya da brüt ağırlık eksik: rezervasyon hesaplanamıyor.', 409, 'no-material');
@@ -148,7 +154,7 @@ export class MaterialDepot {
    */
   async releaseOnCancel(woNo, { by = null, now = Date.now() } = {}) {
     const w = this.planning.db.getWorkOrder(String(woNo));
-    if (!w) return null;
+    if (!w || isSampleOrder(w)) return null;
     const kg = this.#sentKg(woNo);
     if (!(kg > 0)) return null;
     const material = w.usedMaterial ?? w.material;
@@ -161,6 +167,7 @@ export class MaterialDepot {
   }
 
   async #send({ woNo, kind, stockCode, kg, fromDepot, toDepot, preview, eventType, by, now }) {
+    if (isSampleOrder(this.planning.db.getWorkOrder(woNo))) throw new PlanningError(SAMPLE_ORDER_MESSAGE, 409, 'sample-order'); // son kapi
     if (!preview.writeEnabled) {
       throw new PlanningError('Mikro yazma şu an kapalı (inceleme/onay aşaması ya da ağ dışı): yönetici ile birlikte doğrulanıp MIKRO_WRITE_ENABLED açılmadan hiçbir şey Mikro\'ya gönderilmez.', 409, 'mikro-write-disabled');
     }

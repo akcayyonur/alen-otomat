@@ -9,13 +9,14 @@
  */
 import { escapeHtml, stateOf } from './format.js';
 import { api, post } from './lib-common.js';
-import { del, cellText, fmtNum, fmtDec, openModal, chip, debounce, rememberedPerson, rememberPerson, canWrite, isAdminRole, sectionClosed, truncCell } from './planning-common.js';
-import { openStartDialog, openFinishDialog, openEditFieldsDialog, openPauseDialog, openResumeDialog } from './planning-production.js';
+import { del, cellText, fmtNum, fmtDec, openModal, chip, debounce, rememberedPerson, rememberPerson, canWrite, isAdminRole, sectionClosed, truncCell, woStatusChip, DASH } from './planning-common.js';
+import { openStartDialog, openFinishDialog, openEditFieldsDialog, openPauseDialog, openResumeDialog, openSampleStartDialog, sampleChip } from './planning-production.js';
 import { openCrateCard, openIssueCard } from './planning-card.js';
 import { openMeasureDialog, openMeasureReport } from './planning-measure.js';
 import { openWorkOrderForm } from './planning-wo-form.js';
 import { createFirstApproval } from './planning-approvals.js';
 import { handleSecondPassAction } from './planning-second-pass.js';
+import { openShopSetup } from './planning-setup-card.js';
 
 const REFRESH_MS = 10_000;
 const pad = (n) => String(n).padStart(2, '0');
@@ -55,6 +56,14 @@ export async function renderShop(host) {
       ` · İlk onay: ${approval}${a.material ? ` · hammadde <span class="mono">${escapeHtml(a.material)}</span>` : ''}</p>`;
   }
 
+  /** Takım-uç-pens "Ayar bilgisi" düğmesi: çalışan programla ya da iş emrinin ürün koduyla. */
+  const setupBtn = (attr, value, label = 'Ayar bilgisi') => (value
+    ? `<button type="button" class="icon-btn shop-btn" data-act="setup" data-${attr}="${escapeHtml(value)}" title="Bu programda hangi yuvaya hangi takım, uç ve pens takılır">${label}</button>`
+    : ''); // ürün kodu olmayan numune iş emrinde aranacak bir şey yok
+
+  /** Numune iş emri satırı: "Numune S000001" rozeti + müşteri; normal iş emrinde boş. */
+  const sampleLine = (x) => (x.sampleId == null ? '' : `<p class="shop-sample">${sampleChip(x)}${x.customer ? ` <b>${escapeHtml(x.customer)}</b>` : ''}</p>`);
+
   /** Üretimdeki iş emrinin kart satırı: basılan kart sayısı, son kart ve "Ürün tanıtım kartı bas". */
   function cardBlock(a) {
     const c = a.cards ?? { count: 0, last: null };
@@ -67,11 +76,11 @@ export async function renderShop(host) {
     const formBtn = `<button type="button" class="icon-btn shop-btn" data-act="wo-form" data-no="${escapeHtml(a.no)}" title="İş emri formu ve teknik resimler">İş emri formu</button>`;
     if (readOnly) {
       return `<div class="shop-crate"><p class="hint">${info}</p><p class="hint">${msInfo}</p>` +
-        `<div class="shop-actions">${formBtn}<button type="button" class="icon-btn shop-btn" data-act="measure-report" data-no="${escapeHtml(a.no)}">Ölçü raporu</button>` +
+        `<div class="shop-actions">${formBtn}${setupBtn('stock', a.stockCode)}<button type="button" class="icon-btn shop-btn" data-act="measure-report" data-no="${escapeHtml(a.no)}">Ölçü raporu</button>` +
         `${c.last ? `<button type="button" class="icon-btn shop-btn" data-act="crate-card" data-id="${c.last.id}">Son kartı göster</button>` : ''}</div></div>`;
     }
     return `<div class="shop-crate"><p class="hint">${info}${legacy}</p><p class="hint">${msInfo}</p>` +
-      `<div class="shop-actions">${formBtn}<button type="button" class="icon-btn shop-btn" data-act="measure" data-no="${escapeHtml(a.no)}">Ölçü kontrolü</button>` +
+      `<div class="shop-actions">${formBtn}${setupBtn('stock', a.stockCode)}<button type="button" class="icon-btn shop-btn" data-act="measure" data-no="${escapeHtml(a.no)}">Ölçü kontrolü</button>` +
       `<button type="button" class="icon-btn shop-btn" data-act="measure-report" data-no="${escapeHtml(a.no)}">Ölçü raporu</button>` +
       `<button type="button" class="icon-btn shop-btn btn-primary" data-act="card-issue" data-no="${escapeHtml(a.no)}">Ürün tanıtım kartı bas</button>` +
       `${c.last ? `<button type="button" class="icon-btn shop-btn" data-act="crate-card" data-id="${c.last.id}">Son kartı yeniden yazdır</button>` : ''}</div></div>`;
@@ -90,7 +99,8 @@ export async function renderShop(host) {
       : p.ambiguous.length ? `Ürün belirsiz: birden çok ürün bu koda uyuyor (${escapeHtml(p.ambiguous.join(', '))}); Program eşleme sekmesinden eşleyin.`
       : 'Ürün tanınmadı: Program eşleme sekmesinden eşleyin.';
     const mismatch = p.mismatch ? ` ${chip('bad', '▲', 'program başka ürüne ait')} <span class="hint">bağlı iş emri ${escapeHtml(p.mismatch.woStockCode)}</span>` : '';
-    return `<div class="shop-program"><p><span aria-hidden="true">▶</span> Çalışan program: <b class="mono">${escapeHtml(p.name)}</b>${sub}${since}${parts}</p><p class="hint">${product}${mismatch}</p></div>`;
+    return `<div class="shop-program"><p><span aria-hidden="true">▶</span> Çalışan program: <b class="mono">${escapeHtml(p.name)}</b>${sub}${since}${parts}</p><p class="hint">${product}${mismatch}</p>` +
+      `<div class="shop-actions">${setupBtn('program', p.name)}</div></div>`;
   }
 
   /** İş emri bağlı değilken: çalışan programa uyan bekleyen iş emirleri; "İş emrini bağla" sayımı programın başladığı andan başlatır. */
@@ -101,7 +111,7 @@ export async function renderShop(host) {
     return '<p class="hint">Bu programa uyan bekleyen iş emirleri:</p><ul class="shop-planned">' + w.map((x) =>
       `<li><span><b class="mono">${escapeHtml(x.no)}</b> · <span class="mono">${escapeHtml(x.stockCode)}</span> · hedef ${fmtNum(x.targetQty)}` +
       `${x.machineId && x.machineId !== m.id ? ` · <span class="hint">${escapeHtml(x.machineId)} için planlı</span>` : ''}<br><span class="shop-prod">${cellText(x.productName)}</span></span>` +
-      `<span class="shop-li-actions"><button type="button" class="icon-btn shop-btn" data-act="wo-form" data-no="${escapeHtml(x.no)}" title="İş emri formu ve teknik resimler">Form</button>` +
+      `<span class="shop-li-actions">${setupBtn('stock', x.stockCode, 'Ayar')}<button type="button" class="icon-btn shop-btn" data-act="wo-form" data-no="${escapeHtml(x.no)}" title="İş emri formu ve teknik resimler">Form</button>` +
       (readOnly ? '' : `<button type="button" class="icon-btn shop-btn btn-primary" data-act="bind" data-no="${escapeHtml(x.no)}"${start ? ` data-start="${start}"` : ''} data-program="${escapeHtml(m.program.name)}" title="Üretim sayımı programın başladığı andan itibaren (en fazla 72 saat geriye) yapılır">İş emrini bağla</button>`) + '</span></li>').join('') + '</ul>';
   }
 
@@ -135,7 +145,8 @@ export async function renderShop(host) {
       const a = m.active;
       const over = a.produced > a.targetQty;
       body =
-        `<p class="shop-wo"><b class="mono">${escapeHtml(a.no)}</b> · <span class="mono">${escapeHtml(a.stockCode)}</span><br><span class="shop-prod">${cellText(a.productName)}</span></p>` +
+        sampleLine(a) +
+        `<p class="shop-wo"><b class="mono">${escapeHtml(a.no)}</b> · <span class="mono">${cellText(a.stockCode)}</span><br><span class="shop-prod">${cellText(a.productName)}</span></p>` +
         `<div class="pl-meter" role="img" aria-label="${fmtNum(a.produced)} / ${fmtNum(a.targetQty)} adet"><span class="${over ? 'is-over' : ''}" style="width:${Math.min(100, a.pct ?? 0)}%"></span></div>` +
         `<p class="pl-meter-t"><b>${fmtNum(a.produced)} / ${fmtNum(a.targetQty)} adet</b> · %${fmtDec(a.pct ?? 0, 0)}${a.remaining > 0 ? ` · kalan ${fmtNum(a.remaining)}` : ''}</p>` +
         // termin durumu IKI AYRI hal, birbirini DISLAR: "gecti" (kirmizi, termin tarihi coktan gecmis - eta hesaplanamasa bile) daha agir, "riskli" (turuncu, henuz gecmedi ama mevcut hizla +1 gun asilacak)
@@ -146,7 +157,7 @@ export async function renderShop(host) {
           `<button type="button" class="icon-btn shop-btn" data-act="approval-new" data-no="${escapeHtml(a.no)}" title="İlk parça ölçülüp onaylanınca sıradaki ilk onay numarasını verir">İlk onay numarası al</button>` +
           (isAdminRole() ? `<button type="button" class="icon-btn shop-btn" data-act="reassign" data-no="${escapeHtml(a.no)}" data-machine="${escapeHtml(m.id)}" title="Yanlışlıkla bu tezgaha bağlanmışsa doğru tezgaha taşır (yalnız yönetici)">Tezgahı düzelt…</button>` : '') +
           `<button type="button" class="icon-btn shop-btn" data-act="pause" data-no="${escapeHtml(a.no)}" title="Acil bir siparis icin tezgahi serbest birakir; adet duraklama anina kadar dondurulur">Duraklat…</button>` +
-          `<button type="button" class="icon-btn shop-btn btn-primary" data-act="finish" data-no="${escapeHtml(a.no)}">İş emrini bitir</button></div>`);
+          `<button type="button" class="icon-btn shop-btn btn-primary" data-act="finish" data-no="${escapeHtml(a.no)}">${a.sampleId != null ? 'Numuneyi bitir' : 'İş emrini bitir'}</button></div>`);
     } else {
       const running = m.program?.state === 'calisiyor';
       const shown = new Set((m.program?.waiting ?? []).map((x) => x.no));
@@ -156,14 +167,14 @@ export async function renderShop(host) {
         // Duraklatilmis (ara verilmis) bir is emri varsa - tezgah SERBEST olsa bile (baska is emri bekliyor/baslatilabilir
         // olsa bile) - bu BAGIMSIZ olarak gosterilir: tezgah ayni anda hem bos/baska ise acik hem duraklamis bir isi bekliyor olabilir.
         (m.paused
-          ? `<div class="shop-crate"><p class="hint">${chip('warn', '⏸', 'duraklatıldı')} <b class="mono">${escapeHtml(m.paused.no)}</b> · <b>${fmtNum(m.paused.produced)}</b> / ${fmtNum(m.paused.targetQty)} adet` +
+          ? `<div class="shop-crate">${sampleLine(m.paused)}<p class="hint">${chip('warn', '⏸', 'duraklatıldı')} <b class="mono">${escapeHtml(m.paused.no)}</b> · <b>${fmtNum(m.paused.produced)}</b> / ${fmtNum(m.paused.targetQty)} adet` +
             `${m.paused.pausedAt ? ` · ${escapeHtml(when(m.paused.pausedAt))}'den beri` : ''}${m.paused.pauseReason ? ` · ${escapeHtml(m.paused.pauseReason)}` : ''}</p>` +
             (readOnly ? '' : `<div class="shop-actions"><button type="button" class="icon-btn shop-btn btn-primary" data-act="resume" data-no="${escapeHtml(m.paused.no)}">Devam ettir…</button></div>`) + '</div>'
           : '') +
         waitingBlock(m) +
         // Son kasa iş emri bittikten sonra da dolabilir: son 24 saatte biten iş emri için kart basılabilir.
         (m.finished
-          ? `<div class="shop-crate"><p class="hint">Son biten iş emri: <b class="mono">${escapeHtml(m.finished.no)}</b> · <span class="mono">${escapeHtml(m.finished.stockCode)}</span> (${escapeHtml(when(m.finished.finishedAt))})</p>` +
+          ? `<div class="shop-crate">${sampleLine(m.finished)}<p class="hint">Son biten iş emri: <b class="mono">${escapeHtml(m.finished.no)}</b> · <span class="mono">${cellText(m.finished.stockCode)}</span> (${escapeHtml(when(m.finished.finishedAt))})</p>` +
             `<div class="shop-actions"><button type="button" class="icon-btn shop-btn" data-act="wo-form" data-no="${escapeHtml(m.finished.no)}">İş emri formu</button>` +
             (readOnly ? '' : `<button type="button" class="icon-btn shop-btn" data-act="card-issue" data-no="${escapeHtml(m.finished.no)}">Ürün tanıtım kartı bas</button>`) + '</div>' +
             secondPassBlock(m.finished) + '</div>'
@@ -171,10 +182,11 @@ export async function renderShop(host) {
         (planned.length
           ? `<ul class="shop-planned">${planned.slice(0, 3).map((w) =>
             `<li><span><b class="mono">${escapeHtml(w.no)}</b> · <span class="mono">${escapeHtml(w.stockCode)}</span> · hedef ${fmtNum(w.targetQty)}<br><span class="shop-prod">${cellText(w.productName)}</span></span>` +
-            `<span class="shop-li-actions"><button type="button" class="icon-btn shop-btn" data-act="wo-form" data-no="${escapeHtml(w.no)}" title="İş emri formu ve teknik resimler">Form</button>` +
+            `<span class="shop-li-actions">${setupBtn('stock', w.stockCode, 'Ayar')}<button type="button" class="icon-btn shop-btn" data-act="wo-form" data-no="${escapeHtml(w.no)}" title="İş emri formu ve teknik resimler">Form</button>` +
             (readOnly ? '' : `<button type="button" class="icon-btn shop-btn btn-primary" data-act="start" data-no="${escapeHtml(w.no)}">Başlat</button>`) + '</span></li>').join('')}</ul>`
           : (shown.size > 0 ? '' : '<p class="hint">Bu tezgaha atanmış bekleyen iş emri yok.</p>')) +
-        (readOnly ? '' : `<div class="shop-actions"><button type="button" class="icon-btn shop-btn" data-act="pick">Başka iş emri başlat…</button></div>`);
+        (readOnly ? '' : '<div class="shop-actions"><button type="button" class="icon-btn shop-btn" data-act="pick">Başka iş emri başlat…</button></div>' +
+          '<div class="shop-actions"><button type="button" class="icon-btn shop-btn" data-act="pick-sample">Numune formu başlat…</button></div>');
     }
     const s = m.stops;
     const stopBtn = s.pending > 0
@@ -222,6 +234,8 @@ export async function renderShop(host) {
     else if (act === 'resume') openResumeDialog(btn.dataset.no, refresh);
     else if (act === 'edit-wo') openEditFieldsDialog(btn.dataset.no, refresh);
     else if (act === 'pick') openPicker(machine, refresh);
+    else if (act === 'pick-sample') openSamplePicker(machine, data.machines.find((x) => x.id === machine)?.name ?? '', refresh);
+    else if (act === 'setup') openShopSetup({ machineId: machine, program: btn.dataset.program, stockCode: btn.dataset.stock });
     else if (act === 'stops') openStopsDialog(machine, data.machines.find((x) => x.id === machine)?.name ?? machine, refresh, { readOnly });
     else if (act === 'card-issue') openIssueCard(btn.dataset.no, refresh);
     else if (act === 'measure') openMeasureDialog(btn.dataset.no, refresh);
@@ -292,7 +306,8 @@ function openPicker(machineId, onDone) {
     const my = ++seq;
     const q = m.body.querySelector('[data-role="q"]').value.trim();
     try {
-      const r = await api(`/api/planning/work-orders?${new URLSearchParams({ status: 'planlandi', q, limit: 50 })}`);
+      // samples=0: numune iş emirleri buradan seçilmez, yalnız "Numune formu başlat…" ile
+      const r = await api(`/api/planning/work-orders?${new URLSearchParams({ status: 'planlandi', q, limit: 50, samples: 0 })}`);
       if (my !== seq) return;
       list.innerHTML = r.items.length === 0 ? '<p class="empty">Bekleyen iş emri yok.</p>' :
         '<table class="tbl tbl-pl"><thead><tr><th>İş emri no</th><th>Ürün kodu</th><th>Ürün adı</th><th>Müşteri kodu</th><th class="num">Hedef</th><th>Tezgah</th></tr></thead><tbody>' + r.items.map((w) =>
@@ -313,6 +328,59 @@ function openPicker(machineId, onDone) {
   };
   list.addEventListener('click', pick);
   list.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') pick(ev); });
+  m.body.querySelector('[data-role="q"]').focus();
+  load();
+}
+
+/* ===================================================== numune formu seç */
+
+/** Numune formunu bu tezgahta üretmek için seç (liste sunucudan sıralı gelir: bu tezgaha yazılanlar önce). */
+function openSamplePicker(machineId, machineName, onDone) {
+  const m = openModal({ title: `Bu tezgahta başlatılacak numune formu · ${machineId}`, wide: true });
+  m.body.innerHTML =
+    '<div class="pl-bar"><input type="search" class="pl-search pl-search-big" data-role="q" placeholder="Numune kodu, müşteri ya da ürün…" aria-label="Numune formu ara" autocomplete="off"></div>' +
+    '<div class="table-wrap" data-role="list"><p class="empty">Yükleniyor…</p></div>';
+  const list = m.body.querySelector('[data-role="list"]');
+  let seq = 0;
+  let items = [];
+
+  const marks = (s) => [
+    s.machineId === machineId ? chip('info', '★', 'bu tezgaha yazılmış') : '',
+    s.woStatus === 'bitti' ? chip('ok', '✓', 'daha önce üretildi') : s.woStatus && s.woStatus !== 'iptal' ? woStatusChip(s.woStatus) : '',
+  ].filter(Boolean).join(' ');
+  const product = (s) => (s.stockCode || s.productName
+    ? `${s.stockCode ? `<span class="mono"><b>${escapeHtml(s.stockCode)}</b></span> ` : ''}${s.productName ? `<span class="shop-prod">${escapeHtml(s.productName)}</span>` : ''}`
+    : DASH);
+
+  async function load() {
+    const my = ++seq;
+    const q = m.body.querySelector('[data-role="q"]').value.trim();
+    try {
+      const r = await api(`/api/planning/shop/samples?${new URLSearchParams({ machine: machineId, q })}`);
+      if (my !== seq) return;
+      items = r.items;
+      list.innerHTML = items.length === 0
+        ? `<p class="empty">${q ? 'Eşleşen numune formu yok.' : 'Numune formu yok.'} Numune formları Planlama &gt; Numune takip ekranında açılır.</p>`
+        : '<table class="tbl tbl-pl pl-touch-rows"><thead><tr><th>Numune</th><th>Müşteri</th><th>Ürün</th><th>Numune adedi</th><th></th></tr></thead><tbody>' + items.map((s, i) =>
+          `<tr class="pl-row" data-i="${i}" tabindex="0"><td class="mono"><b>${escapeHtml(s.code)}</b></td><td>${cellText(s.customer)}</td>` +
+          `<td>${product(s)}</td><td>${cellText(s.sampleQty)}</td><td>${marks(s)}</td></tr>`).join('') + '</tbody></table>';
+    } catch (err) {
+      if (my !== seq) return;
+      items = [];
+      list.innerHTML = `<p class="notice notice-sim">${escapeHtml(err.message)}</p>`;
+    }
+  }
+  const search = debounce(load, 250);
+  m.body.addEventListener('input', (ev) => { if (ev.target.dataset?.role === 'q') search(); });
+  const pick = (ev) => {
+    const row = ev.target.closest('.pl-row');
+    const sample = row ? items[Number(row.dataset.i)] : null;
+    if (!sample) return;
+    m.close();
+    openSampleStartDialog(sample, { machineId, machineName }, onDone);
+  };
+  list.addEventListener('click', pick);
+  list.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); pick(ev); } });
   m.body.querySelector('[data-role="q"]').focus();
   load();
 }

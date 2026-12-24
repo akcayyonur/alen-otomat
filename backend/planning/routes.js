@@ -30,6 +30,10 @@
  *   GET  /api/planning/work-orders/next                 siradaki is emri numarasi;  PUT .../sequence {last}: numara tabanini ayarla
  *   GET/PUT /api/planning/work-orders/:no               is emri (olaylar, siparis satiri, gerceklesen uretim) / guncelle;  POST .../:no/cancel {reason}
  *   POST .../:no/start {machineId?, startAt?, person?, fields?}   uretime baslat;  POST .../:no/finish {endAt?, person?}  bitir (sonuc dondurulur)
+ *        GET .../work-orders?samples=0 numune is emirlerini listeye almaz
+ *   GET  /api/planning/shop/samples?machine=&q=          "Numune formu baslat" listesi: karari bekleyen, tezgahta isi surmeyen numuneler
+ *   POST /api/planning/shop/samples/:id/start {machineId, targetQty, person?, startAt?}   numune isaretli is emri acip uretime baslatir
+ *        (Mikro'da hammadde rezerve etmez); yanit work-orders/:no/start ile ayni (warnings dahil)
  *   POST .../:no/reopen                                 yanlislikla bitirileni uretime geri al (elle bitirilmisse PLANLANDI'ya doner)
  *   POST .../:no/reassign-machine {machineId} (yalniz yonetici)  yanlis tezgaha baglanmis (UretIMDE) is emrini DOGRU tezgaha tasir (eski tezgahtaki sayim kaybolur, uyari doner)
  *   POST .../:no/finish-manual {qty, finishedAt?, note?} hic baslatilmamis eski is emrini GERIYE DONUK, ELLE bitirir (adet telemetriden SAYILMAZ, sonucta source:'elle')
@@ -93,6 +97,10 @@
  *   DELETE /api/planning/maintenance/logs/:id                yanlis girilen tik/kayit sil (yalniz yonetici)
  *   GET/PUT /api/planning/maintenance/auto-tick {enabled}     otomatik tik anahtari (usta tiklemiyor, sistem periyodu gelince rastgele saatte kendisi tikler; yalniz yonetici)
  *   GET/PUT /api/planning/maintenance/shift-roster {gunduz:[], gece:[]}   vardiya kadrosu: "kontrol" tikinde Kim alanini oturum hesabi yerine o anki vardiyanin isim(ler)i doldurur (yalniz yonetici)
+ *   GET  /api/planning/tool-setups[/items|/program]      TAKIM-UC-PENS ESLEME (tool-setup.js): programlar + musteri gruplari; secim aramasi (?kind=holder|insert|pens&q=&holderId=);
+ *        program sayfasi (?name=). PUT .../program/tool {name, variant, channel, code, holderId?, insertId?, note?, person?};
+ *        POST .../program/copy {name, from, to};  POST|DELETE .../program/pens {name, slot, itemId}
+ *   POST /api/planning/tool-items/:id/holders {holderId};  DELETE .../holders/:holderId   ucu takima bagla / baglantiyi kaldir
  *   GET  /api/planning/tool-items?q=&limit=&offset=      TAKIM VE PENS TAKIP (EYS.LS.026 + Takim Uclari/Tutuculari): liste/arama
  *   POST /api/planning/tool-items                        yeni kayit (yalniz kategori+tanim zorunlu)
  *   GET  /api/planning/tool-items/categories             kayitli kategoriler (DISTINCT, alfabetik)
@@ -106,6 +114,7 @@
  *   GET  /api/planning/downtime-codes                   durus nedeni kodlari (D1-D46, Z1-Z4) ve gruplari
  *   GET  /api/planning/shop/overview                    fabrika PC'si ana ekrani: tezgah basina durum, uretimdeki is emri, bekleyenler, nedeni sorulmamis duruslar
  *   GET  /api/planning/shop/stops?machine=&hours=       bir tezgahin OLCULMUS duruslari ve baglanmis nedenleri
+ *   GET  /api/planning/shop/setup?machine=&program=|stockCode=   AYAR BILGISI (takim-uc-pens eslemesi, yalniz okur); birden cok program uyarsa {choices}
  *   POST /api/planning/shop/downtime-reasons            duruse neden bagla (JSON: machineId, from, to, code, note?, person?);  DELETE .../:id kaldir
  *   GET  /api/planning/crates?woNo=&machine=&state=&q=   kasalar (Urun Tanitim Karti): state = aktif | acik | kapali (paketleme bekleyen; ret HARIC) | paketlendi | ret (kartta ret tikli, paketlemeye gitmez) | iptal | tumu;
  *                                                        q verilirse kart no ile arar (DURUM yok sayilir - ret/iptal dahil bulunur)
@@ -701,7 +710,37 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
         return sendJson(res, 200, planning.maintenance.setShiftRoster(body, { by: who(req) })), true;
       }
 
+      /* ---- takim-uc-pens esleme (program yuvalari; program adi sorgu/govdede: bosluk ve parantez icerebilir) ---- */
+      if (method === 'GET' && path === '/api/planning/tool-setups') return sendJson(res, 200, planning.toolSetups.list()), true;
+      if (method === 'GET' && path === '/api/planning/tool-setups/items') {
+        const holderId = intParam(url, 'holderId', 0, { max: 1_000_000_000 });
+        return sendJson(res, 200, planning.toolSetups.items({ kind: url.searchParams.get('kind') ?? '', q: url.searchParams.get('q') ?? '', holderId: holderId || null })), true;
+      }
+      if (method === 'GET' && path === '/api/planning/tool-setups/program') return sendJson(res, 200, planning.toolSetups.get(url.searchParams.get('name') ?? '')), true;
+      if (method === 'PUT' && path === '/api/planning/tool-setups/program/tool') {
+        const body = await readJson(req);
+        return sendJson(res, 200, planning.toolSetups.saveTool(body.name, body, { by: who(req) })), true;
+      }
+      if (method === 'POST' && path === '/api/planning/tool-setups/program/copy') {
+        const body = await readJson(req);
+        return sendJson(res, 200, planning.toolSetups.copy(body.name, body, { by: who(req) })), true;
+      }
+      if (path === '/api/planning/tool-setups/program/pens') {
+        if (method === 'POST') {
+          const body = await readJson(req);
+          return sendJson(res, 200, planning.toolSetups.addPens(body.name, body, { by: who(req) })), true;
+        }
+        if (method === 'DELETE') {
+          const q = Object.fromEntries(url.searchParams);
+          return sendJson(res, 200, planning.toolSetups.removePens(q.name, q, { by: who(req) })), true;
+        }
+      }
+
       /* ---- takim ve pens takip (EYS.LS.026 + Takim Uclari/Tutuculari) ---- */
+      if ((m = /^\/api\/planning\/tool-items\/(\d{1,12})\/holders(?:\/(\d{1,12}))?$/.exec(path))) {
+        if (method === 'POST' && !m[2]) return sendJson(res, 200, planning.toolInventory.addHolder(Number(m[1]), Number((await readJson(req)).holderId), { by: who(req) })), true;
+        if (method === 'DELETE' && m[2]) return sendJson(res, 200, planning.toolInventory.removeHolder(Number(m[1]), Number(m[2]))), true;
+      }
       if (method === 'GET' && path === '/api/planning/tool-items/categories') return sendJson(res, 200, { items: planning.toolInventory.categories() }), true;
       if (path === '/api/planning/tool-items') {
         if (method === 'GET') {
@@ -901,6 +940,7 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
           return sendJson(res, 200, planning.listWorkOrders({
             q: url.searchParams.get('q') ?? '', status: ['aktif', 'planlandi', 'uretimde', 'duraklatildi', 'uretimde-bitti', 'bitti', 'iptal', 'tumu'].includes(status) ? status : 'aktif',
             machineId: url.searchParams.get('machine') ?? '', limit: intParam(url, 'limit', 100, { min: 1, max: 500 }), offset: intParam(url, 'offset', 0, { max: 1_000_000 }),
+            samples: url.searchParams.get('samples'),
           })), true;
         }
         if (method === 'POST') return sendJson(res, 201, planning.createWorkOrder(await readJson(req), { by: who(req) })), true;
@@ -1100,6 +1140,20 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
       /* ---- fabrika PC'si: duruslar ve ana ekran (operator + yonetici) ---- */
       if (method === 'GET' && path === '/api/planning/downtime-codes') return sendJson(res, 200, planning.downtimeCodes()), true;
       if (method === 'GET' && path === '/api/planning/shop/overview') return sendJson(res, 200, planning.shopOverview()), true;
+      // tezgah basi "Ayar bilgisi": takim-uc-pens eslemesi, tezgah basinin KENDI yetkisiyle (takimesleme gerekmez).
+      if (method === 'GET' && path === '/api/planning/shop/setup') {
+        const q = Object.fromEntries(url.searchParams);
+        return sendJson(res, 200, planning.toolSetups.forMachine({ machineId: q.machine, program: q.program, stockCode: q.stockCode })), true;
+      }
+      // numune formundan uretim: tezgah basinin KENDI yetkisiyle (numune ekrani gerekmez).
+      if (method === 'GET' && path === '/api/planning/shop/samples') {
+        const q = Object.fromEntries(url.searchParams);
+        return sendJson(res, 200, planning.shopSamples({ machine: q.machine, q: q.q })), true;
+      }
+      if (method === 'POST' && (m = /^\/api\/planning\/shop\/samples\/(\d{1,12})\/start$/.exec(path))) {
+        const body = await readJson(req);
+        return sendJson(res, 200, planning.startSampleWorkOrder(Number(m[1]), body, { by: who(req) })), true;
+      }
       if (method === 'GET' && path === '/api/planning/shop/stops') {
         const machine = url.searchParams.get('machine') ?? '';
         return sendJson(res, 200, { machineId: machine, minStopMinutes: planning.downtimeCodes().minStopMinutes, stops: planning.machineStops(machine, { hours: intParam(url, 'hours', 24, { min: 1, max: 192 }) }) }), true;

@@ -14,6 +14,7 @@ export const SCREENS = Object.freeze([
   { id: 'hurda', label: 'Hurda girişi', app: 'planlama', writable: true },
   { id: 'isemirleri', label: 'İş emirleri', app: 'planlama', writable: false },
   { id: 'siparisfisi', label: 'Satın alma fişi', app: 'planlama', writable: true }, // atolye malzeme/takim talebi, musteri siparisiyle (siparisler) ilgisi yok
+  { id: 'takimesleme', label: 'Takım-uç-pens eşleme', app: 'planlama', writable: true }, // program yuvalari: sirket hafizasi
   { id: 'gkk', label: 'GKK rapor no', app: 'planlama', writable: true },
   { id: 'ilkonay', label: 'İlk onay raporu', app: 'planlama', writable: true },
   { id: 'numune', label: 'Numune takip', app: 'planlama', writable: true },

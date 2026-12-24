@@ -141,6 +141,8 @@ export class Schedule {
     let totalDurationSec = 0;
     let maxDueSec = 0;
     for (const w of this.planning.db.listWorkOrders({ status: 'planlandi', limit: MAX_JOBS }).items) {
+      // Numune is emri cizelgeleme kuyruguna girmez (calisan numune is emri ise yukarida tezgahi mesgul sayar).
+      if (w.sampleId != null) continue;
       const per = durationSecOf(w);
       if (per == null) { warnings.push(`${w.no}: ölçülen ya da planlanan çevrim süresi yok, çizelgelemeye alınamadı.`); continue; }
       const durationSec = Math.max(1, Math.round(w.targetQty * per));
@@ -214,6 +216,10 @@ export class Schedule {
       const no = String(a?.no ?? '').trim();
       const machineId = String(a?.machineId ?? '').trim();
       if (!no || !machineId) { skipped.push({ no: a?.no ?? null, reason: 'Eksik iş emri no ya da tezgah.' }); continue; }
+      if (this.planning.db.getWorkOrder(no)?.sampleId != null) {
+        skipped.push({ no, reason: 'Numune iş emri çizelgeleme kuyruğuna girmez.', code: 'sample-order' });
+        continue;
+      }
       try {
         this.planning.updateWorkOrder(no, { machineId }, { by, now });
         applied.push(no);

@@ -41,7 +41,7 @@ const HISTORY_REFRESH_MS = 10_000;
 const state = {
   /** @type {object|null} */ snapshot: null,
   /** @type {'fleet'|'machine'|'config'|'library'|'production'|'planning'|'apps'} */ view: 'fleet',
-  /** @type {'tezgahbasi'|'paketleme'|'hurda'|'isemirleri'|'siparisfisi'|'gkk'|'ilkonay'|'olcuraporlari'|'olcucihazlari'|'bakim'|'takimtakip'|'numune'|'verimlilik'|'cevrimkarsilastirma'|'hurdaanalizi'|'cizelgeleme'|'hammadde'|'urunler'|'teknikresim'|'siparisler'|'yenisiparis'|'programlar'|'fiyat'} planlama ekraninda secili sekme */ planningTab: 'isemirleri',
+  /** @type {'tezgahbasi'|'paketleme'|'hurda'|'isemirleri'|'siparisfisi'|'takimesleme'|'gkk'|'ilkonay'|'olcuraporlari'|'olcucihazlari'|'bakim'|'takimtakip'|'numune'|'verimlilik'|'cevrimkarsilastirma'|'hurdaanalizi'|'cizelgeleme'|'hammadde'|'urunler'|'teknikresim'|'siparisler'|'yenisiparis'|'programlar'|'fiyat'} planlama ekraninda secili sekme */ planningTab: 'isemirleri',
   /** @type {string|null} */ selected: null,
   /** @type {number|null} kutuphane ekraninda secili program */ programId: null,
   window: '30m',
@@ -68,7 +68,7 @@ function readRoute(depth = 0) {
   const user = getSession()?.user;
   const m = /^\/tezgah\/(.+)$/.exec(hash);
   const lm = /^\/programlar(?:\/(\d+))?$/.exec(hash);
-  const pm = /^\/planlama(?:\/(tezgahbasi|paketleme|hurda|isemirleri|siparisfisi|gkk|ilkonay|olcuraporlari|olcucihazlari|bakim|takimtakip|numune|verimlilik|cevrimkarsilastirma|hurdaanalizi|cizelgeleme|hammadde|urunler|teknikresim|siparisler|yenisiparis|programlar|fiyat))?$/.exec(hash);
+  const pm = /^\/planlama(?:\/(tezgahbasi|paketleme|hurda|isemirleri|siparisfisi|takimesleme|gkk|ilkonay|olcuraporlari|olcucihazlari|bakim|takimtakip|numune|verimlilik|cevrimkarsilastirma|hurdaanalizi|cizelgeleme|hammadde|urunler|teknikresim|siparisler|yenisiparis|programlar|fiyat))?$/.exec(hash);
   if (m) {
     state.view = 'machine';
     state.selected = decodeURIComponent(m[1]);

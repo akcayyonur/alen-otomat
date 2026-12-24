@@ -36,6 +36,7 @@ import { MaterialCatchupSends } from './material-catchup.js';
 import { StockCount } from './stock-count.js';
 import { MeasuringDevices } from './measuring-devices.js';
 import { ToolInventory } from './tool-inventory.js';
+import { ToolSetups } from './tool-setup.js';
 import { DrawingTracking } from './drawing-tracking.js';
 import { Maintenance } from './maintenance.js';
 import { SecondPass } from './second-pass.js';
@@ -106,6 +107,7 @@ export class Planning {
     dbFile = 'data/planlama.db', listSeenPrograms = () => [], listMachines = () => [], productionEvents = () => [], liveMachine = () => null,
     spans = () => [], downtimeConfig = { groups: [], codes: [] }, downtimeMinMs = DEFAULT_MIN_STOP_MS, sourcesDir = null, programRuns = () => [],
     drawingsDir = null, stickersDir = null, gkkFilesDir = null, mikroClient = null, listLibraryPrograms = () => [],
+    libraryIndex = () => [], libraryCopies = () => [],
   } = {}) {
     this.db = new PlanningDb(dbFile);
     /** GKK rapor numaralari, ilk onay raporlari ve teknik resimler (ayni veritabani dosyasi). */
@@ -174,6 +176,11 @@ export class Planning {
     this.listSeenPrograms = listSeenPrograms;
     /** Program kütüphanesindeki (backend/programs/) program adları: tornada hiç çalışmamış olsa da eşleme listesinde görünsün diye (kullanıcı isteği). Kütüphane kodu import edilmez, server.js bağlar. */
     this.listLibraryPrograms = listLibraryPrograms;
+    /** Takım-uç-pens eşleme (tool-setup.js): kütüphanedeki kopyalar (kütüphane, müşteri, ad) ve içerikleri; server.js bağlar. */
+    this.libraryIndex = libraryIndex;
+    this.libraryCopies = libraryCopies;
+    /** Takım-uç-pens eşleme: programın T yuvalarına takım/uç, programa pens (tool-setup.js). */
+    this.toolSetups = new ToolSetups({ planning: this });
     this.listMachines = listMachines;
     this.productionEvents = productionEvents;
     this.liveMachine = liveMachine;
@@ -596,12 +603,7 @@ export class Planning {
         ...snap, usedMaterial: f.usedMaterial ?? null, gkkReportNo: f.gkkReportNo ?? null,
         firstApprovalNo: f.firstApprovalNo ?? null, measuredNetKg: f.measuredNetKg ?? null, measuredCycleSec: f.measuredCycleSec ?? null, note: f.note ?? null, now, by,
       });
-      // Olcu plani: urun kartindaki kalici plan ile ayni urunun en son duzenlenen is emri plani arasindan DAHA YENI olan kopyalanir
-      const fromCard = product.measurePlan?.length > 0 ? { plan: JSON.stringify(product.measurePlan), at: product.measurePlanAt ?? 0 } : null;
-      const fromOrder = this.db.latestMeasurePlan(product.codeKey);
-      const last = fromCard && (!fromOrder || fromCard.at >= fromOrder.at) ? fromCard : fromOrder;
-      if (last) this.db.updateWorkOrder(no, { measure_plan: last.plan, measure_plan_at: last.at }, { by, now });
-      this.quality.inheritDrawings(no, product.codeKey, { by, now }); // ayni urunun teknik resimleri (dosya kopyalanmaz, baglanir)
+      this.#inheritProductData(no, product.codeKey, product, { by, now });
       this.db.addWorkOrderEvent(no, 'olusturuldu', `${product.stockCode} · ${f.targetQty} adet · ${f.machineId ?? 'tezgah atanmadı (başlatırken seçilir)'}`, { by, now });
       return no;
     });
@@ -610,6 +612,107 @@ export class Planning {
     // denemeler gecmise yazilir, is emri ayrintisindan "Gonder"/"Yeniden dene" ile elle denenebilir.
     this.materialDepot.reserveOnCreate(createdRow, { by, now }).catch(() => { /* gecmise zaten yazildi */ });
     return { ...this.#woView(createdRow), warnings };
+  }
+
+  /**
+   * Yeni is emrine urun verisi devri: olcu plani (urun kartindaki kalici plan ile ayni kodun en son duzenlenen is
+   * emri plani arasindan DAHA YENI olan kopyalanir) ve teknik resimler (dosya kopyalanmaz, baglanir).
+   * `product` null olabilir (urun karti olmayan numune).
+   */
+  #inheritProductData(no, codeKey, product, { by, now }) {
+    const fromCard = product?.measurePlan?.length > 0 ? { plan: JSON.stringify(product.measurePlan), at: product.measurePlanAt ?? 0 } : null;
+    const fromOrder = this.db.latestMeasurePlan(codeKey);
+    const last = fromCard && (!fromOrder || fromCard.at >= fromOrder.at) ? fromCard : fromOrder;
+    if (last) this.db.updateWorkOrder(no, { measure_plan: last.plan, measure_plan_at: last.at }, { by, now });
+    this.quality.inheritDrawings(no, codeKey, { by, now });
+  }
+
+  /* --------------------------------------------------------- numune is emri */
+
+  /** "Numune formu başlat…" listesi (bkz. SampleTracking.openForShop). */
+  shopSamples(query = {}) {
+    return this.samples.openForShop(query);
+  }
+
+  /**
+   * Numune formunu tezgahta baslatir: numune isaretli GERCEK bir is emri acilir (ya da planlandida kalmis olani
+   * yeniden kullanilir) ve normal baslatma kurallariyla uretime alinir. `createWorkOrder` BILEREK kullanilmaz:
+   * o Mikro'da hammadde rezerve eder, numunede bu hic olmamali. Hepsi tek islemde: baslatilamazsa iz kalmaz.
+   * @param {number} sampleId
+   * @param {{machineId?: string, targetQty?: number, person?: string, startAt?: number|string}} [input]
+   */
+  startSampleWorkOrder(sampleId, input = {}, { by = null, now = Date.now() } = {}) {
+    const sample = this.samples.get(sampleId);
+    if (sample.status !== 'bekliyor') {
+      throw new PlanningError(
+        `${sample.code} numaralı numune formu ${sample.status === 'onaylandi' ? 'onaylanmış' : 'reddedilmiş'}: yalnız karar bekleyen numune başlatılabilir.`,
+        409, 'bad-status',
+      );
+    }
+    const orders = this.db.sampleWorkOrders(sample.id);
+    const busy = orders.find((o) => o.status === 'uretimde' || o.status === 'duraklatildi');
+    if (busy) {
+      throw new PlanningError(
+        `Bu numune ${busy.no} numaralı iş emrinde ${busy.status === 'uretimde' ? 'zaten üretimde' : 'duraklatılmış: "Devam ettir" ile sürdürün'}.`,
+        409, 'sample-in-production',
+      );
+    }
+    if (!input.machineId) throw new PlanningError('Tezgah seçilmedi: numuneyi başlatırken tezgahı seçin.', 400, 'no-machine');
+    const machineId = this.#machine(input.machineId);
+    const { targetQty } = this.#woFields({ targetQty: input.targetQty });
+    const reuse = orders.find((o) => o.status === 'planlandi') ?? null;
+
+    const { no, warnings } = this.db.tx(() => {
+      const woNo = reuse ? reuse.no : this.#insertSampleWorkOrder(sample, { machineId, targetQty, by, now });
+      if (reuse && reuse.targetQty !== targetQty) {
+        this.db.updateWorkOrder(woNo, { target_qty: targetQty }, { by, now });
+        this.db.addWorkOrderEvent(woNo, 'guncellendi', `hedef adet: ${reuse.targetQty} → ${targetQty}`, { by, now });
+      }
+      this.#attachSampleDrawings(woNo, sample.id, { by, now });
+      const plan = this.#planStart(this.#get(woNo), { machineId, startAt: input.startAt, person: input.person }, now);
+      this.#applyStart(plan, { by, now });
+      this.samples.setMachine(sample.id, machineId, { by, now });
+      return { no: woNo, warnings: plan.warnings };
+    });
+    return { ...this.getWorkOrder(no, { now }), warnings };
+  }
+
+  /** Numune is emri satiri (cagiran islem icindedir). Degerler once numune formundan, yoksa urun kartindan. @returns {string} is emri no */
+  #insertSampleWorkOrder(sample, { machineId, targetQty, by, now }) {
+    const stockCode = sample.stockCode || `NUMUNE-${sample.code}`;
+    const codeKey = foldTr(stockCode);
+    const product = this.db.getProduct(codeKey) ?? null;
+    const netKg = sample.sampleNetG > 0 ? sample.sampleNetG / 1000 : product?.netKg ?? null;
+    let grossKg = product?.grossKg ?? null;
+    // urun kartinin brutu olculen numune netinden kucukse tutarsiz: baslatma reddedilmez, brut bos birakilir
+    if (netKg != null && grossKg != null && netKg > grossKg + 1e-9) grossKg = null;
+
+    const year = new Date(now).getFullYear();
+    const seq = this.db.nextSampleSeq(year);
+    const no = `${year}${String(seq).padStart(6, '0')}`;
+    this.db.insertWorkOrder({
+      no, year, seq, machineId, codeKey, stockCode, targetQty,
+      productName: product?.name || `Numune · ${sample.customer}`, customer: sample.customer,
+      customerCode: sample.customerCode || product?.customerCode || null,
+      material: sample.material || product?.material || null, altMaterial: sample.altMaterial || product?.altMaterial || null,
+      lengthMm: sample.lengthMm ?? product?.lengthMm ?? null, netKg, grossKg,
+      plannedSec: sample.productionSec ?? product?.plannedSec ?? null, gkkReportNo: sample.gkkReportNo,
+      note: `Numune formu ${sample.code} · ${sample.customer}`.slice(0, 500),
+      sampleId: sample.id, sampleCode: sample.code, now, by,
+    });
+    this.#inheritProductData(no, codeKey, product, { by, now });
+    this.db.addWorkOrderEvent(no, 'olusturuldu', `Numune formu ${sample.code} · ${stockCode} · ${targetQty} adet · ${machineId}`, { by, now });
+    return no;
+  }
+
+  /** Numune formuna yuklenen teknik resimleri is emrine baglar (ayni icerik ikinci kez eklenmez). */
+  #attachSampleDrawings(woNo, sampleId, { by, now }) {
+    const have = new Set(this.quality.db.drawingsOfWo(woNo).map((d) => d.sha));
+    for (const d of this.samples.drawingLinks(sampleId)) {
+      if (have.has(d.sha)) continue;
+      this.quality.db.linkDrawing(woNo, d, { by, now });
+      have.add(d.sha);
+    }
   }
 
   #get(no) {
@@ -819,7 +922,13 @@ export class Planning {
    * @param {{machineId?: string, startAt?: number|string, person?: string, fields?: object}} [input]
    */
   startWorkOrder(no, input = {}, { by = null, now = Date.now() } = {}) {
-    const cur = this.#get(no);
+    const plan = this.#planStart(this.#get(no), input, now);
+    this.db.tx(() => this.#applyStart(plan, { by, now }));
+    return { ...this.getWorkOrder(plan.cur.no, { now }), warnings: plan.warnings };
+  }
+
+  /** Baslatmanin butun denetimleri (yazmaz). Numune baslatma da ayni kurallardan gecer. */
+  #planStart(cur, input, now) {
     if (cur.status !== 'planlandi') {
       throw new PlanningError(cur.status === 'uretimde' ? 'Bu iş emri zaten üretimde.' : cur.status === 'bitti' ? 'Bu iş emri bitmiş.' : 'İptal edilmiş iş emri başlatılamaz.', 409, 'bad-status');
     }
@@ -859,31 +968,32 @@ export class Planning {
       const m = this.db.getProgramMap().get(programKey(liveNow.program));
       if (m && m.codeKey !== cur.codeKey) warnings.push(`Tezgahta şu an başka ürüne eşli program çalışıyor (${liveNow.program} → ${m.stockCode}).`);
     }
+    return { cur, next, machineId, startAt, person, startTotal, cols, changed, warnings };
+  }
 
-    this.db.tx(() => {
-      this.db.updateWorkOrder(cur.no, {
-        ...cols, status: 'uretimde', machine_id: machineId, started_at: startAt, started_by: by, started_person: person, start_total: startTotal,
-      }, { by, now });
-      const parts = [machineId];
-      if (cur.machineId && machineId !== cur.machineId) parts.push(`tezgah ${cur.machineId} → ${machineId}`);
-      if (person) parts.push(person);
-      if (startAt !== now) parts.push(`başlangıç ${fmtTime(startAt)}`);
-      if (startTotal != null) parts.push(`sayaç ${startTotal}`);
-      this.db.addWorkOrderEvent(cur.no, 'baslatildi', parts.join(' · '), { by, now });
-      if (changed.length > 0) this.db.addWorkOrderEvent(cur.no, 'guncellendi', changed.join('; ').slice(0, 500), { by, now });
+  /** Planlanan baslatmayi yazar; cagiran bir islem (tx) icinde olmalidir. */
+  #applyStart({ cur, next, machineId, startAt, person, startTotal, cols, changed, warnings }, { by, now }) {
+    this.db.updateWorkOrder(cur.no, {
+      ...cols, status: 'uretimde', machine_id: machineId, started_at: startAt, started_by: by, started_person: person, start_total: startTotal,
+    }, { by, now });
+    const parts = [machineId];
+    if (cur.machineId && machineId !== cur.machineId) parts.push(`tezgah ${cur.machineId} → ${machineId}`);
+    if (person) parts.push(person);
+    if (startAt !== now) parts.push(`başlangıç ${fmtTime(startAt)}`);
+    if (startTotal != null) parts.push(`sayaç ${startTotal}`);
+    this.db.addWorkOrderEvent(cur.no, 'baslatildi', parts.join(' · '), { by, now });
+    if (changed.length > 0) this.db.addWorkOrderEvent(cur.no, 'guncellendi', changed.join('; ').slice(0, 500), { by, now });
 
-      // Hammadde rezervasyonu (F): uretime baslayinca hedef adet x brut gramaj kadar "ayrilir" (bir kez, dondurulur).
-      const matText = next.usedMaterial ?? next.material;
-      if (next.grossKg != null && next.grossKg > 0 && matText) {
-        const kg = reservedKgOf(next.targetQty, next.grossKg);
-        if (this.db.createReservation(cur.no, { materialKey: materialKey(matText), material: matText, reservedKg: kg }, { by, now })) {
-          this.db.addWorkOrderEvent(cur.no, 'hammadde-ayrildi', `${kg} kg · ${matText}`, { by, now });
-        }
-      } else {
-        warnings.push(next.grossKg != null && next.grossKg > 0 ? 'Hammadde kodu yok: hammadde ayrılmadı.' : 'Brüt ağırlık bilinmiyor: hammadde ayrılmadı.');
+    // Hammadde rezervasyonu (F): uretime baslayinca hedef adet x brut gramaj kadar "ayrilir" (bir kez, dondurulur).
+    const matText = next.usedMaterial ?? next.material;
+    if (next.grossKg != null && next.grossKg > 0 && matText) {
+      const kg = reservedKgOf(next.targetQty, next.grossKg);
+      if (this.db.createReservation(cur.no, { materialKey: materialKey(matText), material: matText, reservedKg: kg }, { by, now })) {
+        this.db.addWorkOrderEvent(cur.no, 'hammadde-ayrildi', `${kg} kg · ${matText}`, { by, now });
       }
-    });
-    return { ...this.getWorkOrder(cur.no, { now }), warnings };
+    } else {
+      warnings.push(next.grossKg != null && next.grossKg > 0 ? 'Hammadde kodu yok: hammadde ayrılmadı.' : 'Brüt ağırlık bilinmiyor: hammadde ayrılmadı.');
+    }
   }
 
   /**
@@ -1060,6 +1170,7 @@ export class Planning {
       const parts = [`${qty} adet · hedef ${cur.targetQty}`, 'elle girildi'];
       if (note) parts.push(note);
       this.db.addWorkOrderEvent(cur.no, 'elle-bitirildi', parts.join(' · '), { by, now });
+      if (cur.sampleId != null) this.samples.recordProduction(cur.sampleId, { qty, producedOn: finishedAt }, { by, now });
     });
     // `finishWorkOrder` ile AYNI sebep (bkz. asagidaki yorum): bu yol da `bitti` durumuna geçiyor, bu yüzden
     // üretimdeyken ertelenmiş karantina OK'ü burada da toplanmalı (2026-11-10, kod incelemesinde bulundu:
@@ -1108,6 +1219,11 @@ export class Planning {
       if (finishTotal != null) parts.push(`sayaç ${finishTotal}`);
       if (manualQty !== null) parts.push(`adet elle girildi (tezgah ${result.telemetryProduced} saymıştı)`);
       this.db.addWorkOrderEvent(cur.no, 'bitirildi', parts.join(' · '), { by, now });
+      if (cur.sampleId != null) {
+        // hic parca sayilmadiysa (ve elle 0 girilmediyse) miktar bilinmiyor sayilir: numuneye 0 yazilmaz
+        const qty = result.produced > 0 || manualQty !== null ? result.produced : null;
+        this.samples.recordProduction(cur.sampleId, { qty, producedOn: endAt }, { by, now });
+      }
 
       // Hammadde rezervasyonu (F): is emri bitince GERCEK tuketim belirlenir (paketlemeden varsa, yoksa teorik sayactan).
       if (this.db.getReservation(cur.no)?.status === 'ayrildi') {
@@ -1312,7 +1428,9 @@ export class Planning {
    */
   materialConsumption({ from, to, fis = 'tumu', hidden = false, now = Date.now() } = {}) {
     const range = this.#dayRange(from, to, now);
-    const all = this.db.listFinishedBetween(range.fromMs, range.toMs).map((w) => this.#consumptionRow(w, w.result?.produced ?? null, { real: true }));
+    // Numune is emirleri sarfiyat/fis listesine GIRMEZ (kullanici karari, 2026-12-24).
+    const all = this.db.listFinishedBetween(range.fromMs, range.toMs).filter((w) => w.sampleId == null)
+      .map((w) => this.#consumptionRow(w, w.result?.produced ?? null, { real: true }));
     const hiddenCount = all.filter((r) => r.excluded).length;
     const visible = all.filter((r) => (hidden ? r.excluded : !r.excluded));
     const rows = hidden ? visible : visible.filter((r) => fis === 'tumu' || (fis === 'bekleyen' ? r.fis.status === 'bekliyor' : r.fis.status === 'girildi'));
@@ -1328,7 +1446,7 @@ export class Planning {
         pendingOrders: pending.length, pendingKg: sum('kg', pending), noWeight: rows.filter((r) => r.kg == null).length,
         differs: rows.filter((r) => r.differs).length, hidden: hiddenCount,
       },
-      inProgress: this.db.listWorkOrders({ status: 'uretimde', limit: 500 }).items.map((w) => this.#consumptionRow(w, this.#progressOf(w, now)?.produced ?? 0)),
+      inProgress: this.db.listWorkOrders({ status: 'uretimde', samples: '0', limit: 500 }).items.map((w) => this.#consumptionRow(w, this.#progressOf(w, now)?.produced ?? 0)),
     };
   }
 
@@ -1435,7 +1553,7 @@ export class Planning {
   materialCatchUp({ cutoffMs, now = Date.now() } = {}) {
     const cutoff = Number(cutoffMs);
     if (!Number.isFinite(cutoff) || cutoff <= 0 || cutoff > now) throw new PlanningError('Geçerli, geçmişte bir kesim anı (cutoffMs) verilmeli.');
-    const finished = this.db.listFinishedBetween(cutoff, now + 1);
+    const finished = this.db.listFinishedBetween(cutoff, now + 1).filter((w) => w.sampleId == null); // numune: fis/virman yok
     const rows = finished.map((w) => {
       const effectiveFrom = w.startedAt == null ? cutoff : Math.max(cutoff, w.startedAt);
       const events = this.productionEvents(w.machineId, effectiveFrom, w.finishedAt);
@@ -1564,6 +1682,7 @@ export class Planning {
     const plan = [];
     for (const no of nos) {
       const w = this.#get(no);
+      if (w.sampleId != null) throw new PlanningError(`${no} numune iş emri: numune için sarfiyat fişi kesilmez.`, 409, 'sample-order');
       if (w.status !== 'bitti') throw new PlanningError(`${no} bitmemiş: sarfiyat fişi yalnız biten iş emri için girilir.`, 409, 'bad-status');
       if (w.fisAt != null) throw new PlanningError(`${no} için fiş zaten girilmiş${w.fisDocNo ? ` (evrak ${w.fisDocNo})` : ''}: önce geri alın.`, 409, 'fis-exists');
       const packing = this.packing.forWorkOrder(w.no);
@@ -1661,6 +1780,7 @@ export class Planning {
     const allSegs = [];
     if (rangeTo > rangeFrom) {
       for (const wo of this.db.listOrdersOverlapping(rangeFrom, rangeTo, machineId)) {
+        if (wo.sampleId != null) continue; // numune is emri verimlilik / cevrim karsilastirmaya girmez
         const s = Math.max(wo.startedAt, rangeFrom);
         const e = Math.min(wo.finishedAt ?? now, rangeTo);
         if (e <= s) continue;
@@ -1690,7 +1810,7 @@ export class Planning {
     const machines = inv.map((m) => ({ machineId: m.id, name: m.name ?? m.id, ...summarize(segs.filter((x) => x.machineId === m.id)) }));
     // "riskli" (henuz gecmedi, mevcut hizla +1 gun asilacak) VE "gecti" (termin tarihinin kendisi coktan gecmis,
     // eta hesaplanamasa bile) ikisi de listelenir; `overdue` hangisi oldugunu soyler (ekran farkli renk/ikonla cizer).
-    const atRisk = this.db.listWorkOrders({ status: 'uretimde', limit: 500 }).items
+    const atRisk = this.db.listWorkOrders({ status: 'uretimde', limit: 500, samples: '0' }).items
       .filter((w) => !code || w.stockCode === code)
       .map((w) => ({ w, p: this.#progressOf(w, now) })).filter(({ p }) => p?.eta?.lateRisk || p?.overdue)
       .map(({ w, p }) => ({ no: w.no, machineId: w.machineId, stockCode: w.stockCode, productName: w.productName, dueDate: w.dueDate, etaMs: p.eta?.ms ?? null, remaining: p.remaining, overdue: p.overdue }));
@@ -1780,7 +1900,8 @@ export class Planning {
     if (!Number.isFinite(threshold) || threshold < 0) throw new PlanningError('Üretilen adet eşiği 0 ya da daha büyük bir sayı olmalı.');
     const range = this.#dayRange(from, to, now);
     const machineId = machine ? this.#machine(machine) : '';
-    const all = this.db.listFinishedBetween(range.fromMs, range.toMs).filter((w) => !machineId || w.machineId === machineId);
+    // numune is emirleri hurda analizine girmez
+    const all = this.db.listFinishedBetween(range.fromMs, range.toMs).filter((w) => w.sampleId == null && (!machineId || w.machineId === machineId));
     const rows = all.map((w) => this.#scrapRowOf(w));
     // wanted (secili urunler) once hesaplanir: CSV indirme "yalniz tikli urunler" isteyebilir (2026-12-11, kullanici
     // bulgusu: ekrandaki onay kutulari CSV'yi hic etkilemiyordu) - products de bu secime gore daralir. Ekrandaki
@@ -2464,7 +2585,8 @@ export class Planning {
   shopOverview({ now = Date.now() } = {}) {
     const running = this.db.listWorkOrders({ status: 'uretimde', limit: 500 }).items;
     const paused = this.db.listWorkOrders({ status: 'duraklatildi', limit: 500 }).items;
-    const planned = this.db.listWorkOrders({ status: 'planlandi', limit: 500 }).items;
+    // planlanmis numune is emirleri sirada/bekleyen listelerine girmez ("Numune formu baslat" ile acilir)
+    const planned = this.db.listWorkOrders({ status: 'planlandi', limit: 500, samples: '0' }).items;
     // Son 24 saatte biten is emirleri: son kasa is emri bittikten SONRA da dolabilir, kart buradan basilir.
     const finishedRecent = this.db.listWorkOrders({ status: 'bitti', limit: 500 }).items.filter((x) => x.finishedAt != null && now - x.finishedAt < 24 * 3_600_000);
     const programMap = this.db.getProgramMap();
@@ -2483,7 +2605,7 @@ export class Planning {
           live: this.liveMachine(m.id) ? (({ connected, state, program }) => ({ connected, state, program }))(this.liveMachine(m.id)) : null,
           program: this.#programInfo(m.id, { active: w, planned, programMap, lookup, now }),
           active: w ? {
-            no: w.no, stockCode: w.stockCode, productName: w.productName, targetQty: w.targetQty, startedAt: w.startedAt, produced: p?.produced ?? 0, pct: p?.pct ?? 0,
+            no: w.no, sampleId: w.sampleId, sampleCode: w.sampleCode, customer: w.customer, stockCode: w.stockCode, productName: w.productName, targetQty: w.targetQty, startedAt: w.startedAt, produced: p?.produced ?? 0, pct: p?.pct ?? 0,
             remaining: p?.remaining ?? w.targetQty, eta: p?.eta ?? null, overdue: p?.overdue ?? false, sample: p?.sample ?? null, warnings: (p?.warnings ?? []).filter((x) => x.level === 'warn').length,
             crate: (() => {
               const c = this.db.openCrateOfWo(w.no);
@@ -2511,7 +2633,10 @@ export class Planning {
             const f = recent ?? (openSp ? this.db.getWorkOrder(openSp.woNo) : null);
             if (!f) return null;
             const sp = openSp ?? this.secondPass.listForOrder(f.no, { now })[0] ?? null;
-            return { no: f.no, stockCode: f.stockCode, productName: f.productName, finishedAt: f.finishedAt, secondPass: sp ? this.secondPass.get(sp.id, { now }) : null };
+            return {
+              no: f.no, sampleId: f.sampleId, sampleCode: f.sampleCode, customer: f.customer, stockCode: f.stockCode, productName: f.productName,
+              finishedAt: f.finishedAt, secondPass: sp ? this.secondPass.get(sp.id, { now }) : null,
+            };
           })(),
           planned: planned.filter((x) => x.machineId === m.id).slice(0, 8)
             .map((x) => ({ no: x.no, stockCode: x.stockCode, productName: x.productName, targetQty: x.targetQty, dueDate: x.dueDate })),
@@ -2523,8 +2648,8 @@ export class Planning {
             const p = this.#progressOf(w, now);
             const last = w.pauses.at(-1);
             return {
-              no: w.no, stockCode: w.stockCode, productName: w.productName, targetQty: w.targetQty,
-              produced: p?.produced ?? 0, pct: p?.pct ?? 0, pausedAt: last?.from ?? null, pauseReason: last?.reason ?? null,
+              no: w.no, sampleId: w.sampleId, sampleCode: w.sampleCode, customer: w.customer, stockCode: w.stockCode, productName: w.productName,
+              targetQty: w.targetQty, produced: p?.produced ?? 0, pct: p?.pct ?? 0, pausedAt: last?.from ?? null, pauseReason: last?.reason ?? null,
             };
           })(),
           stops: { pending: open.length, pendingMs: open.reduce((a, st) => a + st.uncoveredMs, 0), ongoing: stops.find((st) => st.ongoing)?.from ?? null },

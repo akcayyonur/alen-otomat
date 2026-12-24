@@ -54,7 +54,10 @@ export const SCREEN_ROUTES = Object.freeze([
   [['POST'], /^\/api\/planning\/shop\/downtime-reasons$/, 'tezgahbasi', 'write'],
   [['DELETE'], /^\/api\/planning\/shop\/downtime-reasons\/\d{1,12}$/, 'tezgahbasi', 'write'],
   [['GET'], /^\/api\/planning\/downtime-codes$/, 'tezgahbasi', 'read'],
-  [['GET'], /^\/api\/planning\/shop\/(?:overview|stops)$/, 'tezgahbasi', 'read'],
+  [['GET'], /^\/api\/planning\/shop\/(?:overview|stops|setup)$/, 'tezgahbasi', 'read'],
+  // numune formundan uretim: tezgah basinin kendi yetkisi (numune ekrani yetkisi gerekmez)
+  [['GET'], /^\/api\/planning\/shop\/samples$/, 'tezgahbasi', 'read'],
+  [['POST'], /^\/api\/planning\/shop\/samples\/\d{1,12}\/start$/, 'tezgahbasi', 'write'],
   [['GET'], /^\/api\/planning\/crates(?:\/\d{1,12})?$/, 'tezgahbasi', 'read'],
   [['POST'], /^\/api\/planning\/crates\/\d{1,12}\/(?:close|void|issue)$/, 'tezgahbasi', 'write'],
   [['GET'], /^\/api\/planning\/crates\/\d{1,12}\/sheet$/, 'tezgahbasi', 'read'],
@@ -169,6 +172,18 @@ export const SCREEN_ROUTES = Object.freeze([
   [['POST'], /^\/api\/planning\/devices\/\d{1,12}\/files$/, 'olcucihazlari', 'write'],
   [['GET'], /^\/api\/planning\/device-files\/\d{1,12}$/, 'olcucihazlari', 'read'],
   [['DELETE'], /^\/api\/planning\/devices\/\d{1,12}\/files\/\d{1,12}$/, 'olcucihazlari', 'write'],
+
+  // takim-uc-pens esleme: okuma ve esleme yazma role'e (yeni takim/pens kaydi buradan acilmaz).
+  [['GET'], /^\/api\/planning\/tool-setups$/, 'takimesleme', 'read'],
+  [['GET'], /^\/api\/planning\/tool-setups\/items$/, 'takimesleme', 'read'],
+  [['GET'], /^\/api\/planning\/tool-setups\/program$/, 'takimesleme', 'read'],
+  [['PUT'], /^\/api\/planning\/tool-setups\/program\/tool$/, 'takimesleme', 'write'],
+  [['POST'], /^\/api\/planning\/tool-setups\/program\/copy$/, 'takimesleme', 'write'],
+  [['POST', 'DELETE'], /^\/api\/planning\/tool-setups\/program\/pens$/, 'takimesleme', 'write'],
+
+  // uc-takim baglantisi "Takim ve Pens Takip" penceresinden de yonetilir
+  [['POST'], /^\/api\/planning\/tool-items\/\d{1,12}\/holders$/, 'takimtakip', 'write'],
+  [['DELETE'], /^\/api\/planning\/tool-items\/\d{1,12}\/holders\/\d{1,12}$/, 'takimtakip', 'write'],
 
   // takim ve pens takip (EYS.LS.026 + Takim Uclari/Tutuculari): okuma/ekleme/duzenleme role'e; silme ve Excel iceri aktarma kayitsiz -> admin
   [['GET'], /^\/api\/planning\/tool-items$/, 'takimtakip', 'read'],

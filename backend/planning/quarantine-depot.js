@@ -22,10 +22,13 @@
  * `pendingQtyForWorkOrder`: iş emrine bağlı karantina kayıtlarının HİÇ tashih sonucu belirlenmemiş (ne OK ne hurda)
  * kısmı — `product-depot.js`'in `sendFinishTransfer`'ı bunu üretilen adetten DÜŞER (karantinadaki parçalar henüz
  * Geçici'ye "doğmaz"; Karantina'dan ayrı bir TRANSFER'le gelirler, iki kez sayılmasınlar diye).
+ *
+ * NUMUNE İŞ EMRİ (`isSampleOrder`): bağlı karantina kaydı Mikro'ya ASLA yazılmaz — gönderim/yeniden deneme yolları
+ * sessizce hiçbir şey yapmaz (istek, kayıt satırı, iş emri olayı yok) ve bekleyen miktarların hepsi 0 görünür.
  */
 import { PlanningError } from './errors.js';
 import { parseDateKey, daysBetween, addDays } from '../../shared/shifts.js';
-import { GECICI_DEPO_NO } from './product-depot.js';
+import { GECICI_DEPO_NO, isSampleOrder } from './product-depot.js';
 
 /** DEPOLAR (gerçek, SqlVeriOkuV2 ile salt okuma doğrulandı, 2026-11-09): 3=HURDA DEPO, 5=KARANTİNA DEPO. */
 export const HURDA_DEPO_NO = 3;
@@ -87,7 +90,11 @@ export class QuarantineDepot {
     const woNo = r.wo_no || null;
     const wo = woNo ? this.planning.db.getWorkOrder(woNo) : null;
     const stockCode = (wo && wo.stockCode) || r.stock_code || r.product_label;
-    return { id: Number(r.id), woNo, stockCode, batchQty: r.batch_qty == null ? null : Number(r.batch_qty) };
+    return { id: Number(r.id), woNo, sample: isSampleOrder(wo), stockCode, batchQty: r.batch_qty == null ? null : Number(r.batch_qty) };
+  }
+
+  #isSampleWo(woNo) {
+    return isSampleOrder(this.planning.db.getWorkOrder(String(woNo)));
   }
 
   #history(quarantineId, kind) {
@@ -143,21 +150,22 @@ export class QuarantineDepot {
     const okSent = this.#sentTotal(e.id, 'ok');
     const hurdaSent = this.#sentTotal(e.id, 'hurda');
     const resolved = this.#resolvedQty(e.id); // tashih ile OK+hurda olarak belirlenen toplam (qdt'den bagimsiz, corrections'tan)
-    const hurdaPending = Math.max(0, resolved.hurda - hurdaSent);
+    const hurdaPending = e.sample ? 0 : Math.max(0, resolved.hurda - hurdaSent);
     return {
+      sample: e.sample,
       configured: this.planning.mikroStock.configured(),
       writeEnabled: this.planning.mikroStock.writeEnabled(),
       flowEnabled: this.enabled(),
       // batchQty henuz BILINMIYORSA (girişte tartılmamış) bekleyen miktar da bilinmiyordur: `0` DEĞİL `null`
       // (2026-11-10, kod incelemesinde bulundu — "okunamayan alan null, asla 0" kuralı, CLAUDE.md §7).
-      giris: { history: this.#history(e.id, 'giris'), batchQty: e.batchQty, sent: girisSent, pending: e.batchQty == null ? null : Math.max(0, e.batchQty - girisSent) },
+      giris: { history: this.#history(e.id, 'giris'), batchQty: e.batchQty, sent: girisSent, pending: e.sample ? 0 : e.batchQty == null ? null : Math.max(0, e.batchQty - girisSent) },
       ok: { history: this.#history(e.id, 'ok'), sent: okSent },
       // "hurda.pending": tashihle hurda cikmis ama HENUZ Mikro'ya gonderilmemis kisim (ok'un "ertelenmis" alanina
       // benzer, ama hurda hic ertelenmez - yalniz basarisiz bir denemeden sonra burada kalir); UI "Yeniden dene…"
       // gosterir (2026-11-10, kod incelemesinde bulundu: hurda'nin giris/ok'tan farkli olarak hic kurtarma yolu
       // yoktu, basarisiz bir Mikro gonderimi sessizce gorunmez kalirdi).
       hurda: { history: this.#history(e.id, 'hurda'), sent: hurdaSent, pending: hurdaPending },
-      stillInQuarantine: Math.max(0, girisSent - resolved.ok - resolved.hurda),
+      stillInQuarantine: e.sample ? 0 : Math.max(0, girisSent - resolved.ok - resolved.hurda),
     };
   }
 
@@ -175,7 +183,7 @@ export class QuarantineDepot {
    */
   async sendGiris(quarantineId, { by = null, now = Date.now() } = {}) {
     const e = this.#entry(quarantineId);
-    if (!e.woNo || e.batchQty == null || e.batchQty <= 0) return null;
+    if (e.sample || !e.woNo || e.batchQty == null || e.batchQty <= 0) return null;
     const qty = e.batchQty - this.#sentTotal(e.id, 'giris');
     if (qty <= 0) return null;
     return this.#send({
@@ -188,7 +196,7 @@ export class QuarantineDepot {
   /** Tashih sonucu OK çıkan kısım: Karantina -> Geçici TRANSFER. `qty` sabit (tashih satırından gelen okQty). */
   async sendOk(quarantineId, qty, { by = null, now = Date.now() } = {}) {
     const e = this.#entry(quarantineId);
-    if (!(qty > 0)) return null;
+    if (e.sample || !(qty > 0)) return null;
     return this.#send({
       quarantineId: e.id, woNo: e.woNo, kind: 'ok', stockCode: e.stockCode, qty, fromDepot: KARANTINA_DEPO_NO, toDepot: GECICI_DEPO_NO,
       preview: this.planning.mikroStock.previewProductTransfer({ fromDepotNo: KARANTINA_DEPO_NO, toDepotNo: GECICI_DEPO_NO, stockCode: e.stockCode, qty, note: `Tashih OK (iş emri ${e.woNo})` }),
@@ -199,7 +207,7 @@ export class QuarantineDepot {
   /** Tashih sonucu hurda çıkan kısım: Karantina -> Hurda TRANSFER. İş emri durumundan BAĞIMSIZ, her zaman çağrılır. */
   async sendHurda(quarantineId, qty, { by = null, now = Date.now() } = {}) {
     const e = this.#entry(quarantineId);
-    if (!(qty > 0)) return null;
+    if (e.sample || !(qty > 0)) return null;
     return this.#send({
       quarantineId: e.id, woNo: e.woNo, kind: 'hurda', stockCode: e.stockCode, qty, fromDepot: KARANTINA_DEPO_NO, toDepot: HURDA_DEPO_NO,
       preview: this.planning.mikroStock.previewProductTransfer({ fromDepotNo: KARANTINA_DEPO_NO, toDepotNo: HURDA_DEPO_NO, stockCode: e.stockCode, qty, note: `Tashih hurda (iş emri ${e.woNo})` }),
@@ -215,6 +223,7 @@ export class QuarantineDepot {
    */
   pendingHurdaForEntry(quarantineId) {
     const e = this.#entry(quarantineId);
+    if (e.sample) return 0;
     return Math.max(0, this.#resolvedQty(e.id).hurda - this.#sentTotal(e.id, 'hurda'));
   }
 
@@ -227,6 +236,7 @@ export class QuarantineDepot {
 
   /** Bu iş emrine bağlı karantina kayıtlarının HİÇ tashih sonucu belirlenmemiş (ne OK ne hurda) kısmı. `product-depot.js`'in `sendFinishTransfer`'ı bunu üretilen adetten düşer. */
   pendingQtyForWorkOrder(woNo) {
+    if (this.#isSampleWo(woNo)) return 0;
     const entries = this.db.prepare('SELECT id, batch_qty FROM quarantine_entries WHERE wo_no = ?').all(String(woNo));
     let pending = 0;
     for (const e of entries) {
@@ -239,6 +249,7 @@ export class QuarantineDepot {
 
   /** Bu iş emrine bağlı kayıtların tashihle OK çıkmış AMA henüz Karantina->Geçici gönderilmemiş kısmı (üretimdeyken OK çıkıp ertelenen). */
   pendingOkForWorkOrder(woNo) {
+    if (this.#isSampleWo(woNo)) return 0;
     const entries = this.db.prepare('SELECT id FROM quarantine_entries WHERE wo_no = ?').all(String(woNo));
     let pending = 0;
     for (const e of entries) pending += Math.max(0, this.#resolvedQty(e.id).ok - this.#sentTotal(e.id, 'ok'));
@@ -251,6 +262,7 @@ export class QuarantineDepot {
    * Entry bazında çalışır (aynı iş emrine birden çok karantina kaydı bağlı olabilir, her biri kendi stok koduyla).
    */
   async flushPendingOk(woNo, { by = null, now = Date.now() } = {}) {
+    if (this.#isSampleWo(woNo)) return;
     const entries = this.db.prepare('SELECT id FROM quarantine_entries WHERE wo_no = ?').all(String(woNo));
     for (const e of entries) {
       const pending = Math.max(0, this.#resolvedQty(e.id).ok - this.#sentTotal(e.id, 'ok'));
@@ -259,6 +271,7 @@ export class QuarantineDepot {
   }
 
   async #send({ quarantineId, woNo, kind, stockCode, qty, fromDepot, toDepot, preview, by, now }) {
+    if (woNo && this.#isSampleWo(woNo)) return null; // son kapi: numune is emri Mikro'ya yazilmaz
     if (!this.enabled()) throw new PlanningError('Bitmiş ürün depo akışı (Karantina dahil) şu an kapalı: fabrika PC\'si/paketleme sahada kurulana kadar devre dışı bırakıldı.', 409, 'depot-flow-disabled');
     if (!preview.writeEnabled) throw new PlanningError('Mikro yazma şu an kapalı (inceleme/onay aşaması ya da ağ dışı): MIKRO_WRITE_ENABLED açılmadan hiçbir şey Mikro\'ya gönderilmez.', 409, 'mikro-write-disabled');
     // Ayni karantina kaydi icin eszamanli gonderimi engelle (bkz. #busy alanindaki not): `qty` zaten SENKRON

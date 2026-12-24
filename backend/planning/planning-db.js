@@ -373,6 +373,9 @@ export class PlanningDb {
       // GERCEK (olculen) uretim suresi (sn) - "ÜRETİM SÜRESİ (sn) (ÜRETİM)" is emri formunda eskiden hep bos
       // kalan (el ile yazilan) alandi, 2026-12-11'de kullanici istegiyle sisteme tasindi.
       ['measured_cycle_sec', 'REAL'],
+      // numune is emri (2026-12-24): dolu ise bu is emri bir numune formundan baslatildi (sample_requests.id/code).
+      // Numune is emri Mikro'ya hammadde/urun yazmaz, verimlilik/hurda raporuna ve cizelgeleme kuyruguna girmez.
+      ['sample_id', 'INTEGER'], ['sample_code', 'TEXT'],
     ];
     for (const [name, type] of add) if (!have.has(name)) this.db.exec(`ALTER TABLE work_orders ADD COLUMN ${name} ${type}`);
 
@@ -981,22 +984,30 @@ export class PlanningDb {
   /** @returns {{floor: number, max: number, next: number}} floor: Excel'den gelen taban, max: bu uygulamada verilen en buyuk sira */
   seqInfo(year) {
     const floor = Number(this.db.prepare('SELECT floor FROM seq_floor WHERE year = ?').get(year)?.floor ?? 0);
-    const max = Number(this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS m FROM work_orders WHERE year = ?').get(year).m);
+    // numune is emirleri ayri aralikta (900001...) numaralanir: gercek is emri sirasini ilerletmez
+    const max = Number(this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS m FROM work_orders WHERE year = ? AND sample_id IS NULL').get(year).m);
     return { floor, max, next: Math.max(floor, max) + 1 };
+  }
+
+  /** Numune is emrinin siradaki sirasi (yil icinde 900001'den baslar). */
+  nextSampleSeq(year) {
+    const max = Number(this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS m FROM work_orders WHERE year = ? AND sample_id IS NOT NULL').get(year).m);
+    return Math.max(900_000, max) + 1;
   }
 
   insertWorkOrder(w) {
     this.db.prepare(
       `INSERT INTO work_orders (no, year, seq, status, machine_id, code_key, stock_code, line_id, doc_no, cust_order_no, customer, target_qty, due_date,
               sample_qty, product_name, customer_code, material, alt_material, length_mm, net_kg, gross_kg, planned_sec, used_material, material_gk_no,
-              gkk_report_no, first_approval_no, measured_net_kg, measured_cycle_sec, note, search_key, created_at, created_by, updated_at, updated_by)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+              gkk_report_no, first_approval_no, measured_net_kg, measured_cycle_sec, note, search_key, created_at, created_by, updated_at, updated_by,
+              sample_id, sample_code)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     ).run(w.no, w.year, w.seq, w.status ?? 'planlandi', w.machineId ?? '', w.codeKey, w.stockCode, w.lineId ?? null, w.docNo ?? '', w.custOrderNo ?? '',
       w.customer ?? '', w.targetQty, w.dueDate ?? null, w.sampleQty ?? null, w.productName ?? null, w.customerCode ?? null, w.material ?? null,
       w.altMaterial ?? null, w.lengthMm ?? null, w.netKg ?? null, w.grossKg ?? null, w.plannedSec ?? null, w.usedMaterial ?? null, w.materialGkNo ?? null,
       w.gkkReportNo ?? null, w.firstApprovalNo ?? null, w.measuredNetKg ?? null, w.measuredCycleSec ?? null, w.note ?? null,
-      foldTr(`${w.no} ${w.stockCode} ${w.productName ?? ''} ${w.custOrderNo ?? ''} ${w.docNo ?? ''} ${w.customer ?? ''}`),
-      w.now, w.by ?? null, w.now, w.by ?? null);
+      foldTr(`${w.no} ${w.stockCode} ${w.productName ?? ''} ${w.custOrderNo ?? ''} ${w.docNo ?? ''} ${w.customer ?? ''} ${w.sampleCode ?? ''}`),
+      w.now, w.by ?? null, w.now, w.by ?? null, w.sampleId ?? null, w.sampleCode ?? null);
   }
 
   #woOut(r) {
@@ -1017,6 +1028,7 @@ export class PlanningDb {
       fisAt: n(r.fis_at), fisBy: r.fis_by, fisDocNo: r.fis_doc_no, fisKg: r.fis_kg, fisNote: r.fis_note,
       fisExcludedAt: n(r.fis_excluded_at), fisExcludedBy: r.fis_excluded_by,
       createdAt: Number(r.created_at), createdBy: r.created_by, updatedAt: Number(r.updated_at), updatedBy: r.updated_by,
+      sampleId: n(r.sample_id), sampleCode: r.sample_code ?? null,
     };
   }
 
@@ -1029,10 +1041,12 @@ export class PlanningDb {
    *   status: 'aktif' (planlandi + uretimde + duraklatildi) | 'uretimde-bitti' (karantina baglamak icin - henuz
    *   tashih/sevk edilmemis is emirleri, bkz. planning-hurda.js is emri secici) | 'uretimde' | 'duraklatildi' |
    *   'bitti' | 'planlandi' | 'iptal' | 'tumu'. Uretimde olanlar listede en uste gelir.
+   *   samples: '0' numune is emirlerini disarida birakir (verilmezse hepsi gelir).
    */
-  listWorkOrders({ q = '', status = 'aktif', machineId = '', limit = 100, offset = 0 } = {}) {
+  listWorkOrders({ q = '', status = 'aktif', machineId = '', limit = 100, offset = 0, samples = null } = {}) {
     const conds = [];
     const args = [];
+    if (samples === '0') conds.push('sample_id IS NULL');
     if (status === 'aktif') conds.push("status IN ('planlandi', 'uretimde', 'duraklatildi')");
     else if (status === 'uretimde-bitti') conds.push("status IN ('uretimde', 'bitti')");
     else if (['planlandi', 'uretimde', 'duraklatildi', 'bitti', 'iptal'].includes(status)) conds.push(`status = '${status}'`);
@@ -1046,6 +1060,12 @@ export class PlanningDb {
     const total = Number(this.db.prepare(`SELECT COUNT(*) AS n FROM work_orders ${where}`).get(...args).n);
     const items = this.db.prepare(`SELECT * FROM work_orders ${where} ORDER BY CASE status WHEN 'uretimde' THEN 0 ELSE 1 END, year DESC, seq DESC LIMIT ? OFFSET ?`).all(...args, limit, offset).map((r) => this.#woOut(r));
     return { total, items };
+  }
+
+  /** Bir numune formundan baslatilmis is emirleri, en yeni once. */
+  sampleWorkOrders(sampleId) {
+    return this.db.prepare('SELECT * FROM work_orders WHERE sample_id = ? ORDER BY year DESC, seq DESC')
+      .all(Number(sampleId)).map((r) => this.#woOut(r));
   }
 
   /**

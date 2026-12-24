@@ -38,6 +38,9 @@ const BASIS_LABEL = Object.freeze({ aralik: 'parçalar arası süreyle', cevrim:
 const dayText = (key) => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('tr-TR'); };
 const sec = (v) => (v === null || v === undefined ? '<span class="is-null">—</span>' : `${fmtDec(v, 1)} sn`);
 
+/** Numune iş emri rozeti (numune formundan açılan iş emri); normal iş emrinde boş metin. */
+export const sampleChip = (w) => (w?.sampleId == null ? '' : chip('info', '◆', `Numune ${w.sampleCode ?? ''}`.trim()));
+
 /** Uyari listesi: [{level: 'warn'|'info', text}] ya da duz metin dizisi. */
 export function warningsHtml(items) {
   const list = items.map((w) => (typeof w === 'string' ? { level: 'warn', text: w } : w));
@@ -178,6 +181,66 @@ export async function openStartDialog(no, onDone = () => {}, { machineId = null,
 }
 
 /**
+ * Numune formunu bu tezgahta üretime başlat (Tezgah başı): tezgah karttan sabit, üretilecek adet zorunlu.
+ * Sunucu numune için iş emrini açıp aynı anda başlatır.
+ * @param {object} sample /api/planning/shop/samples öğesi
+ * @param {{machineId: string, machineName?: string}} machine
+ * @param {(w: object) => void} [onDone]
+ */
+export function openSampleStartDialog(sample, { machineId, machineName = '' }, onDone = () => {}) {
+  const m = openModal({ title: `Numune üretimine başlat · ${sample.code}` });
+  const machineText = machineName && machineName !== machineId ? `${machineId} · ${machineName}` : machineId;
+  const product = [sample.stockCode, sample.productName].filter(Boolean).join(' ');
+  m.body.innerHTML =
+    `<p class="pl-wohead">${sampleChip({ sampleId: sample.id, sampleCode: sample.code })} <b>${cellText(sample.customer)}</b>${product ? ` · ${escapeHtml(product)}` : ''}</p>` +
+    (sample.woStatus === 'bitti' ? `<p class="notice">Bu numune daha önce üretildi${sample.woNo ? ` (iş emri <span class="mono">${escapeHtml(sample.woNo)}</span>)` : ''}.</p>` : '') +
+    '<form autocomplete="off"><div class="fld-grid">' +
+    `<label class="fld fld-touch"><span>Tezgah</span><input name="machine" value="${escapeHtml(machineText)}" disabled></label>` +
+    `<label class="fld fld-touch"><span>Üretilecek adet</span><input name="targetQty" inputmode="numeric" required autocomplete="off" value="${escapeHtml(sample.suggestedQty ?? '')}">` +
+    `${sample.sampleQty ? `<small class="hint">Numune formunda yazan miktar: ${escapeHtml(sample.sampleQty)}</small>` : ''}</label>` +
+    '<label class="fld fld-touch"><span>Yapan kişi (isteğe bağlı)</span><input name="person" maxlength="60" autocomplete="off"></label>' +
+    `<label class="fld fld-touch"><span>Başlangıç zamanı</span><input name="startAt" type="datetime-local"><small class="hint">${nowLocalHint}</small></label>` +
+    '</div><p class="notice notice-sim" data-role="err" hidden></p>' +
+    '<div class="dt-actions"><button type="button" class="icon-btn" data-act="close">Vazgeç</button><button type="submit" class="icon-btn btn-primary">Üretime başlat</button></div></form>';
+  const form = m.body.querySelector('form');
+  const e = form.elements;
+  e.person.value = rememberedPerson();
+  (e.targetQty.value ? e.person : e.targetQty).focus();
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const err = m.body.querySelector('[data-role="err"]');
+    const btn = form.querySelector('[type="submit"]');
+    err.hidden = true;
+    const raw = e.targetQty.value.trim();
+    // "1.500" binlik yazımı kabul; "1,5" / "1.5" gibi bir değer sessizce 15 sayılmasın
+    const qty = /^(\d+|\d{1,3}(\.\d{3})+)$/.test(raw) ? Number(raw.replace(/\./g, '')) : NaN;
+    if (!(qty > 0)) {
+      err.textContent = 'Üretilecek adet 0\'dan büyük bir tam sayı olmalı.';
+      err.hidden = false;
+      e.targetQty.focus();
+      return;
+    }
+    btn.disabled = true;
+    rememberPerson(e.person.value);
+    try {
+      const r = await post(`/api/planning/shop/samples/${encodeURIComponent(sample.id)}/start`, {
+        machineId, targetQty: qty, person: e.person.value, ...(e.startAt.value ? { startAt: e.startAt.value } : {}),
+      });
+      m.body.innerHTML =
+        `<div class="notice"><b>Numune üretime başlatıldı:</b> <span class="mono">${escapeHtml(r.no)}</span> · ${escapeHtml(r.machineId)} · ${escapeHtml(dateTimeText(r.startedAt))}` +
+        `${r.startTotal != null ? ` · tezgah sayacı ${fmtNum(r.startTotal)}` : ''}</div>` +
+        warningsHtml(r.warnings ?? []) +
+        '<div class="dt-actions"><button type="button" class="icon-btn btn-primary" data-act="close">Kapat</button></div>';
+      onDone(r);
+    } catch (e2) {
+      err.textContent = e2.message;
+      err.hidden = false;
+      btn.disabled = false;
+    }
+  });
+}
+
+/**
  * Bitir: o ana kadar sayilan adet gosterilir; onaylaninca sonuc dondurulur (hedef sapmasi uyarilir).
  * @param {string} no @param {(w: object) => void} [onDone]
  */
@@ -197,7 +260,7 @@ export async function openFinishDialog(no, onDone = () => {}) {
   }
   const p = w.progress;
   m.body.innerHTML =
-    `<p class="pl-wohead"><b class="mono">${escapeHtml(w.no)}</b> · ${escapeHtml(w.stockCode)} ${escapeHtml(w.productName ?? '')} · ${escapeHtml(w.machineId)}</p>` +
+    `<p class="pl-wohead">${sampleChip(w)} <b class="mono">${escapeHtml(w.no)}</b> · ${escapeHtml(w.stockCode)} ${escapeHtml(w.productName ?? '')} · ${escapeHtml(w.machineId)}</p>` +
     `<p class="notice">Şu ana kadar <b>${fmtNum(p?.produced ?? 0)}</b> adet sayıldı (hedef ${fmtNum(w.targetQty)}${p && p.remaining > 0 ? `, kalan ${fmtNum(p.remaining)}` : ''}). ` +
     'Bitirince bu sonuç dondurulur; sonradan gelen veri değiştirmez (yanlışsa "Üretime geri al" vardır).</p>' +
     warningsHtml(p?.warnings ?? []) +
@@ -206,7 +269,7 @@ export async function openFinishDialog(no, onDone = () => {}) {
     '<label class="fld fld-touch"><span>Yapan kişi (isteğe bağlı)</span><input name="person" maxlength="60" autocomplete="off"></label>' +
     (isAdminRole() ? '<label class="fld fld-touch"><span>Adet (elle, isteğe bağlı)</span><input name="qty" inputmode="numeric" autocomplete="off"><small class="hint">Boş bırakın: tezgah sayacından gelen adet. Doldurursan telemetri adedi yerine bu adet kaydedilir (tezgah sayımı geçmişte saklanır).</small></label>' : '') + '</div>' +
     '<p class="notice notice-sim" data-role="err" hidden></p>' +
-    '<div class="dt-actions"><button type="button" class="icon-btn" data-act="close">Vazgeç</button><button type="submit" class="icon-btn btn-primary">İş emrini bitir</button></div></form>';
+    `<div class="dt-actions"><button type="button" class="icon-btn" data-act="close">Vazgeç</button><button type="submit" class="icon-btn btn-primary">${w.sampleId != null ? 'Numuneyi bitir' : 'İş emrini bitir'}</button></div></form>`;
   const form = m.body.querySelector('form');
   form.elements.person.value = rememberedPerson();
   form.addEventListener('submit', async (ev) => {

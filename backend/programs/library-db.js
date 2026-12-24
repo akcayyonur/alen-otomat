@@ -355,6 +355,25 @@ export class LibraryDb {
       .map((r) => ({ customer: r.customer, name: r.name, content: toBuffer(r.content), createdAt: r.created_at }));
   }
 
+  /**
+   * Verilen adlardaki programlarin TUM kutuphanelerdeki en son surumu, icerigiyle (takim-uc-pens eslemesi).
+   * @returns {{library: string, customer: string, name: string, versionNo: number, createdAt: number, content: Buffer}[]}
+   */
+  copiesByNames(names) {
+    if (names.length === 0) return [];
+    return this.db
+      .prepare(
+        `SELECT p.library, p.customer, p.name, v.version_no, v.created_at, v.content
+           FROM programs p
+           JOIN program_versions v ON v.program_id = p.id
+            AND v.version_no = (SELECT MAX(version_no) FROM program_versions WHERE program_id = p.id)
+          WHERE p.name IN (${names.map(() => '?').join(',')})
+          ORDER BY p.library, p.customer, p.name`,
+      )
+      .all(...names)
+      .map((r) => ({ library: r.library, customer: r.customer, name: r.name, versionNo: r.version_no, createdAt: r.created_at, content: toBuffer(r.content) }));
+  }
+
   /** Bir kutuphanenin tum surumlerinin (program, surum, sha, boyut) ozeti: karsilastirma icin, icerik yok. */
   allVersionsIndex(library = 'ortak') {
     return this.db

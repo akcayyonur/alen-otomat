@@ -300,10 +300,11 @@ test('HTTP: GERCEKTEN gonderilen satir mikroSentAt ile isaretlenir, AYNI satir I
   }
 });
 
-test('HTTP: toplu ("tek siparişte") gonderim BASARILI olunca TUM onayli satirlar isaretlenir, AYNI taslak IKINCI KEZ toplu gonderilemez', async () => {
+test('HTTP: toplu ("tek siparişte") gonderim tek gonderilmis satiri atlar, KALANI gonderip isaretler; hepsi gidince 409', async () => {
   const http = await import('node:http');
   const { createPlanningRoutes } = await import('./routes.js');
   const { Planning } = await import('./planning.js');
+  const govdeler = [];
   const client = {
     configured: () => true,
     sqlQuery: async (sql) => {
@@ -311,7 +312,7 @@ test('HTTP: toplu ("tek siparişte") gonderim BASARILI olunca TUM onayli satirla
       if (sql.includes('MAX(sip_evrakno_sira)')) return [{ son: 754 }];
       return [{ sip_musteri_kod: '120.10.0007', ad: 'KONVEYÖR' }];
     },
-    call: async () => ({ IsError: false, StatusCode: 200 }),
+    call: async (endpoint, body) => { govdeler.push(body); return { IsError: false, StatusCode: 200 }; },
   };
   const p = new Planning({ dbFile: ':memory:', listMachines: () => [], productionEvents: () => [], liveMachine: () => null, mikroClient: client });
   p.mikroOrders = new (await import('./mikro-order.js')).MikroOrders({ client, writeEnabled: () => true });
@@ -333,8 +334,10 @@ test('HTTP: toplu ("tek siparişte") gonderim BASARILI olunca TUM onayli satirla
     await post(`/api/planning/incoming-orders/lines/${l1.id}/approve`);
     await post(`/api/planning/incoming-orders/lines/${l2.id}/approve`);
 
+    assert.equal((await post(`/api/planning/incoming-orders/lines/${l1.id}/mikro-send`)).status, 200);
     const sd1 = await post(`/api/planning/incoming-orders/${batch.id}/mikro-send`);
     assert.equal(sd1.status, 200);
+    assert.deepEqual(govdeler.at(-1).evraklar[0].satirlar.map((s) => s.sip_stok_kod), ['SR041.011'], 'yalniz gonderilmemis satir');
 
     const lines = (await j(`/api/planning/incoming-orders/${batch.id}`)).json.lines;
     for (const l of lines) assert.ok(typeof l.mikroSentAt === 'number' && l.mikroSentAt > 0, `satir ${l.id} isaretlenmeli`);

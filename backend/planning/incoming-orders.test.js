@@ -423,8 +423,11 @@ test('listBatches: en yeni once, durum sayaclari dogru', () => {
   p.close();
 });
 
-test('deleteBatch: gonderilmemis taslak satirlariyla silinir; bir satiri bile Mikro\'ya gonderilmisse silinemez', () => {
+test('deleteBatch: gonderilmemis silinir; gonderilmis olan Mikro\'da durdukca ya da sorulamiyorsa silinemez', async () => {
   const p = planlama();
+  let mikro = async () => [{ seri: 'SPR', sira: 815, stok: 'SR009.013' }];
+  const sorular = [];
+  p.mikroOrders = { findOrderRows: (q) => { sorular.push(q); return mikro(); } };
   p.createProduct({ stockCode: 'SR009.013', name: 'BOSCH RING', customerCode: '140100109' });
   const html = `<table>
     <tr><th>TESLİM TARİHİ</th><th>SİPARİŞ NUMARASI</th><th>MALZEME KODU</th><th>MALZEME AÇIKLAMASI</th><th>KALAN MİKTAR</th></tr>
@@ -440,12 +443,38 @@ test('deleteBatch: gonderilmemis taslak satirlariyla silinir; bir satiri bile Mi
   assert.deepEqual(p.incomingOrders.getBatch(gonderilmis.id).counts, sayac);
   assert.deepEqual(p.incomingOrders.listBatches().find((b) => b.id === gonderilmis.id).counts, sayac);
 
-  assert.throws(() => p.incomingOrders.deleteBatch(gonderilmis.id), (e) => e.status === 409 && e.code === 'has-sent-lines');
+  await assert.rejects(() => p.incomingOrders.deleteBatch(gonderilmis.id), (e) => e.status === 409 && e.code === 'has-sent-lines' && e.message.includes('SPR-815'));
+  assert.deepEqual(sorular[0], { belgeNos: ['1'], stockCodes: ['SR009.013'] });
+  mikro = async () => { throw new Error('baglanti yok'); };
+  await assert.rejects(() => p.incomingOrders.deleteBatch(gonderilmis.id), (e) => e.status === 502 && e.code === 'mikro-unreachable');
   assert.equal(p.incomingOrders.getBatch(gonderilmis.id).lines.length, 1);
 
-  assert.deepEqual(p.incomingOrders.deleteBatch(onayli.id), { deleted: true });
+  assert.deepEqual(await p.incomingOrders.deleteBatch(onayli.id), { deleted: true });
   assert.throws(() => p.incomingOrders.getLine(onayli.lines[0].id), (e) => e.status === 404);
-  assert.throws(() => p.incomingOrders.deleteBatch(onayli.id), (e) => e.status === 404);
+  await assert.rejects(() => p.incomingOrders.deleteBatch(onayli.id), (e) => e.status === 404);
+
+  mikro = async () => []; // kullanici siparisi Mikro'dan sildi
+  assert.deepEqual(await p.incomingOrders.deleteBatch(gonderilmis.id), { deleted: true });
+  p.close();
+});
+
+test('deleteBatch: ayni siparis sonradan baska taslaktan gonderildiyse eskisi Mikro\'ya sorulmadan silinir, yenisi silinemez', async () => {
+  const p = planlama();
+  p.mikroOrders = { findOrderRows: async () => [{ seri: 'SPR', sira: 816, stok: 'SR009.013' }] };
+  p.createProduct({ stockCode: 'SR009.013', name: 'BOSCH RING', customerCode: '140100109' });
+  const html = `<table>
+    <tr><th>TESLİM TARİHİ</th><th>SİPARİŞ NUMARASI</th><th>MALZEME KODU</th><th>MALZEME AÇIKLAMASI</th><th>KALAN MİKTAR</th></tr>
+    <tr><td>20.11.2026</td><td>SAS1</td><td>140100109</td><td>BOSCH RING</td><td>250</td></tr>
+  </table>`;
+  const eski = p.incomingOrders.importEmailTable(html);
+  const yeni = p.incomingOrders.importEmailTable(html);
+  for (const [b, at] of [[eski, 1000], [yeni, 2000]]) {
+    p.incomingOrders.approveLine(b.lines[0].id);
+    p.incomingOrders.markLinesSent([b.lines[0].id], { at });
+  }
+  await assert.rejects(() => p.incomingOrders.deleteBatch(yeni.id), (e) => e.code === 'has-sent-lines');
+  assert.deepEqual(await p.incomingOrders.deleteBatch(eski.id), { deleted: true });
+  await assert.rejects(() => p.incomingOrders.deleteBatch(yeni.id), (e) => e.code === 'has-sent-lines');
   p.close();
 });
 

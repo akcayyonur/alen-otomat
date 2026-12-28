@@ -202,7 +202,7 @@
  *   PUT  /api/planning/incoming-orders/lines/:id {qty?,deliveryDate?,custOrderNo?,price?,stockCode?}   bekleyen satiri duzeltir (onaydan once her sey duzelenebilir)
  *   POST /api/planning/incoming-orders/lines/:id/approve {stockCode?}   POST .../reject   bekleyen bir satiri karara baglar
  *   POST /api/planning/incoming-orders/:id/approve-matched         tam eslesen TUM bekleyen satirlari tek seferde onaylar (belirsiz/eslesmeyen atlanir)
- *   DELETE /api/planning/incoming-orders/:id                       taslagi siler; Mikro'ya satiri gonderilmis taslak silinemez (409)
+ *   DELETE /api/planning/incoming-orders/:id                       taslagi siler; gonderilmis siparis Mikro'da duruyorsa silinemez (409)
  *   GET  /api/planning/incoming-orders/mikro/customers?q=&limit=    musteri ara (CARI_HESAPLAR, yalniz admin)
  *   GET  /api/planning/incoming-orders/lines/:id/mikro-customer     urunun siparis gecmisinden musteriyi coz (yalniz admin)
  *   POST /api/planning/incoming-orders/lines/:id/mikro-preview|mikro-send {customerCode?, unitPriceValue?, note?}
@@ -897,7 +897,7 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
         return sendJson(res, 200, { customer: (await orderCustomer(batch, lines.map((l) => l.matchedStockCode))).customer }), true;
       }
       if (method === 'DELETE' && (m = /^\/api\/planning\/incoming-orders\/(\d{1,12})$/.exec(path))) {
-        return sendJson(res, 200, planning.incomingOrders.deleteBatch(Number(m[1]))), true;
+        return sendJson(res, 200, await planning.incomingOrders.deleteBatch(Number(m[1]))), true;
       }
       if (method === 'PUT' && (m = /^\/api\/planning\/incoming-orders\/(\d{1,12})$/.exec(path))) {
         return sendJson(res, 200, planning.incomingOrders.setBatchCustomer(Number(m[1]), await readJson(req))), true;
@@ -915,13 +915,7 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
             409, 'revision-in-batch',
           );
         }
-        // AYNI "ikinci kez gonderme" korumasi (yukaridaki satir-bazli yolla AYNI): bu satirlardan biri bile
-        // daha once gonderilmisse (tek satir yoluyla ya da onceki bir toplu gonderimle) bu YENI evrak
-        // denemesi tekrar duplicate yaratir - yalniz SEND engellenir, onizleme zararsiz kalir.
-        if (m[2] === 'send') {
-          const sent = lines.find((l) => l.mikroSentAt);
-          if (sent) throw new PlanningError(`Satır ${sent.id} zaten Mikro'ya gönderilmiş: bu taslak ikinci kez gönderilemez.`, 409, 'already-sent');
-        }
+        // Gonderilmis satirlar `lines` icinde YOK (approvedLinesForOrder): ayni satir ikinci kez gidemez.
         const b = await readJson(req);
         let customerCode = b.customerCode;
         if (!customerCode) {

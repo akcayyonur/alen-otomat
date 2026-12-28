@@ -30,11 +30,10 @@ function batchChip(c) {
   return c.reddedildi > 0 ? STATUS_CHIP.reddedildi : chip('none', '—', 'boş');
 }
 
-/** Gönderilmiş taslağın silme düğmesi basılamaz (sunucu da reddeder). */
+/** Gönderilmiş taslakta da basılır: sunucu Mikro'ya bakar, sipariş orada duruyorsa reddeder. */
 function deleteButton(b) {
-  return b.counts.gonderildi > 0
-    ? '<button type="button" class="icon-btn icon-btn-sm" disabled title="Mikro\'ya gönderilmiş taslak silinemez.">Sil</button>'
-    : `<button type="button" class="icon-btn icon-btn-sm" data-act="delete" data-id="${b.id}">Sil…</button>`;
+  const title = b.counts.gonderildi > 0 ? ' title="Gönderilmiş: yalnız sipariş Mikro\'dan silinmişse kaldırılır."' : '';
+  return `<button type="button" class="icon-btn icon-btn-sm" data-act="delete" data-id="${b.id}"${title}>Sil…</button>`;
 }
 const REVISION_LABEL = Object.freeze({ iptal: 'İptal', tarih: 'Termin değişti', miktar: 'Adet değişti', bilinmiyor: 'Revizyon notu anlaşılamadı' });
 const MAX_UPLOAD = 20 * 1024 * 1024;
@@ -98,6 +97,7 @@ export async function renderIncomingOrders(host) {
     const satir = Object.values(b.counts).reduce((a, n) => a + n, 0);
     const soru = `${b.filename ?? SOURCE_LABEL[b.source] ?? b.source} taslağı (${satir} satır) silinsin mi?` +
       (b.counts.onaylandi > 0 ? `\n\n${b.counts.onaylandi} onaylı satır Mikro'ya gönderilmemiş görünüyor.` : '') +
+      (b.counts.gonderildi > 0 ? `\n\n${b.counts.gonderildi} satır Mikro'ya gönderilmişti. Mikro'ya bakılacak; sipariş orada duruyorsa silinmez.` : '') +
       '\n\nYalnız bu listeden kalkar; Mikro\'da hiçbir şey silinmez.';
     if (!window.confirm(soru)) return;
     try {
@@ -117,7 +117,6 @@ export async function renderIncomingOrders(host) {
     if (ev.target.closest('[data-act="paste"]')) { openUploadDialog('email-table', load); return; }
     const del = ev.target.closest('[data-act="delete"]');
     if (del) { remove(st.batches.find((b) => b.id === Number(del.dataset.id))); return; }
-    if (ev.target.closest('button')) return; // basilamaz "Sil" satiri da acmasin
     const row = ev.target.closest('.pl-row');
     if (row) openBatchDialog(Number(row.dataset.id), load);
   };
@@ -270,8 +269,8 @@ async function openBatchDialog(id, onDone) {
     const pending = b.lines.filter((l) => l.status === 'bekliyor');
     const matchedPending = pending.filter((l) => l.matchStatus === 'tam');
     const approvedLines = b.lines.filter((l) => l.status === 'onaylandi');
-    const approvedCount = approvedLines.length;
-    const anySent = approvedLines.some((l) => l.mikroSentAt);
+    const unsent = approvedLines.filter((l) => !l.mikroSentAt);
+    const sentCount = approvedLines.length - unsent.length;
     // `.table-wrap`in KENDI ic kaydirmasi var (cok satirli taslaklarda asagi kaydirilir); her `draw()` cagrisinda
     // (ör. "Onayla"dan sonra) tabloyu TAMAMEN yeniden yazmak yeni DOM dugumunu hep scrollTop:0'dan basliyordu -
     // "Siparişler" ekranindaki AYNI hatanin (bkz. CLAUDE.md 2026-12-11) bu penceredeki kopyasi. Eski konumu al,
@@ -295,11 +294,12 @@ async function openBatchDialog(id, onDone) {
       (matchedPending.length > 0
         ? `<p class="pl-bar"><button type="button" class="icon-btn" data-act="approve-all">Tam eşleşen bekleyen ${matchedPending.length} satırı onayla</button></p>`
         : '') +
-      (approvedCount > 0
-        ? anySent
-          ? `<p class="pl-bar"><button type="button" class="icon-btn" disabled title="Bu taslaktaki onaylı satırlar zaten Mikro'ya gönderildi; ikinci kez gönderilemez.">✓ Onaylı ${approvedCount} satır Mikro'ya gönderildi</button></p>`
-          : `<p class="pl-bar"><button type="button" class="icon-btn btn-primary" data-act="mikro-batch">Onaylı ${approvedCount} satırı TEK siparişte Mikro'ya gönder…</button></p>`
-        : '') +
+      (unsent.length > 0
+        ? `<p class="pl-bar"><button type="button" class="icon-btn btn-primary" data-act="mikro-batch">${sentCount > 0 ? 'Kalan' : 'Onaylı'} ${unsent.length} satırı TEK siparişte Mikro'ya gönder…</button>` +
+          (sentCount > 0 ? ` <span class="hint">${sentCount} satır daha önce gönderildi; kalanlar yeni bir sipariş olur.</span>` : '') + '</p>'
+        : sentCount > 0
+          ? `<p class="pl-bar"><button type="button" class="icon-btn" disabled title="İkinci kez gönderilemez.">✓ Onaylı ${sentCount} satır Mikro'ya gönderildi</button></p>`
+          : '') +
       (error ? `<p class="notice notice-sim">${escapeHtml(error)}</p>` : '') +
       (b.lines.length === 0 ? '<p class="empty">Satır çıkarılamadı.</p>' :
         '<div class="table-wrap table-wrap-tall"><table class="tbl tbl-pl"><thead><tr><th>#</th><th>Müşteri sip. no</th><th>Kod</th><th>Açıklama</th>' +
@@ -334,8 +334,13 @@ async function openBatchDialog(id, onDone) {
     else if (act === 'pick') openProductPicker((stockCode) => run(() => post(`/api/planning/incoming-orders/lines/${lineId}/approve`, { stockCode })));
     else if (act === 'batch-customer') openCustomerPicker((code, name) => run(() => put(`/api/planning/incoming-orders/${id}`, { customerCode: code, customerName: name })));
     else if (act === 'batch-customer-auto') run(() => put(`/api/planning/incoming-orders/${id}`, { customerCode: null }));
-    else if (act === 'mikro') openMikroSendDialog(lineId, b.lines.find((x) => x.id === Number(lineId))?.price, () => run(() => Promise.resolve()));
-    else if (act === 'mikro-batch') openBatchMikroSendDialog(id, b.lines.filter((l) => l.status === 'onaylandi'), () => run(() => Promise.resolve()));
+    else if (act === 'mikro') {
+      const line = b.lines.find((x) => x.id === Number(lineId));
+      // tek satir gonderimi AYRI bir evrak acar (revizyon haric: o var olan satiri gunceller)
+      const others = line.isRevision && line.existingEvrakSeri ? 0
+        : b.lines.filter((l) => l.id !== line.id && l.status === 'onaylandi' && !l.mikroSentAt).length;
+      openMikroSendDialog(lineId, line.price, () => run(() => Promise.resolve()), others);
+    } else if (act === 'mikro-batch') openBatchMikroSendDialog(id, b.lines.filter((l) => l.status === 'onaylandi' && !l.mikroSentAt), () => run(() => Promise.resolve()));
     else if (act === 'edit') openLineEditDialog(b.lines.find((x) => x.id === Number(lineId)), () => run(() => Promise.resolve()));
   });
 }
@@ -388,7 +393,7 @@ function openLineEditDialog(line, onSaved) {
  * ÇÖZÜLMEYE çalışılır (`mikro-customer`); bulunamazsa elle aranır (CARI_HESAPLAR). "Mikro'ya gönder" yalnız
  * `MIKRO_WRITE_ENABLED=1` iken gerçekten yazar — kapalıyken her zaman 409 `mikro-write-disabled` döner.
  */
-function openMikroSendDialog(lineId, linePrice, onDone) {
+function openMikroSendDialog(lineId, linePrice, onDone, others = 0) {
   const m = openModal({ title: 'Mikro\'ya gönder' });
   // Fiyat, taslaktan cikarilan/duzeltilen deger ile ONCEDEN DOLAR (bos degilse) — kullanici yine de degistirebilir.
   const st = { customerCode: null, customerName: null, unitPrice: priceInputValue(linePrice), currency: '', note: '', preview: null, busy: false, error: null, sent: null };
@@ -396,6 +401,7 @@ function openMikroSendDialog(lineId, linePrice, onDone) {
   function draw() {
     m.body.innerHTML =
       '<p class="hint">Bu, araştırılmış bir yazma yoludur — henüz gerçek Mikro\'ya karşı denenmedi. Önce "Önizle" ile gönderilecek içeriği kontrol edin.</p>' +
+      (others > 0 ? `<p class="notice notice-sim">Bu satır <b>ayrı bir sipariş</b> olur. ${others} onaylı satır daha var; hepsi tek siparişte olsun istiyorsanız bu pencereyi kapatıp "TEK siparişte gönder" düğmesini kullanın.</p>` : '') +
       `<label class="fld"><span>Müşteri</span>` +
       (st.customerCode
         ? `<div class="pl-bar"><span class="mono">${escapeHtml(st.customerCode)}</span> <span>${cellText(st.customerName)}</span> <button type="button" class="icon-btn icon-btn-sm" data-act="pick-customer">Değiştir…</button></div>`

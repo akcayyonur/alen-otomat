@@ -557,14 +557,43 @@ export class IncomingOrders {
 
   /**
    * Taslağı satırlarıyla siler (listede birikenleri temizlemek için). Mikro'da hiçbir şey silinmez/yazılmaz.
-   * Tek satırı bile Mikro'ya gönderilmiş taslak silinemez: gönderimin buradaki tek kaydı odur.
+   * Mikro'ya satırı gönderilmiş taslak, o sipariş Mikro'da DURDUKÇA silinemez (gönderimin kaydı odur).
    */
-  deleteBatch(id) {
+  async deleteBatch(id) {
     const b = this.getBatch(id); // yoksa 404
-    if (b.counts.gonderildi > 0) throw new PlanningError('Bu taslaktan Mikro\'ya satır gönderilmiş: silinemez.', 409, 'has-sent-lines');
+    const sent = b.lines.filter((l) => l.mikroSentAt);
+    if (sent.length) await this.#assertGoneFromMikro(b, sent);
     this.db.prepare('DELETE FROM incoming_lines WHERE batch_id = ?').run(id);
     this.db.prepare('DELETE FROM incoming_batches WHERE id = ?').run(id);
     return { deleted: true };
+  }
+
+  /**
+   * Gönderilmiş satırların silinmeye engel olup olmadığını denetler. Aynı sipariş (sipariş no + ürün) sonradan
+   * BAŞKA bir taslaktan da gönderildiyse kayıt orada kalır (ör. PDF yeniden yüklenip tek siparişte gönderildi).
+   * Kalanlar Mikro'ya sorulur. Sipariş numarası olarak taslaktaki TÜM numaralar aranır: toplu gönderim evrakın
+   * tamamına ilk satırın numarasını yazar. Emin olunamayan her durumda silme REDDEDİLİR.
+   */
+  async #assertGoneFromMikro(b, sent) {
+    const later = this.db.prepare(
+      'SELECT 1 FROM incoming_lines WHERE batch_id != ? AND mikro_sent_at > ? AND cust_order_no = ? AND matched_stock_code = ?',
+    );
+    const only = sent.filter((l) => !(l.custOrderNo && later.get(b.id, l.mikroSentAt, l.custOrderNo, l.matchedStockCode)));
+    if (only.length === 0) return;
+    const belgeNos = b.lines.map((l) => l.custOrderNo).filter(Boolean);
+    if (belgeNos.length === 0) {
+      throw new PlanningError('Bu taslakta sipariş numarası yok, Mikro\'da denetlenemiyor: silinemez.', 409, 'has-sent-lines');
+    }
+    let rows;
+    try {
+      rows = await this.planning.mikroOrders.findOrderRows({ belgeNos, stockCodes: only.map((l) => l.matchedStockCode) });
+    } catch (err) {
+      throw new PlanningError(`Mikro'ya sorulamadı, taslak silinmedi: ${err.message}`, 502, 'mikro-unreachable');
+    }
+    if (rows.length) {
+      const evraklar = [...new Set(rows.map((r) => `${r.seri}-${r.sira}`))].join(', ');
+      throw new PlanningError(`Bu sipariş Mikro'da duruyor (${evraklar}): taslak silinemez.`, 409, 'has-sent-lines');
+    }
   }
 
   #batchOut(b, counts = {}) {
@@ -698,8 +727,11 @@ export class IncomingOrders {
    */
   approvedLinesForOrder(batchId) {
     const b = this.getBatch(batchId);
-    const approved = b.lines.filter((l) => l.status === 'onaylandi');
-    if (approved.length === 0) throw new PlanningError('Önce en az bir satırı onaylayın.', 400, 'no-lines');
+    const all = b.lines.filter((l) => l.status === 'onaylandi');
+    if (all.length === 0) throw new PlanningError('Önce en az bir satırı onaylayın.', 400, 'no-lines');
+    // Tek tek gönderilmiş satırlar yeni evraka girmez; kalanlar yine birlikte gönderilebilir.
+    const approved = all.filter((l) => !l.mikroSentAt);
+    if (approved.length === 0) throw new PlanningError('Onaylı satırların hepsi zaten Mikro\'ya gönderilmiş.', 409, 'already-sent');
     const missing = approved.find((l) => !l.matchedStockCode);
     if (missing) throw new PlanningError(`Satır #${missing.rowNo} bir ürüne eşli değil.`, 400, 'no-product');
     return { batch: b, lines: approved };

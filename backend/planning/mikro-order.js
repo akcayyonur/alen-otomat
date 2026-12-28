@@ -250,6 +250,18 @@ export class MikroOrders {
   }
 
   /**
+   * Mikro'da HÂLÂ duran sipariş satırları: müşteri sipariş numarası (`sip_belgeno`) ve stok kodu listelerine
+   * uyanlar (salt okuma). Gönderilmiş bir taslak silinmeden önce sorulur.
+   */
+  async findOrderRows({ belgeNos, stockCodes }) {
+    const list = (values) => [...new Set(values)].map((v) => `N'${String(v).replace(/'/g, "''")}'`).join(',');
+    return this.client.sqlQuery(
+      'SELECT sip_evrakno_seri AS seri, sip_evrakno_sira AS sira, sip_stok_kod AS stok FROM SIPARISLER ' +
+      `WHERE sip_tip = 0 AND sip_belgeno IN (${list(belgeNos)}) AND sip_stok_kod IN (${list(stockCodes)})`,
+    );
+  }
+
+  /**
    * Sıradaki sipariş evrak numarası ("SPR" serisi) — gerçek ekranda "Yeni" denince Mikro'nun önerdiği AYNI
    * mantık (son sıra + 1); bkz. dosya başı. Bu, API'nin boş bırakılınca otomatik numaralayacağının KANITI
    * DEĞİL — yalnızca masaüstü istemcinin yaptığını biz de elle yapıyoruz.

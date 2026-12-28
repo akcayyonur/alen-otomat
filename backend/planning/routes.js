@@ -187,7 +187,7 @@
  *   GET  /api/planning/gkk-folder                        GKK KALITE RAPORU klasoru durumu;  PUT .../dir {dir}  klasoru ayarla;  POST .../match {}  dosyalari HAMMADDE CINSINE gore GKK kayitlarina esle (tek seferlik; yonetici)
  *   GET  /api/planning/gkk-files/:id                     kalite raporu PDF'ini indir/ac (okuma: giris yapmis herkes);  DELETE ... kaldir (yonetici)
  *   GET  /api/planning/first-approvals?q=&year=         ilk onay raporlari / numune takip listesi (EYS.FR.013; okuma: herkes)
- *   POST /api/planning/first-approvals {woNo, person?, again?}   usta tezgah basinda numara alir (operator + yonetici; elle kayit yoneticiye ozel); PUT|DELETE .../:id, PUT .../sequence (yonetici)
+ *   POST /api/planning/first-approvals {woNo, person?, again?}   usta tezgah basinda numara alir ya da elle kayit girer; PUT .../:id duzeltir ("ilkonay" yazabilen rol); DELETE .../:id, PUT .../sequence (yonetici)
  *   GET  /api/planning/work-orders/:no/drawings.pdf     is emrinin teknik resimleri TEK PDF'te birlesik (okuma: herkes)
  *   GET  /api/planning/work-orders/:no/print.pdf        is emri FORMU (on sayfa) + teknik resimler (arka sayfalar) TEK PDF'te: ekranda gosterilen ve yazdirilan dosya (okuma: herkes)
  *   POST /api/planning/work-orders/:no/drawings?name=   govde = ham PDF (yonetici);  DELETE .../drawings/:id
@@ -1108,15 +1108,7 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
             limit: intParam(url, 'limit', 200, { min: 1, max: 1000 }), offset: intParam(url, 'offset', 0, { max: 1_000_000 }),
           })), true;
         }
-        if (method === 'POST') {
-          const body = await readJson(req);
-          // Admin-disi yalniz bir is emrinden numara alabilir; alanlari kendisi yazamaz (elle kayit yoneticiye ozel)
-          if (!req.user?.isAdmin) {
-            const extra = Object.keys(body).filter((k) => !['woNo', 'person', 'again'].includes(k));
-            if (!body.woNo || extra.length > 0) throw new PlanningError('Yalnız yönetici elle kayıt girebilir: bir iş emrinden numara alıyorsanız yalnız iş emri no ve operatör gerekir.', 403);
-          }
-          return sendJson(res, 201, planning.quality.createApproval(body, { by: who(req) })), true;
-        }
+        if (method === 'POST') return sendJson(res, 201, planning.quality.createApproval(await readJson(req), { by: who(req) })), true;
       }
       if (method === 'PUT' && path === '/api/planning/first-approvals/sequence') return sendJson(res, 200, planning.quality.setApprovalSequence((await readJson(req)).last)), true;
       if ((m = /^\/api\/planning\/first-approvals\/(\d{1,12})$/.exec(path))) {

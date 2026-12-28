@@ -538,20 +538,18 @@ test('HTTP: GKK, ilk onay (operatör sınırı), çizim yükle / birleşik PDF i
     assert.equal((await j(`/api/planning/gkk/${g.json.id}`, 'DELETE')).status, 200);
     assert.equal((await j('/api/planning/gkk/99999', 'DELETE')).status, 404);
 
-    // ilk onay: operator yalniz is emrinden numara alir
+    // ilk onay: yazabilen rol is emrinden numara alir; elle kayit ve duzeltme de acik
     st.live.set('CNC-01', canli(100));
     const w = (await j('/api/planning/work-orders', 'POST', { stockCode: 'ST001.013', targetQty: 20, machineId: 'CNC-01' })).json;
     await j(`/api/planning/work-orders/${w.no}/start`, 'POST', {});
     user = { isAdmin: false, username: 'fabrika' };
-    assert.equal((await j('/api/planning/first-approvals', 'POST', { stockCode: 'ST001.013' })).status, 403, 'operator elle kayıt açamaz');
-    assert.equal((await j('/api/planning/first-approvals', 'POST', { woNo: w.no, stockCode: 'BASKA' })).status, 403, 'operator alan yazamaz');
     const fa = await j('/api/planning/first-approvals', 'POST', { woNo: w.no, person: 'Ayşe' });
     assert.deepEqual([fa.status, fa.json.code, fa.json.createdBy, fa.json.operator], [201, 'İ26-001', 'fabrika', 'Ayşe']);
     assert.equal((await j('/api/planning/first-approvals', 'POST', { woNo: w.no })).json.code, 'exists');
     assert.equal((await j('/api/planning/first-approvals', 'POST', { woNo: w.no, again: true })).status, 201);
+    assert.equal((await j('/api/planning/first-approvals', 'POST', { stockCode: 'ST002.001', person: 'Veli' })).json.stockCode, 'ST002.001', 'admin olmayan elle açabilir');
+    assert.equal((await j(`/api/planning/first-approvals/${fa.json.id}`, 'PUT', { note: 'x' })).json.note, 'x', 'admin olmayan düzeltebilir');
     user = { isAdmin: true, username: 'ali' };
-    assert.equal((await j('/api/planning/first-approvals', 'POST', { stockCode: 'ST002.001', person: 'Veli' })).json.stockCode, 'ST002.001', 'yönetici elle açabilir');
-    assert.equal((await j(`/api/planning/first-approvals/${fa.json.id}`, 'PUT', { note: 'x' })).json.note, 'x');
     const fl = await j('/api/planning/first-approvals?q=ayşe&year=2026');
     assert.deepEqual([fl.json.total, fl.json.next.code], [1, 'İ26-004'], 'arama operatör adında; sıradaki kod 3 kayıttan sonra 004');
     assert.equal((await j('/api/planning/first-approvals')).json.total, 3);

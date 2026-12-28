@@ -126,9 +126,10 @@ export const SCREEN_ROUTES = Object.freeze([
   [['POST'], /^\/api\/planning\/sources\/refresh$/, 'gkk', 'write'],
   [['POST'], /^\/api\/planning\/import$/, 'gkk', 'write'],
 
-  // ilk onay raporu (EYS.FR.013): okuma herkese, usta is emrinden numara ALABILIR (elle kayit/duzelt/sil/taban yonetici)
+  // ilk onay raporu (EYS.FR.013): okuma herkese; yazabilen rol numara alir, elle kayit girer ve duzeltir (sil/taban yonetici)
   [['GET'], /^\/api\/planning\/first-approvals$/, 'ilkonay', 'read'],
   [['POST'], /^\/api\/planning\/first-approvals$/, 'ilkonay', 'write'],
+  [['PUT'], /^\/api\/planning\/first-approvals\/\d+$/, 'ilkonay', 'write'],
 
   // numune takip (EYS.FR.012): olusturma/duzenleme/karar herkese (usta doldurur, ofis karari isaretler); sira tabani/silme kayitsiz -> admin
   // yeni urun kodu olusturma (2026-11-13): grup listesi + onizleme okuma; Mikro yeniden deneme uclari create/update ile AYNI yazma yetkisi

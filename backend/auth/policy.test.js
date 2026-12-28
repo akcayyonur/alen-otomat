@@ -144,11 +144,12 @@ test('ekran: GKK rapor no - okuma herkese, usta numara alir/duzeltir/siler (2026
   assert.equal(K('PUT', '/api/planning/gkk/sequence'), 'admin');
 });
 
-test('ekran: ilk onay raporu - okuma herkese, usta numara ALABILIR; duzelt/sil/taban yonetici', () => {
+test('ekran: ilk onay raporu - okuma herkese; numara alma/elle kayit/duzeltme yazabilen role; sil/taban yonetici', () => {
   S('GET', '/api/planning/first-approvals', 'ilkonay', 'read');
   S('POST', '/api/planning/first-approvals', 'ilkonay', 'write');
+  S('PUT', '/api/planning/first-approvals/5', 'ilkonay', 'write');
   for (const [m, p] of [
-    ['PUT', '/api/planning/first-approvals/5'], ['DELETE', '/api/planning/first-approvals/5'], ['PUT', '/api/planning/first-approvals/sequence'], ['GET', '/api/planning/first-approvals/5'],
+    ['DELETE','/api/planning/first-approvals/5'], ['PUT', '/api/planning/first-approvals/sequence'], ['GET', '/api/planning/first-approvals/5'],
   ]) assert.equal(K(m, p), 'admin', `${m} ${p}`);
 });
 

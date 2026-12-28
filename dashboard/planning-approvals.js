@@ -2,8 +2,8 @@
  * Planlama > İlk onay raporu: İlk Baskı Onay / Numune Takip Listesi (EYS.FR.013) — ilk onay raporunun KENDİSİ.
  *
  * İlk parça yapılıp ölçülünce usta tezgah başında bir iş emri için numara alır (İ26-1281); kayıt ürün kodu, GK kodu, iş emri no, tarih, operatör ve
- * CNC no'yu taşır ve iş emrinin "ilk onay rapor no" alanı kendiliğinden yazılır. Herkes okur; numarayı usta/yönetici alır; elle kayıt, düzeltme ve
- * silme yöneticiye özel. Listeyi kâğıt formun düzeninde yazdırabilirsiniz.
+ * CNC no'yu taşır ve iş emrinin "ilk onay rapor no" alanı kendiliğinden yazılır. Herkes okur; yazabilen rol numara alır, elle kayıt girer ve
+ * düzeltir; silme ve numara tabanı yöneticiye özel. Listeyi kâğıt formun düzeninde yazdırabilirsiniz.
  */
 import { escapeHtml } from './format.js';
 import { api, post } from './lib-common.js';
@@ -65,7 +65,8 @@ export function renderApprovals(host) {
     '<div class="pl-bar"><input type="search" class="pl-search pl-search-big" data-role="q" placeholder="Kod, ürün kodu, GK kodu, iş emri no ya da operatör ara…" aria-label="İlk onay ara" autocomplete="off">' +
     '<label class="fld-inline">Yıl <select data-role="year"><option value="">Tümü</option></select></label>' +
     '<button type="button" class="icon-btn" data-act="print">Listeyi yazdır</button>' +
-    (admin ? '<button type="button" class="icon-btn" data-act="seq">Numara tabanı…</button><button type="button" class="icon-btn" data-act="manual">Elle kayıt…</button>' : '') +
+    (admin ? '<button type="button" class="icon-btn" data-act="seq">Numara tabanı…</button>' : '') +
+    (yazabilir ? '<button type="button" class="icon-btn" data-act="manual">Elle kayıt…</button>' : '') +
     (yazabilir ? '<button type="button" class="icon-btn btn-primary" data-act="from-wo">İş emrinden numara al…</button>' : '') + '</div>' +
     '<p class="hint" data-role="count"></p>' +
     '<div class="table-wrap table-wrap-tall" data-role="list"></div>';
@@ -81,7 +82,8 @@ export function renderApprovals(host) {
         `<tr><td class="mono pl-gk-no"><b>${escapeHtml(a.code)}</b></td><td class="mono"><b>${cellText(a.stockCode)}</b></td><td class="mono">${cellText(a.gkCode)}</td>` +
         `<td class="mono">${cellText(a.woNo)}</td><td>${dateText(a.approvedOn)}</td><td>${cellText(a.operator)}</td><td class="num">${a.cncNo ?? cellText(null)}</td>` +
         `<td class="nowrap"><button type="button" class="icon-btn icon-btn-sm" data-act="label" data-id="${a.id}">Etiketi yazdır</button>` +
-        (admin ? ` <button type="button" class="icon-btn icon-btn-sm" data-act="edit" data-id="${a.id}">Düzenle</button> <button type="button" class="icon-btn icon-btn-sm" data-act="delete" data-id="${a.id}">Sil</button>` : '') + '</td></tr>').join('') +
+        (yazabilir ? ` <button type="button" class="icon-btn icon-btn-sm" data-act="edit" data-id="${a.id}">Düzenle</button>` : '') +
+        (admin ? ` <button type="button" class="icon-btn icon-btn-sm" data-act="delete" data-id="${a.id}">Sil</button>` : '') + '</td></tr>').join('') +
       '</tbody></table>';
     const ySel = $('year');
     ySel.innerHTML = '<option value="">Tümü</option>' + st.years.map((y) => `<option value="${y}"${String(y) === st.year ? ' selected' : ''}>${y}</option>`).join('');
@@ -272,7 +274,7 @@ function openApprovalFromWo(onDone) {
   load();
 }
 
-/* ======================================================================= elle kayıt / düzenleme (yönetici) */
+/* ======================================================================= elle kayıt / düzenleme */
 
 async function openApprovalForm(item, onSaved) {
   const m = openModal({ title: item ? `İlk onay kaydı · ${item.code}` : 'Elle ilk onay kaydı', wide: true });

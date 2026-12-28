@@ -3,6 +3,8 @@ package com.alenotomat.tablet;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.net.http.SslError;
@@ -274,8 +276,17 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** Uygulama su anda tabletin secili ana ekrani mi. */
+    private boolean isHomeScreen() {
+        Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+        ResolveInfo info = getPackageManager().resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
+        return info != null && info.activityInfo != null && getPackageName().equals(info.activityInfo.packageName);
+    }
+
     /** Iki kez basinca uygulama kapanmaz, arkaya alinir: acik form kaybolmaz. */
     private void exitOrWarn() {
+        // Ana ekranin arkasinda bir sey yok: geri tusu burada hicbir sey yapmaz.
+        if (isHomeScreen()) return;
         if (back.confirmExit(SystemClock.elapsedRealtime())) moveTaskToBack(true);
         else Toast.makeText(this, R.string.shell_exit_hint, Toast.LENGTH_SHORT).show();
     }

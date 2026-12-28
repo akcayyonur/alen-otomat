@@ -2,11 +2,14 @@ package com.alenotomat.tablet;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -94,6 +97,8 @@ public class SetupActivity extends Activity {
         if (!firstRun) {
             form.addView(ShellViews.button(context, getString(R.string.shell_cancel), this::finish),
                     ShellViews.spaced(context, 8));
+            form.addView(ShellViews.button(context, getString(R.string.setup_change_home), this::openHomeSettings),
+                    ShellViews.spaced(context, 32));
         }
 
         TextView version = ShellViews.text(context, 14, Color.rgb(110, 110, 125));
@@ -112,6 +117,15 @@ public class SetupActivity extends Activity {
         scroll.setFitsSystemWindows(true);
         scroll.addView(center);
         return scroll;
+    }
+
+    /** Android'in "ana ekran uygulamasi" secimi; o ekran yoksa genel ayarlar acilir. */
+    private void openHomeSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_HOME_SETTINGS));
+        } catch (ActivityNotFoundException e) {
+            startActivity(new Intent(Settings.ACTION_SETTINGS));
+        }
     }
 
     private TextView label(int text) {

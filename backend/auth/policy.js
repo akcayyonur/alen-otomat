@@ -240,6 +240,7 @@ export const SCREEN_ROUTES = Object.freeze([
   [['PUT'], /^\/api\/planning\/incoming-orders\/lines\/\d{1,12}$/, 'yenisiparis', 'write'],
   [['POST'], /^\/api\/planning\/incoming-orders\/lines\/\d{1,12}\/(?:approve|reject)$/, 'yenisiparis', 'write'],
   [['POST'], /^\/api\/planning\/incoming-orders\/\d{1,12}\/approve-matched$/, 'yenisiparis', 'write'],
+  [['DELETE'], /^\/api\/planning\/incoming-orders\/\d{1,12}$/, 'yenisiparis', 'write'], // gonderilmis taslak sunucuda reddedilir
 
   [['GET'], /^\/api\/planning\/material(?:\/.*)?$/, 'hammadde', 'read'],
   [['POST'], /^\/api\/planning\/material\/mikro\/(?:transfer|virman)-preview$/, 'hammadde', 'read'],

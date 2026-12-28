@@ -213,6 +213,7 @@ test('ekran: yeni siparisler (mail/PDF taslak) - taslak okuma/olusturma/karar ro
   S('POST', '/api/planning/incoming-orders/lines/5/approve', 'yenisiparis', 'write');
   S('POST', '/api/planning/incoming-orders/lines/5/reject', 'yenisiparis', 'write');
   S('POST', '/api/planning/incoming-orders/5/approve-matched', 'yenisiparis', 'write');
+  S('DELETE', '/api/planning/incoming-orders/5', 'yenisiparis', 'write');
   for (const [m, p] of [
     ['GET', '/api/planning/incoming-orders/mikro/customers'], ['GET', '/api/planning/incoming-orders/lines/5/mikro-customer'],
     ['POST', '/api/planning/incoming-orders/lines/5/mikro-preview'], ['POST', '/api/planning/incoming-orders/lines/5/mikro-send'],

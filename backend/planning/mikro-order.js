@@ -55,6 +55,7 @@
 import { PlanningError } from './errors.js';
 import { stockCodeOf, likeTermForMikro } from './mikro-stock.js';
 import { text } from './fields.js';
+import { foldTr } from './normalize.js';
 
 const SIP_TIP_TALEP = '0';
 const SIP_CINS_NORMAL = '0';
@@ -63,6 +64,10 @@ const SIP_VERGI_PNTR = '4';
 const SIP_BIRIM_PNTR = '1';
 const SIP_HAREKETTIPI_STOK = '0';
 const ORDER_SERI = 'SPR';
+// Mikro doviz numaralari (gercek SIPARISLER verisiyle: EUR siparisleri 2, fn_KurBul(…,1) = alt doviz kuru = USD).
+const CURRENCY_NO = Object.freeze({ TL: 0, USD: 1, EUR: 2 });
+const CURRENCY_CODE = Object.freeze({ 0: 'TL', 1: 'USD', 2: 'EUR' });
+const AYVAZ_N = 'AYVAZ N';
 const MAX_QTY = 1_000_000;
 const round = (x, d) => Math.round(x * 10 ** d) / 10 ** d;
 
@@ -143,15 +148,81 @@ export class MikroOrders {
    * (bkz. dosya başı). Hiç sipariş geçmişi yoksa `null` döner (ilk kez sipariş edilen ürün): çağıran
    * `searchCustomers` ile elle seçime düşer.
    */
-  async resolveCustomerForStock(stockCode) {
+  async resolveCustomerForStock(stockCode, { excludeAyvazN = false } = {}) {
     const code = stockCodeOf(stockCode);
     const safe = likeTermForMikro(code);
     const rows = await this.client.sqlQuery(
       `SELECT TOP 1 sip_musteri_kod, dbo.fn_CarininIsminiBul(0, sip_musteri_kod) AS ad FROM SIPARISLER ` +
-      `WHERE sip_stok_kod = '${safe}' AND sip_tip = 0 ORDER BY sip_tarih DESC`,
+      `WHERE sip_stok_kod = '${safe}' AND sip_tip = 0` +
+      (excludeAyvazN ? ` AND dbo.fn_CarininIsminiBul(0, sip_musteri_kod) NOT LIKE '${AYVAZ_N} %'` : '') +
+      ' ORDER BY sip_tarih DESC',
     );
     if (rows.length === 0) return null;
     return { customerCode: String(rows[0].sip_musteri_kod), name: String(rows[0].ad ?? '').trim() };
+  }
+
+  /**
+   * Taslağın TAMAMI için müşteri. Ayvaz N (Bulgaristan) Ayvaz ile AYNI ürün kartlarını kullandığı için "bu ürünü
+   * son kim sipariş etti" kuralı onu ayıramaz: belge Ayvaz N ise cari ADIYLA bulunur; belge (PDF) Türkiye Ayvaz'ı
+   * ise geçmişte Ayvaz N'ye ait siparişler yok sayılır. `codes` birden çoksa müşteri seçilmez (kullanıcı seçer).
+   * @param {{guess?:string, source?:string, stockCodes:string[]}} input
+   * @returns {Promise<{customer:({customerCode:string,name:string}|null), codes:string[]}>}
+   */
+  async resolveOrderCustomer({ guess = null, source = null, stockCodes }) {
+    if (foldTr(guess) === AYVAZ_N) { // tahmin "Ayvaz N" yazimiyla gelir, cari unvani buyuk harflidir
+      const found = (await this.searchCustomers(AYVAZ_N)).filter((c) => foldTr(c.name).startsWith(`${AYVAZ_N} `));
+      return { customer: found.length === 1 ? found[0] : null, codes: found.map((c) => c.customerCode) };
+    }
+    const excludeAyvazN = guess === 'Ayvaz' && source === 'pdf';
+    const resolved = (await Promise.all(stockCodes.map((c) => this.resolveCustomerForStock(c, { excludeAyvazN })))).filter(Boolean);
+    const codes = [...new Set(resolved.map((r) => r.customerCode))];
+    return { customer: codes.length === 1 ? resolved[0] : null, codes };
+  }
+
+  /**
+   * Müşterinin sipariş dövizi: EN SON siparişindeki (`sip_doviz_cinsi`), hiç siparişi yoksa cari kartındaki.
+   * Kart tek başına yetmez (gerçek veri, 2026-12-28: Siamp kartında TL yazar, 82 siparişinin hepsi EUR).
+   * @returns {Promise<number|null>} 0 TL, 1 USD, 2 EUR
+   */
+  async customerCurrency(customerCode) {
+    const safe = likeTermForMikro(customerCodeOf(customerCode));
+    const last = await this.client.sqlQuery(
+      `SELECT TOP 1 sip_doviz_cinsi FROM SIPARISLER WHERE sip_musteri_kod = '${safe}' AND sip_tip = 0 ORDER BY sip_tarih DESC, sip_evrakno_sira DESC`,
+    );
+    if (last[0]?.sip_doviz_cinsi != null) return Number(last[0].sip_doviz_cinsi);
+    const card = await this.client.sqlQuery(`SELECT cari_doviz_cinsi FROM CARI_HESAPLAR WHERE cari_kod = '${safe}'`);
+    return card[0]?.cari_doviz_cinsi == null ? null : Number(card[0].cari_doviz_cinsi);
+  }
+
+  /**
+   * Siparişin döviz bilgisi: elle seçilen > belgede yazan > müşterinin son siparişi. Belge ile müşteri UYUŞMUYORSA
+   * ve elle seçim yoksa gönderim durur (çoğunlukla yanlış müşteri demektir). TL'de kur gönderilmez (eski davranış);
+   * dövizde kur Mikro'nun kendi `fn_KurBul`'undan (gerçek siparişlerdeki `sip_doviz_kuru` ile birebir aynı),
+   * `sip_alt_doviz_kuru` = aynı günün USD kuru.
+   * @param {{customerCode:string, docCurrency?:string|null, chosen?:string|null, orderDateMs?:number}} input
+   */
+  async orderCurrency({ customerCode, docCurrency = null, chosen = null, orderDateMs = Date.now() }) {
+    if (chosen && CURRENCY_NO[chosen] === undefined) throw new PlanningError('Geçersiz para birimi (TL | USD | EUR).', 400, 'bad-currency');
+    let currencyNo = chosen ? CURRENCY_NO[chosen] : null;
+    if (currencyNo === null) {
+      const doc = docCurrency ? CURRENCY_NO[docCurrency] : null;
+      const customer = await this.customerCurrency(customerCode);
+      if (doc != null && customer != null && doc !== customer) {
+        throw new PlanningError(
+          `Belge ${docCurrency} diyor ama bu müşterinin siparişleri ${CURRENCY_CODE[customer] ?? customer}: müşteriyi kontrol edin ya da para birimini elle seçin.`,
+          409, 'currency-mismatch',
+        );
+      }
+      currencyNo = doc ?? customer ?? 0;
+    }
+    if (currencyNo === 0) return { currencyNo: 0 };
+    if (!CURRENCY_CODE[currencyNo]) throw new PlanningError(`Bilinmeyen döviz cinsi (${currencyNo}): para birimini elle seçin.`, 409, 'bad-currency');
+    const d = isoDate(orderDateMs).replaceAll('-', '');
+    const rows = await this.client.sqlQuery(`SELECT dbo.fn_KurBul('${d}', ${currencyNo}, 1) AS kur, dbo.fn_KurBul('${d}', 1, 1) AS altkur`);
+    const rate = Number(rows[0]?.kur);
+    const altRate = Number(rows[0]?.altkur);
+    if (!(rate > 0)) throw new PlanningError(`${CURRENCY_CODE[currencyNo]} kuru Mikro'da bulunamadı.`, 409, 'no-rate');
+    return { currencyNo, rate, altRate: altRate > 0 ? altRate : undefined };
   }
 
   /** Müşteri adıyla CANLI arama (CARI_HESAPLAR) — `resolveCustomerForStock` hiçbir şey bulamazsa ELLE seçim için. */
@@ -199,8 +270,11 @@ export class MikroOrders {
    *   odemePlanNo: `odemePlanOf()`'tan (müşteri kartından, sip_opno); docSeri/docSira: `nextOrderDocNo()`'tan
    *   (ikisi de isteğe bağlı — verilmezse o alan hiç gönderilmez, Mikro'nun varsayılanına bırakılır).
    */
-  previewCreateOrder({ customerCode, items, custOrderNo, orderDateMs, note, odemePlanNo, docSeri, docSira } = {}, { now = Date.now() } = {}) {
+  previewCreateOrder({ customerCode, items, custOrderNo, orderDateMs, note, odemePlanNo, docSeri, docSira, currencyNo = 0, rate, altRate } = {}, { now = Date.now() } = {}) {
     if (!Array.isArray(items) || items.length === 0) throw new PlanningError('En az bir kalem (ürün) olmalı.', 400, 'no-items');
+    // Dovizli sipariste fiyat o dovizdendir; kur olmadan gonderilirse Mikro'da TL karsiligi yanlis olur.
+    const cur = Number(currencyNo) || 0;
+    if (cur !== 0 && !(Number(rate) > 0)) throw new PlanningError('Dövizli sipariş için kur gerekli.', 400, 'no-rate');
     const belgeno = custOrderNo ? text(custOrderNo, 'Müşteri sipariş no', 50) : undefined;
     const tarih = isoDate(orderDateMs ?? now);
     const opno = odemePlanNo != null ? Number(odemePlanNo) : undefined;
@@ -209,7 +283,9 @@ export class MikroOrders {
     const satirlar = items.map((it) => ({
       ...this.#sharedLineFields({ stockCode: it.stockCode, customerCode, qty: it.qty, dueDateMs: it.dueDateMs, unitPriceValue: it.unitPriceValue }),
       sip_harekettipi: SIP_HAREKETTIPI_STOK,
-      sip_doviz_cinsi: '0',
+      sip_doviz_cinsi: String(cur),
+      sip_doviz_kuru: cur !== 0 ? Number(rate) : undefined,
+      sip_alt_doviz_kuru: cur !== 0 && altRate ? Number(altRate) : undefined,
       sip_tarih: tarih,
       sip_belgeno: belgeno,
       sip_opno: opno,
@@ -219,7 +295,9 @@ export class MikroOrders {
     const body = wrapEvrak(satirlar, text(note, 'Not', 200));
     return {
       kind: 'siparis-olustur', endpoint: 'SiparisKaydetV2', body, writeEnabled: this.writeEnabled(),
+      currency: CURRENCY_CODE[cur] ?? String(cur), rate: cur !== 0 ? Number(rate) : null,
       assumed: [
+        ...(cur !== 0 ? ['sip_doviz_kuru/sip_alt_doviz_kuru: bu uç üzerinden dövizli sipariş henüz gerçek Mikro\'ya gönderilmedi; ilk gönderimden sonra Mikro\'da döviz ve kuru kontrol edin.'] : []),
         'sip_evrakno_seri/sip_evrakno_sira: nextOrderDocNo() okuyup göndermek ile GERÇEKTEN yazmak arasındaki kısa pencerede aynı anda iki gönderim olursa (ikisi de ayni MAX+1\'i okursa) çakışma hiç denenmedi — düşük hacimli, elle onaylı süreçte gerçek bir risk değil.',
       ],
     };

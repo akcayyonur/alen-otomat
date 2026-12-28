@@ -51,6 +51,10 @@ CREATE TABLE IF NOT EXISTS incoming_batches (
   kind            TEXT    NOT NULL,
   filename        TEXT,
   customer_guess  TEXT,
+  -- belgede acikca yazan para birimi ('TL'|'USD'|'EUR', yoksa NULL) ve kullanicinin elle sectigi Mikro carisi
+  currency        TEXT,
+  customer_code   TEXT,
+  customer_name   TEXT,
   page_count      INTEGER,
   warning         TEXT,
   created_at      INTEGER NOT NULL,
@@ -105,9 +109,25 @@ const CUSTOMER_SIGNS = [
   { name: 'Ayvaz', keys: ['AYVAZ', 'HAVANA'] },
   { name: 'Konveyör', keys: ['KONVEYOR'] },
 ];
+/**
+ * "Ayvaz N" (Bulgaristan) Ayvaz ile AYNI ürün kartlarını (.002) kullanan AYRI bir caridir: irsaliyesi ayrı kesilir,
+ * siparişi EUR'dur (gerçek bir belgeyle görüldü, 2026-12-28). Belgede unvanı Kiril yazılır ("АЙВАЗ Н ООД"), "AYVAZ N"
+ * yalnız logo görüntüsünde; bu yüzden unvan ya da (Ayvaz adı + Bulgaria) aranır.
+ */
+function isAyvazN(flatText) {
+  if (flatText.includes(fold('АЙВАЗ Н ООД'))) return true;
+  return flatText.includes('BULGARIA') && (flatText.includes('AYVAZ') || flatText.includes(fold('АЙВАЗ')));
+}
 function detectPdfCustomer(flatText) {
+  if (isAyvazN(flatText)) return 'Ayvaz N';
   for (const c of CUSTOMER_SIGNS) if (c.keys.some((k) => flatText.includes(k))) return c.name;
   return null;
+}
+/** Belgenin toplam satırında açıkça yazan para birimi ("Total EUR"); yazmıyorsa `null` (tahmin yapılmaz). */
+function detectDocCurrency(flatText) {
+  const m = /(?:TOTAL|TOPLAMTUTAR:?|TOPLAM:?)(EUR|USD|TRY|TL)/.exec(flatText);
+  if (!m) return null;
+  return m[1] === 'TRY' ? 'TL' : m[1];
 }
 
 /**
@@ -256,6 +276,10 @@ export class IncomingOrders {
     if (!have.has('existing_evrak_sira')) this.db.exec('ALTER TABLE incoming_lines ADD COLUMN existing_evrak_sira INTEGER');
     if (!have.has('existing_mikro_guid')) this.db.exec('ALTER TABLE incoming_lines ADD COLUMN existing_mikro_guid TEXT');
     if (!have.has('mikro_sent_at')) this.db.exec('ALTER TABLE incoming_lines ADD COLUMN mikro_sent_at INTEGER');
+    const batch = new Set(this.db.prepare('PRAGMA table_info(incoming_batches)').all().map((c) => c.name));
+    for (const col of ['currency', 'customer_code', 'customer_name']) {
+      if (!batch.has(col)) this.db.exec(`ALTER TABLE incoming_batches ADD COLUMN ${col} TEXT`);
+    }
   }
 
   /** Müşteri ürün koduyla (satırın ilk sözcüğü) ürün kartı arar. Birden çok eşleşirse `ambiguous`. */
@@ -321,11 +345,23 @@ export class IncomingOrders {
     return names.size === 1 ? [...names][0] : null;
   }
 
-  #insertBatch({ source, kind, filename, customerGuess, pageCount, warning, by }) {
+  #insertBatch({ source, kind, filename, customerGuess, currency, pageCount, warning, by }) {
     const r = this.db.prepare(
-      'INSERT INTO incoming_batches (source, kind, filename, customer_guess, page_count, warning, created_at, created_by) VALUES (?,?,?,?,?,?,?,?)',
-    ).run(source, kind, filename ?? null, customerGuess ?? null, pageCount ?? null, warning ?? null, Date.now(), by ?? null);
+      'INSERT INTO incoming_batches (source, kind, filename, customer_guess, currency, page_count, warning, created_at, created_by) VALUES (?,?,?,?,?,?,?,?,?)',
+    ).run(source, kind, filename ?? null, customerGuess ?? null, currency ?? null, pageCount ?? null, warning ?? null, Date.now(), by ?? null);
     return Number(r.lastInsertRowid);
+  }
+
+  /**
+   * Taslağın Mikro carisini elle seçer (boş kod = seçimi kaldır, yeniden otomatik bulunur). Gönderimde bu seçim
+   * otomatik çözümlemeden ÖNCE gelir. Aynı ürünü birden çok cari aldığında (Ayvaz / Ayvaz N) tek güvenilir yol budur.
+   */
+  setBatchCustomer(id, { customerCode, customerName } = {}) {
+    this.getBatch(id); // yoksa 404
+    const code = text(customerCode, 'Müşteri kodu', 25);
+    const name = code ? text(customerName, 'Müşteri adı', 200) : null;
+    this.db.prepare('UPDATE incoming_batches SET customer_code = ?, customer_name = ? WHERE id = ?').run(code ?? null, name ?? null, id);
+    return this.getBatch(id);
   }
 
   /**
@@ -478,7 +514,8 @@ export class IncomingOrders {
     if (tablePages === 0 && scannedPages === 0 && ocrPages === 0 && noCmapPages === 0) warnings.push('Tabloya benzer bir yapı bulunamadı; elle kontrol edin.');
     const warning = warnings.length ? warnings.join(' ') : null;
 
-    const batchId = this.#insertBatch({ source: 'pdf', kind, filename, customerGuess, pageCount: extracted.pages.length, warning, by });
+    const currency = detectDocCurrency(flat);
+    const batchId = this.#insertBatch({ source: 'pdf', kind, filename, customerGuess, currency, pageCount: extracted.pages.length, warning, by });
     draftRows.forEach((row, i) => this.#insertLine(batchId, i + 1, row, { kind }));
     // Metinden musteri bulunamadiysa (detectPdfCustomer -> null) urun kodu sonundaki 3 haneden YEDEK tahmin.
     if (!customerGuess) {
@@ -509,25 +546,40 @@ export class IncomingOrders {
   listBatches({ limit = 50 } = {}) {
     const rows = this.db.prepare('SELECT * FROM incoming_batches ORDER BY id DESC LIMIT ?').all(Math.min(Math.max(1, limit), 200));
     return rows.map((b) => {
+      // 'gonderildi' ayri bir satir durumu degil: onayli + Mikro'ya gonderilmis satir (mikro_sent_at dolu)
       const counts = this.db.prepare(
-        "SELECT status, COUNT(*) AS n FROM incoming_lines WHERE batch_id = ? GROUP BY status",
+        "SELECT CASE WHEN mikro_sent_at IS NOT NULL THEN 'gonderildi' ELSE status END AS durum, COUNT(*) AS n FROM incoming_lines WHERE batch_id = ? GROUP BY durum",
       ).all(b.id);
-      const byStatus = Object.fromEntries(counts.map((c) => [c.status, Number(c.n)]));
+      const byStatus = Object.fromEntries(counts.map((c) => [c.durum, Number(c.n)]));
       return this.#batchOut(b, byStatus);
     });
+  }
+
+  /**
+   * Taslağı satırlarıyla siler (listede birikenleri temizlemek için). Mikro'da hiçbir şey silinmez/yazılmaz.
+   * Tek satırı bile Mikro'ya gönderilmiş taslak silinemez: gönderimin buradaki tek kaydı odur.
+   */
+  deleteBatch(id) {
+    const b = this.getBatch(id); // yoksa 404
+    if (b.counts.gonderildi > 0) throw new PlanningError('Bu taslaktan Mikro\'ya satır gönderilmiş: silinemez.', 409, 'has-sent-lines');
+    this.db.prepare('DELETE FROM incoming_lines WHERE batch_id = ?').run(id);
+    this.db.prepare('DELETE FROM incoming_batches WHERE id = ?').run(id);
+    return { deleted: true };
   }
 
   #batchOut(b, counts = {}) {
     return {
       id: b.id, source: b.source, kind: b.kind, filename: b.filename, customerGuess: b.customer_guess,
+      currency: b.currency ?? null, customerCode: b.customer_code ?? null, customerName: b.customer_name ?? null,
       pageCount: b.page_count, warning: b.warning, createdAt: b.created_at, createdBy: b.created_by,
-      counts: { bekliyor: counts.bekliyor ?? 0, onaylandi: counts.onaylandi ?? 0, reddedildi: counts.reddedildi ?? 0 },
+      // onaylandi = onayli ama HENUZ gonderilmemis
+      counts: { bekliyor: counts.bekliyor ?? 0, onaylandi: counts.onaylandi ?? 0, gonderildi: counts.gonderildi ?? 0, reddedildi: counts.reddedildi ?? 0 },
     };
   }
 
   #lineOut(r) {
     return {
-      id: r.id, rowNo: r.row_no, rawCode: r.raw_code, rawDescription: r.raw_description, rawQty: r.raw_qty, rawDeliveryDate: r.raw_delivery_date,
+      id: r.id, batchId: r.batch_id, rowNo: r.row_no, rawCode: r.raw_code, rawDescription: r.raw_description, rawQty: r.raw_qty, rawDeliveryDate: r.raw_delivery_date,
       rawPrice: r.raw_price, custOrderNo: r.cust_order_no, qty: r.qty, price: r.price, deliveryDate: r.delivery_date,
       matchedCodeKey: r.matched_code_key, matchedStockCode: r.matched_stock_code, matchedName: r.matched_name,
       matchStatus: r.match_status, candidateCount: r.candidate_count,
@@ -549,8 +601,8 @@ export class IncomingOrders {
     const b = this.db.prepare('SELECT * FROM incoming_batches WHERE id = ?').get(id);
     if (!b) throw new PlanningError('Taslak bulunamadı.', 404);
     const lines = this.db.prepare('SELECT * FROM incoming_lines WHERE batch_id = ? ORDER BY row_no').all(id).map((r) => this.#lineOut(r));
-    const counts = { bekliyor: 0, onaylandi: 0, reddedildi: 0 };
-    for (const l of lines) counts[l.status] += 1;
+    const counts = { bekliyor: 0, onaylandi: 0, gonderildi: 0, reddedildi: 0 };
+    for (const l of lines) counts[l.mikroSentAt ? 'gonderildi' : l.status] += 1;
     return { ...this.#batchOut(b, counts), lines };
   }
 

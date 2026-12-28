@@ -11,15 +11,31 @@
  */
 import { escapeHtml, dateTime } from './format.js';
 import { api, post } from './lib-common.js';
-import { cellText, fmtNum, fmtDec, dateText, isoDate, openModal, chip, debounce, truncCell, put } from './planning-common.js';
+import { cellText, fmtNum, fmtDec, dateText, isoDate, openModal, chip, debounce, truncCell, put, isAdminRole, canWrite } from './planning-common.js';
 
 const SOURCE_LABEL = Object.freeze({ pdf: 'PDF', 'email-table': 'E-posta tablosu' });
 const KIND_LABEL = Object.freeze({ yeni: 'Yeni sipariş', revizyon: 'Revizyon' });
 const STATUS_CHIP = Object.freeze({
   bekliyor: chip('warn', '◔', 'bekliyor'),
-  onaylandi: chip('ok', '✓', 'onaylandı'),
+  onaylandi: chip('info', '✓', 'onaylandı'),
+  gonderildi: chip('ok', '➤', 'gönderildi'),
   reddedildi: chip('bad', '✕', 'reddedildi'),
 });
+
+/** Taslağın listedeki tek durumu; ayrıntılı sayılar yanındaki sütunlarda. */
+function batchChip(c) {
+  if (c.gonderildi > 0) return c.onaylandi > 0 ? chip('warn', '▲', 'kısmen gönderildi') : STATUS_CHIP.gonderildi;
+  if (c.bekliyor > 0) return STATUS_CHIP.bekliyor;
+  if (c.onaylandi > 0) return STATUS_CHIP.onaylandi;
+  return c.reddedildi > 0 ? STATUS_CHIP.reddedildi : chip('none', '—', 'boş');
+}
+
+/** Gönderilmiş taslağın silme düğmesi basılamaz (sunucu da reddeder). */
+function deleteButton(b) {
+  return b.counts.gonderildi > 0
+    ? '<button type="button" class="icon-btn icon-btn-sm" disabled title="Mikro\'ya gönderilmiş taslak silinemez.">Sil</button>'
+    : `<button type="button" class="icon-btn icon-btn-sm" data-act="delete" data-id="${b.id}">Sil…</button>`;
+}
 const REVISION_LABEL = Object.freeze({ iptal: 'İptal', tarih: 'Termin değişti', miktar: 'Adet değişti', bilinmiyor: 'Revizyon notu anlaşılamadı' });
 const MAX_UPLOAD = 20 * 1024 * 1024;
 
@@ -30,6 +46,16 @@ const MAX_UPLOAD = 20 * 1024 * 1024;
  * ("1.500,50" -> "1.500.50" = NaN/yanlis sayi olurdu — gercek bir hata, bu fonksiyonla ONLENDI).
  */
 const priceInputValue = (v) => (v == null ? '' : String(v).replace('.', ','));
+
+/** Gönderme pencerelerinde para birimi: boş = sunucu belgeden / müşterinin son siparişinden bulur. */
+const currencySelect = (value) => '<label class="fld"><span>Para birimi</span><select data-role="currency">' +
+  [['', 'Otomatik (belge / müşteri)'], ['TL', 'TL'], ['USD', 'USD'], ['EUR', 'EUR']]
+    .map(([v, label]) => `<option value="${v}"${v === value ? ' selected' : ''}>${label}</option>`).join('') +
+  '</select></label>';
+const currencyLine = (preview) => (preview.currency
+  ? `<p class="notice">Sipariş para birimi: <b>${escapeHtml(preview.currency)}</b>` +
+    (preview.rate ? ` · kur ${escapeHtml(String(preview.rate).replace('.', ','))}` : '') + '</p>'
+  : '');
 
 function matchChip(line) {
   if (line.matchStatus === 'tam') return chip('ok', '✓', line.matchedStockCode ?? 'eşleşti');
@@ -42,6 +68,7 @@ function matchChip(line) {
 /** @param {HTMLElement} host */
 export async function renderIncomingOrders(host) {
   const st = { batches: [], error: null };
+  const yazabilir = canWrite('yenisiparis');
   host.innerHTML = '<p class="empty">Yükleniyor…</p>';
   const $ = (r) => host.querySelector(`[data-role="${r}"]`);
 
@@ -55,14 +82,28 @@ export async function renderIncomingOrders(host) {
       '<div data-role="list"></div>';
     $('list').innerHTML = st.batches.length === 0 && !st.error
       ? '<p class="empty">Henüz taslak yok. "PDF yükle…" ya da "E-posta tablosunu yapıştır…" ile başlayın.</p>'
-      : '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Kaynak</th><th>Tür</th><th>Dosya</th><th>Müşteri (tahmin)</th>' +
-        '<th class="num">Bekliyor</th><th class="num">Onaylandı</th><th class="num">Reddedildi</th><th>Oluşturuldu</th></tr></thead><tbody>' +
+      : '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Kaynak</th><th>Tür</th><th>Dosya</th><th>Müşteri (tahmin)</th><th>Durum</th>' +
+        '<th class="num">Bekliyor</th><th class="num">Onaylandı</th><th class="num">Gönderildi</th><th class="num">Reddedildi</th><th>Oluşturuldu</th>' +
+        `${yazabilir ? '<th></th>' : ''}</tr></thead><tbody>` +
         st.batches.map((b) =>
           `<tr class="pl-row" data-id="${b.id}" tabindex="0"><td>${cellText(SOURCE_LABEL[b.source] ?? b.source)}</td><td>${cellText(KIND_LABEL[b.kind] ?? b.kind)}</td>` +
-          `<td class="trunc"${truncCell(b.filename)}>${cellText(b.filename)}</td><td>${cellText(b.customerGuess)}</td>` +
-          `<td class="num">${fmtNum(b.counts.bekliyor)}</td><td class="num">${fmtNum(b.counts.onaylandi)}</td><td class="num">${fmtNum(b.counts.reddedildi)}</td>` +
-          `<td>${escapeHtml(dateTime(b.createdAt))}</td></tr>`).join('') +
+          `<td class="trunc-wide"${truncCell(b.filename)}>${cellText(b.filename)}</td><td>${cellText(b.customerGuess)}</td><td>${batchChip(b.counts)}</td>` +
+          `<td class="num">${fmtNum(b.counts.bekliyor)}</td><td class="num">${fmtNum(b.counts.onaylandi)}</td><td class="num">${fmtNum(b.counts.gonderildi)}</td>` +
+          `<td class="num">${fmtNum(b.counts.reddedildi)}</td><td>${escapeHtml(dateTime(b.createdAt))}</td>` +
+          `${yazabilir ? `<td>${deleteButton(b)}</td>` : ''}</tr>`).join('') +
         '</tbody></table></div>';
+  }
+
+  async function remove(b) {
+    const satir = Object.values(b.counts).reduce((a, n) => a + n, 0);
+    const soru = `${b.filename ?? SOURCE_LABEL[b.source] ?? b.source} taslağı (${satir} satır) silinsin mi?` +
+      (b.counts.onaylandi > 0 ? `\n\n${b.counts.onaylandi} onaylı satır Mikro'ya gönderilmemiş görünüyor.` : '') +
+      '\n\nYalnız bu listeden kalkar; Mikro\'da hiçbir şey silinmez.';
+    if (!window.confirm(soru)) return;
+    try {
+      await api(`/api/planning/incoming-orders/${b.id}`, { method: 'DELETE' });
+    } catch (err) { window.alert(`Silinemedi: ${err.message}`); }
+    await load();
   }
 
   async function load() {
@@ -74,6 +115,9 @@ export async function renderIncomingOrders(host) {
     if (ev.target.closest('[data-act="retry"]')) { load(); return; }
     if (ev.target.closest('[data-act="pdf"]')) { openUploadDialog('pdf', load); return; }
     if (ev.target.closest('[data-act="paste"]')) { openUploadDialog('email-table', load); return; }
+    const del = ev.target.closest('[data-act="delete"]');
+    if (del) { remove(st.batches.find((b) => b.id === Number(del.dataset.id))); return; }
+    if (ev.target.closest('button')) return; // basilamaz "Sil" satiri da acmasin
     const row = ev.target.closest('.pl-row');
     if (row) openBatchDialog(Number(row.dataset.id), load);
   };
@@ -237,6 +281,16 @@ async function openBatchDialog(id, onDone) {
       `<p class="pl-wohead"><b>${escapeHtml(SOURCE_LABEL[b.source] ?? b.source)}</b> · ${escapeHtml(KIND_LABEL[b.kind] ?? b.kind)}</p>` +
       `<p class="hint">${escapeHtml(b.filename ?? '(dosya adı yok)')} · ${escapeHtml(b.customerGuess ?? 'müşteri tahmin edilemedi')}` +
       (b.warning ? ` · <span class="is-attn">${escapeHtml(b.warning)}</span>` : '') + '</p>' +
+      '<p class="pl-bar"><span>Mikro carisi: ' +
+      (b.customerCode
+        ? `<b>${escapeHtml(b.customerName ?? '')}</b> <span class="mono">${escapeHtml(b.customerCode)}</span> (elle seçildi)`
+        : 'gönderirken otomatik bulunur') +
+      (b.currency ? ` · belge para birimi: <b>${escapeHtml(b.currency)}</b>` : '') + '</span>' +
+      (isAdminRole()
+        ? ' <button type="button" class="icon-btn icon-btn-sm" data-act="batch-customer">Müşteri seç…</button>' +
+          (b.customerCode ? ' <button type="button" class="icon-btn icon-btn-sm" data-act="batch-customer-auto">Otomatiğe dön</button>' : '')
+        : '') +
+      '</p>' +
       '<p class="hint">Çıkarılan hiçbir alan kesin değildir — onaylamadan önce "Düzenle…" ile düzeltilebilir.</p>' +
       (matchedPending.length > 0
         ? `<p class="pl-bar"><button type="button" class="icon-btn" data-act="approve-all">Tam eşleşen bekleyen ${matchedPending.length} satırı onayla</button></p>`
@@ -249,12 +303,12 @@ async function openBatchDialog(id, onDone) {
       (error ? `<p class="notice notice-sim">${escapeHtml(error)}</p>` : '') +
       (b.lines.length === 0 ? '<p class="empty">Satır çıkarılamadı.</p>' :
         '<div class="table-wrap table-wrap-tall"><table class="tbl tbl-pl"><thead><tr><th>#</th><th>Müşteri sip. no</th><th>Kod</th><th>Açıklama</th>' +
-        '<th class="num">Adet</th><th class="num">Fiyat</th><th>Teslim</th><th>Ürün</th><th>Revizyon</th><th>Durum</th><th>İşlem</th></tr></thead><tbody>' +
+        `<th class="num">Adet</th><th class="num">Fiyat${b.currency ? ` (${escapeHtml(b.currency)})` : ''}</th><th>Teslim</th><th>Ürün</th><th>Revizyon</th><th>Durum</th><th>İşlem</th></tr></thead><tbody>` +
         b.lines.map((l) =>
           `<tr><td>${l.rowNo}</td><td class="mono">${cellText(l.custOrderNo)}</td><td class="mono">${cellText(l.rawCode)}</td>` +
           `<td class="trunc"${truncCell(l.rawDescription)}>${cellText(l.rawDescription)}</td><td class="num">${fmtNum(l.qty)}</td>` +
           `<td class="num">${l.price == null ? '<span class="is-null">—</span>' : fmtDec(l.price)}</td>` +
-          `<td>${dateText(l.deliveryDate)}</td><td>${matchChip(l)}</td><td>${revisionCell(l)}</td><td>${STATUS_CHIP[l.status] ?? l.status}</td><td>${actions(l)}</td></tr>`).join('') +
+          `<td>${dateText(l.deliveryDate)}</td><td>${matchChip(l)}</td><td>${revisionCell(l)}</td><td>${STATUS_CHIP[l.mikroSentAt ? 'gonderildi' : l.status] ?? l.status}</td><td>${actions(l)}</td></tr>`).join('') +
         '</tbody></table></div>');
     if (prevScroll > 0) {
       const wrap = m.body.querySelector('.table-wrap');
@@ -278,6 +332,8 @@ async function openBatchDialog(id, onDone) {
     else if (act === 'approve-all') run(() => post(`/api/planning/incoming-orders/${id}/approve-matched`, {}));
     else if (act === 'reject') run(() => post(`/api/planning/incoming-orders/lines/${lineId}/reject`, {}));
     else if (act === 'pick') openProductPicker((stockCode) => run(() => post(`/api/planning/incoming-orders/lines/${lineId}/approve`, { stockCode })));
+    else if (act === 'batch-customer') openCustomerPicker((code, name) => run(() => put(`/api/planning/incoming-orders/${id}`, { customerCode: code, customerName: name })));
+    else if (act === 'batch-customer-auto') run(() => put(`/api/planning/incoming-orders/${id}`, { customerCode: null }));
     else if (act === 'mikro') openMikroSendDialog(lineId, b.lines.find((x) => x.id === Number(lineId))?.price, () => run(() => Promise.resolve()));
     else if (act === 'mikro-batch') openBatchMikroSendDialog(id, b.lines.filter((l) => l.status === 'onaylandi'), () => run(() => Promise.resolve()));
     else if (act === 'edit') openLineEditDialog(b.lines.find((x) => x.id === Number(lineId)), () => run(() => Promise.resolve()));
@@ -335,7 +391,7 @@ function openLineEditDialog(line, onSaved) {
 function openMikroSendDialog(lineId, linePrice, onDone) {
   const m = openModal({ title: 'Mikro\'ya gönder' });
   // Fiyat, taslaktan cikarilan/duzeltilen deger ile ONCEDEN DOLAR (bos degilse) — kullanici yine de degistirebilir.
-  const st = { customerCode: null, customerName: null, unitPrice: priceInputValue(linePrice), note: '', preview: null, busy: false, error: null, sent: null };
+  const st = { customerCode: null, customerName: null, unitPrice: priceInputValue(linePrice), currency: '', note: '', preview: null, busy: false, error: null, sent: null };
 
   function draw() {
     m.body.innerHTML =
@@ -345,13 +401,15 @@ function openMikroSendDialog(lineId, linePrice, onDone) {
         ? `<div class="pl-bar"><span class="mono">${escapeHtml(st.customerCode)}</span> <span>${cellText(st.customerName)}</span> <button type="button" class="icon-btn icon-btn-sm" data-act="pick-customer">Değiştir…</button></div>`
         : '<div class="pl-bar"><span class="is-null">bulunamadı</span> <button type="button" class="icon-btn icon-btn-sm" data-act="pick-customer">Müşteri seç…</button></div>') +
       '</label>' +
-      `<label class="fld"><span>Birim fiyat (ops.)</span><input type="text" inputmode="decimal" data-role="price" value="${escapeHtml(st.unitPrice)}" placeholder="bilinmiyorsa boş bırakın"></label>` +
+      `<label class="fld"><span>Birim fiyat (ops., sipariş para biriminde)</span><input type="text" inputmode="decimal" data-role="price" value="${escapeHtml(st.unitPrice)}" placeholder="bilinmiyorsa boş bırakın"></label>` +
+      currencySelect(st.currency) +
       `<label class="fld"><span>Not (ops.)</span><input type="text" maxlength="200" data-role="note" value="${escapeHtml(st.note)}"></label>` +
       (st.error ? `<p class="notice notice-sim">${escapeHtml(st.error)}</p>` : '') +
       (st.preview
         ? (st.preview.kind === 'siparis-guncelle'
             ? `<p class="notice notice-sim"><b>Bu, YENİ bir sipariş AÇMAZ</b> — var olan SPR-${escapeHtml(String(st.preview.body?.evraklar?.[0]?.satirlar?.[0]?.sip_evrakno_sira ?? ''))} siparişindeki bu ürünün satırını GÜNCELLER (revizyon).</p>`
             : '<p class="hint">Bu, YENİ bir sipariş evrakı açar.</p>') +
+          currencyLine(st.preview) +
           (st.preview.writeEnabled
             ? '<p class="notice">Mikro\'ya gerçek yazma AÇIK: "Mikro\'ya gönder" gerçekten uygular.</p>'
             : '<p class="notice notice-sim">Mikro\'ya gerçek yazma şu an KAPALI: "Mikro\'ya gönder" yine de denenir ama 409 ile reddedilir, hiçbir şey gitmez.</p>') +
@@ -379,7 +437,7 @@ function openMikroSendDialog(lineId, linePrice, onDone) {
   async function call(kind) {
     st.busy = true; st.error = null; draw();
     try {
-      const body = { customerCode: st.customerCode, unitPriceValue: st.unitPrice.trim() === '' ? null : st.unitPrice.trim().replace(',', '.'), note: st.note.trim() || null };
+      const body = { customerCode: st.customerCode, currency: st.currency || null, unitPriceValue: st.unitPrice.trim() === '' ? null : st.unitPrice.trim().replace(',', '.'), note: st.note.trim() || null };
       const r = await post(`/api/planning/incoming-orders/lines/${lineId}/mikro-${kind}`, body);
       if (kind === 'preview') st.preview = r;
       else { st.sent = { ok: true, text: 'Gönderildi.' }; onDone(); }
@@ -399,6 +457,9 @@ function openMikroSendDialog(lineId, linePrice, onDone) {
   m.body.addEventListener('input', (ev) => {
     if (ev.target.dataset.role === 'price') st.unitPrice = ev.target.value;
     else if (ev.target.dataset.role === 'note') st.note = ev.target.value;
+  });
+  m.body.addEventListener('change', (ev) => {
+    if (ev.target.dataset.role === 'currency') { st.currency = ev.target.value; st.preview = null; st.sent = null; st.error = null; draw(); }
   });
 
   draw();
@@ -442,13 +503,14 @@ function openCustomerPicker(onPick) {
  */
 function openBatchMikroSendDialog(batchId, lines, onDone) {
   const m = openModal({ title: 'Tek siparişte Mikro\'ya gönder', wide: true });
-  const st = { customerCode: null, customerName: null, note: '', preview: null, busy: false, error: null, sent: null };
+  const st = { customerCode: null, customerName: null, currency: '', note: '', preview: null, busy: false, error: null, sent: null };
 
   function draw() {
     m.body.innerHTML =
       '<p class="hint">Bu, araştırılmış bir yazma yoludur. Önce "Önizle" ile gönderilecek içeriği kontrol edin.</p>' +
       '<p class="hint"><b>Gönderilecek kalemler</b> (hepsi AYNI evrakta):</p>' +
-      '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>#</th><th>Ürün</th><th class="num">Adet</th><th class="num">Fiyat</th><th>Teslim</th></tr></thead><tbody>' +
+      // flex:none — onizleme govdesi acilinca pencerenin dikey yerlesimi bu listeyi 1 px'e sikistiriyordu
+      '<div class="table-wrap" style="flex:none;max-height:240px"><table class="tbl tbl-pl"><thead><tr><th>#</th><th>Ürün</th><th class="num">Adet</th><th class="num">Fiyat</th><th>Teslim</th></tr></thead><tbody>' +
       lines.map((l) => `<tr><td>${l.rowNo}</td><td class="mono">${escapeHtml(l.matchedStockCode)}</td><td class="num">${fmtNum(l.qty)}</td>` +
         `<td class="num">${l.price == null ? '<span class="is-null">—</span>' : fmtDec(l.price)}</td><td>${dateText(l.deliveryDate)}</td></tr>`).join('') +
       '</tbody></table></div>' +
@@ -457,10 +519,11 @@ function openBatchMikroSendDialog(batchId, lines, onDone) {
         ? `<div class="pl-bar"><span class="mono">${escapeHtml(st.customerCode)}</span> <span>${cellText(st.customerName)}</span> <button type="button" class="icon-btn icon-btn-sm" data-act="pick-customer">Değiştir…</button></div>`
         : '<div class="pl-bar"><span class="is-null">bulunamadı</span> <button type="button" class="icon-btn icon-btn-sm" data-act="pick-customer">Müşteri seç…</button></div>') +
       '</label>' +
+      currencySelect(st.currency) +
       `<label class="fld"><span>Not (ops.)</span><input type="text" maxlength="200" data-role="note" value="${escapeHtml(st.note)}"></label>` +
       (st.error ? `<p class="notice notice-sim">${escapeHtml(st.error)}</p>` : '') +
       (st.preview
-        ? (st.preview.writeEnabled
+        ? currencyLine(st.preview) + (st.preview.writeEnabled
             ? '<p class="notice">Mikro\'ya gerçek yazma AÇIK: "Mikro\'ya gönder" gerçekten bir sipariş oluşturur.</p>'
             : '<p class="notice notice-sim">Mikro\'ya gerçek yazma şu an KAPALI: "Mikro\'ya gönder" yine de denenir ama 409 ile reddedilir, hiçbir şey gitmez.</p>') +
           '<p class="hint"><b>Gönderilecek gövde</b> (SiparisKaydetV2, tek evrak · ' + lines.length + ' kalem):</p><pre class="code-view">' + escapeHtml(JSON.stringify(st.preview.body, null, 2)) + '</pre>' +
@@ -483,7 +546,7 @@ function openBatchMikroSendDialog(batchId, lines, onDone) {
   async function call(kind) {
     st.busy = true; st.error = null; draw();
     try {
-      const body = { customerCode: st.customerCode, note: st.note.trim() || null };
+      const body = { customerCode: st.customerCode, currency: st.currency || null, note: st.note.trim() || null };
       const r = await post(`/api/planning/incoming-orders/${batchId}/mikro-${kind}`, body);
       if (kind === 'preview') st.preview = r;
       else { st.sent = { ok: true, text: 'Gönderildi.' }; onDone(); }
@@ -501,6 +564,9 @@ function openBatchMikroSendDialog(batchId, lines, onDone) {
     if (ev.target.closest('[data-act="send"]')) { call('send'); return; }
   });
   m.body.addEventListener('input', (ev) => { if (ev.target.dataset.role === 'note') st.note = ev.target.value; });
+  m.body.addEventListener('change', (ev) => {
+    if (ev.target.dataset.role === 'currency') { st.currency = ev.target.value; st.preview = null; st.sent = null; st.error = null; draw(); }
+  });
 
   draw();
   resolveCustomer();

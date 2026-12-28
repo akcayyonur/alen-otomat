@@ -202,6 +202,7 @@
  *   PUT  /api/planning/incoming-orders/lines/:id {qty?,deliveryDate?,custOrderNo?,price?,stockCode?}   bekleyen satiri duzeltir (onaydan once her sey duzelenebilir)
  *   POST /api/planning/incoming-orders/lines/:id/approve {stockCode?}   POST .../reject   bekleyen bir satiri karara baglar
  *   POST /api/planning/incoming-orders/:id/approve-matched         tam eslesen TUM bekleyen satirlari tek seferde onaylar (belirsiz/eslesmeyen atlanir)
+ *   DELETE /api/planning/incoming-orders/:id                       taslagi siler; Mikro'ya satiri gonderilmis taslak silinemez (409)
  *   GET  /api/planning/incoming-orders/mikro/customers?q=&limit=    musteri ara (CARI_HESAPLAR, yalniz admin)
  *   GET  /api/planning/incoming-orders/lines/:id/mikro-customer     urunun siparis gecmisinden musteriyi coz (yalniz admin)
  *   POST /api/planning/incoming-orders/lines/:id/mikro-preview|mikro-send {customerCode?, unitPriceValue?, note?}
@@ -324,6 +325,10 @@ function sectionOf(method, path) {
  */
 export function createPlanningRoutes({ planning, closedSections = [] }) {
   const closed = new Set(closedSections);
+  // Taslagin Mikro carisi: elle secilmisse o, yoksa belge/gecmisten (mikro-order.js resolveOrderCustomer).
+  const orderCustomer = async (batch, stockCodes) => (batch.customerCode
+    ? { customer: { customerCode: batch.customerCode, name: batch.customerName }, codes: [batch.customerCode] }
+    : planning.mikroOrders.resolveOrderCustomer({ guess: batch.customerGuess, source: batch.source, stockCodes }));
   return async function handle(req, res, url) {
     const path = url.pathname;
     if (!path.startsWith('/api/planning')) return false;
@@ -840,7 +845,8 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
       if (method === 'GET' && (m = /^\/api\/planning\/incoming-orders\/lines\/(\d{1,12})\/mikro-customer$/.exec(path))) {
         const line = planning.incomingOrders.getLine(Number(m[1]));
         if (!line.matchedStockCode) throw new PlanningError('Önce bu satırı bir ürüne eşleyin.', 400, 'no-product');
-        return sendJson(res, 200, { customer: await planning.mikroOrders.resolveCustomerForStock(line.matchedStockCode) }), true;
+        const batch = planning.incomingOrders.getBatch(line.batchId);
+        return sendJson(res, 200, { customer: (await orderCustomer(batch, [line.matchedStockCode])).customer }), true;
       }
       if (method === 'POST' && (m = /^\/api\/planning\/incoming-orders\/lines\/(\d{1,12})\/mikro-(preview|send)$/.exec(path))) {
         const line = planning.incomingOrders.getLine(Number(m[1]));
@@ -850,7 +856,8 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
         // "mikroya gönderildiyse o buton tekrar basılamaz olsun") - onizleme zararsiz (yazmaz), yalniz GONDERME engellenir.
         if (m[2] === 'send' && line.mikroSentAt) throw new PlanningError('Bu satır zaten Mikro\'ya gönderildi.', 409, 'already-sent');
         const b = await readJson(req);
-        const customerCode = b.customerCode || (await planning.mikroOrders.resolveCustomerForStock(line.matchedStockCode))?.customerCode;
+        const batch = planning.incomingOrders.getBatch(line.batchId);
+        const customerCode = b.customerCode || (await orderCustomer(batch, [line.matchedStockCode])).customer?.customerCode;
         if (!customerCode) throw new PlanningError('Müşteri kodu bulunamadı: elle seçin.', 400, 'no-customer');
         // b.unitPriceValue gonderilmediyse (undefined - key hic yok) PDF'ten cikarilan/elle duzeltilmis
         // line.price'a dusulur; UNDEFINED kontrolu SART (bos string gonderip "fiyati sil" diyen bir istek
@@ -867,11 +874,12 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
           : await (async () => {
             // odemePlanNo musteri kartindan (sip_opno ile BIREBIR ayni, bkz. mikro-order.js), docSeri/docSira
             // ofisin kendi "Yeni" ile yaptigi sira+1 hesabi - ikisi de GONDERMEDEN HEMEN ONCE taze okunur.
+            const currency = await planning.mikroOrders.orderCurrency({ customerCode, docCurrency: batch.currency, chosen: b.currency || null });
             const [odemePlanNo, doc] = await Promise.all([planning.mikroOrders.odemePlanOf(customerCode), planning.mikroOrders.nextOrderDocNo()]);
             return planning.mikroOrders.previewCreateOrder({
               customerCode, custOrderNo: line.custOrderNo,
               items: [{ stockCode: line.matchedStockCode, qty: line.qty, dueDateMs: line.deliveryDate, unitPriceValue }],
-              note: b.note, odemePlanNo, docSeri: doc.seri, docSira: doc.sira,
+              note: b.note, odemePlanNo, docSeri: doc.seri, docSira: doc.sira, ...currency,
             });
           })();
         if (m[2] === 'preview') return sendJson(res, 200, preview), true;
@@ -885,11 +893,17 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
          DURUYOR (tek kalemlik eski siparisler icin); bu, previewCreateOrder'in zaten destekledigi coklu-kalem
          kapasitesini (bkz. mikro-order.js dosya basi, gercek HAVANA/SAS0003812 testi) BATCH duzeyinde acar. ---- */
       if (method === 'GET' && (m = /^\/api\/planning\/incoming-orders\/(\d{1,12})\/mikro-customer$/.exec(path))) {
-        const { lines } = planning.incomingOrders.approvedLinesForOrder(Number(m[1]));
-        return sendJson(res, 200, { customer: await planning.mikroOrders.resolveCustomerForStock(lines[0].matchedStockCode) }), true;
+        const { batch, lines } = planning.incomingOrders.approvedLinesForOrder(Number(m[1]));
+        return sendJson(res, 200, { customer: (await orderCustomer(batch, lines.map((l) => l.matchedStockCode))).customer }), true;
+      }
+      if (method === 'DELETE' && (m = /^\/api\/planning\/incoming-orders\/(\d{1,12})$/.exec(path))) {
+        return sendJson(res, 200, planning.incomingOrders.deleteBatch(Number(m[1]))), true;
+      }
+      if (method === 'PUT' && (m = /^\/api\/planning\/incoming-orders\/(\d{1,12})$/.exec(path))) {
+        return sendJson(res, 200, planning.incomingOrders.setBatchCustomer(Number(m[1]), await readJson(req))), true;
       }
       if (method === 'POST' && (m = /^\/api\/planning\/incoming-orders\/(\d{1,12})\/mikro-(preview|send)$/.exec(path))) {
-        const { lines } = planning.incomingOrders.approvedLinesForOrder(Number(m[1]));
+        const { batch, lines } = planning.incomingOrders.approvedLinesForOrder(Number(m[1]));
         // Bu yol HER ZAMAN TEK, YENI bir evrak acar (coklu kalem, bkz. asagi) - bu, VAR OLAN bir siparisi
         // GUNCELLEMEK isteyen revizyon satirlari icin YANLIS (her biri FARKLI bir mevcut evraka ait olabilir;
         // "hepsini tek yeni siparişte birleştir" revizyon icin anlamsiz ve var olan evraki YOK SAYAR). Boyle bir
@@ -914,18 +928,18 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
           // elle verilmediyse HER satirin kendi urununden coz; hepsi AYNI musteriye cikmali (tek evrak, tek
           // musteri) - farkli musteriler cikarsa (ayni PDF'te iki farkli musteri olmasi beklenmez ama tespit
           // edilmeli) sessizce birini secmek yerine ACIKCA reddedilir, kullanici elle secer.
-          const resolved = await Promise.all(lines.map((l) => planning.mikroOrders.resolveCustomerForStock(l.matchedStockCode)));
-          const codes = [...new Set(resolved.map((r) => r?.customerCode).filter(Boolean))];
+          const { codes } = await orderCustomer(batch, lines.map((l) => l.matchedStockCode));
           if (codes.length === 0) throw new PlanningError('Müşteri kodu bulunamadı: elle seçin.', 400, 'no-customer');
           if (codes.length > 1) throw new PlanningError(`Satırlar farklı müşterilere ait görünüyor (${codes.join(', ')}): elle seçin.`, 409, 'multiple-customers');
           [customerCode] = codes;
         }
+        const currency = await planning.mikroOrders.orderCurrency({ customerCode, docCurrency: batch.currency, chosen: b.currency || null });
         const [odemePlanNo, doc] = await Promise.all([planning.mikroOrders.odemePlanOf(customerCode), planning.mikroOrders.nextOrderDocNo()]);
         const custOrderNo = lines.find((l) => l.custOrderNo)?.custOrderNo ?? null;
         const preview = planning.mikroOrders.previewCreateOrder({
           customerCode, custOrderNo,
           items: lines.map((l) => ({ stockCode: l.matchedStockCode, qty: l.qty, dueDateMs: l.deliveryDate, unitPriceValue: l.price })),
-          note: b.note, odemePlanNo, docSeri: doc.seri, docSira: doc.sira,
+          note: b.note, odemePlanNo, docSeri: doc.seri, docSira: doc.sira, ...currency,
         });
         if (m[2] === 'preview') return sendJson(res, 200, preview), true;
         const batchResult = await planning.mikroOrders.send(preview);

@@ -602,3 +602,62 @@ test('HTTP: revizyon satirinda var olan Mikro satiri BULUNAMAZSA (eslesen order_
     p.close();
   }
 });
+
+/* ================================================================================ musteri cozumleme ve doviz */
+
+/** SQL metnine gore cevap veren sahte istemci. */
+function sahteSql(cevaplar) {
+  const calls = [];
+  const client = {
+    configured: () => true,
+    sqlQuery: async (sql) => { calls.push(sql); for (const [iz, rows] of cevaplar) if (sql.includes(iz)) return rows; return []; },
+    call: async () => { throw new Error('çağrılmamalı'); },
+  };
+  return { o: new MikroOrders({ client, writeEnabled: () => false }), calls };
+}
+
+test('resolveOrderCustomer: Ayvaz N belgesinde cari ADIYLA bulunur, ortak urunun gecmisine bakilmaz', async () => {
+  const { o, calls } = sahteSql([['FROM CARI_HESAPLAR', [{ cari_kod: '120.10.0008', cari_unvan1: 'AYVAZ N LTD.' }, { cari_kod: '120.10.0099', cari_unvan1: 'AYVAZ NİPEL A.Ş.' }]]]);
+  const r = await o.resolveOrderCustomer({ guess: 'Ayvaz N', source: 'pdf', stockCodes: ['SR091.002'] });
+  assert.equal(r.customer.customerCode, '120.10.0008');
+  assert.ok(!calls.some((s) => s.includes('FROM SIPARISLER')));
+});
+
+test('resolveOrderCustomer: Turkiye Ayvaz PDF\'inde Ayvaz N gecmisi yok sayilir; e-posta tablosunda sayilmaz', async () => {
+  const { o, calls } = sahteSql([['FROM SIPARISLER', [{ sip_musteri_kod: '120.10.0002', ad: 'HACI AYVAZ' }]]]);
+  await o.resolveOrderCustomer({ guess: 'Ayvaz', source: 'pdf', stockCodes: ['SR091.002'] });
+  assert.match(calls[0], /NOT LIKE 'AYVAZ N %'/);
+  await o.resolveOrderCustomer({ guess: 'Ayvaz', source: 'email-table', stockCodes: ['SR091.002'] });
+  assert.doesNotMatch(calls[1], /NOT LIKE/);
+});
+
+test('orderCurrency: belge EUR + musteri EUR -> Mikro kuru; uyusmazlik 409; elle secim kazanir; TL\'de kur yok', async () => {
+  const eur = sahteSql([['SELECT TOP 1 sip_doviz_cinsi', [{ sip_doviz_cinsi: 2 }]], ['fn_KurBul', [{ kur: 55.4255, altkur: 51.0035 }]]]);
+  assert.deepEqual(await eur.o.orderCurrency({ customerCode: '120.10.0008', docCurrency: 'EUR', orderDateMs: Date.UTC(2026, 11, 11, 12) }), { currencyNo: 2, rate: 55.4255, altRate: 51.0035 });
+  assert.match(eur.calls.at(-1), /fn_KurBul\('20261211', 2, 1\)/);
+
+  const tl = sahteSql([['SELECT TOP 1 sip_doviz_cinsi', [{ sip_doviz_cinsi: 0 }]]]);
+  await assert.rejects(() => tl.o.orderCurrency({ customerCode: '120.10.0002', docCurrency: 'EUR' }), (e) => e.code === 'currency-mismatch');
+  assert.deepEqual(await tl.o.orderCurrency({ customerCode: '120.10.0002' }), { currencyNo: 0 });
+  assert.deepEqual(await eur.o.orderCurrency({ customerCode: '120.10.0008', chosen: 'TL' }), { currencyNo: 0 });
+  await assert.rejects(() => tl.o.orderCurrency({ customerCode: '120.10.0002', chosen: 'GBP' }), (e) => e.code === 'bad-currency');
+});
+
+test('orderCurrency: siparisi olmayan musteride cari kartindaki doviz; kur yoksa 409 no-rate', async () => {
+  const { o } = sahteSql([['SELECT cari_doviz_cinsi', [{ cari_doviz_cinsi: 2 }]], ['fn_KurBul', [{ kur: 0, altkur: 0 }]]]);
+  assert.equal(await o.customerCurrency('120.10.0050'), 2);
+  await assert.rejects(() => o.orderCurrency({ customerCode: '120.10.0050' }), (e) => e.code === 'no-rate');
+});
+
+test('previewCreateOrder: dovizli sipariste sip_doviz_cinsi ve kurlar yazilir, kursuz reddedilir; TL govdesi degismez', () => {
+  const { o } = sahteSql([]);
+  const items = [{ stockCode: 'SR091.002', qty: 3000, unitPriceValue: 3.7 }];
+  const p = o.previewCreateOrder({ customerCode: '120.10.0008', items, currencyNo: 2, rate: 55.4255, altRate: 51.0035 });
+  const s = p.body.evraklar[0].satirlar[0];
+  assert.deepEqual([s.sip_doviz_cinsi, s.sip_doviz_kuru, s.sip_alt_doviz_kuru, s.sip_b_fiyat, s.sip_tutar], ['2', 55.4255, 51.0035, 3.7, 11100]);
+  assert.deepEqual([p.currency, p.rate], ['EUR', 55.4255]);
+  assert.throws(() => o.previewCreateOrder({ customerCode: '120.10.0008', items, currencyNo: 2 }), (e) => e.code === 'no-rate');
+  const tl = o.previewCreateOrder({ customerCode: '120.10.0002', items }).body.evraklar[0].satirlar[0];
+  assert.equal(tl.sip_doviz_cinsi, '0');
+  assert.equal(JSON.stringify(tl).includes('doviz_kuru'), false);
+});

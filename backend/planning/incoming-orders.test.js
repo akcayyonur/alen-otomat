@@ -423,6 +423,32 @@ test('listBatches: en yeni once, durum sayaclari dogru', () => {
   p.close();
 });
 
+test('deleteBatch: gonderilmemis taslak satirlariyla silinir; bir satiri bile Mikro\'ya gonderilmisse silinemez', () => {
+  const p = planlama();
+  p.createProduct({ stockCode: 'SR009.013', name: 'BOSCH RING', customerCode: '140100109' });
+  const html = `<table>
+    <tr><th>TESLİM TARİHİ</th><th>SİPARİŞ NUMARASI</th><th>MALZEME KODU</th><th>MALZEME AÇIKLAMASI</th><th>KALAN MİKTAR</th></tr>
+    <tr><td>20.11.2026</td><td>1</td><td>140100109</td><td>BOSCH RING</td><td>250</td></tr>
+  </table>`;
+  const onayli = p.incomingOrders.importEmailTable(html);
+  const gonderilmis = p.incomingOrders.importEmailTable(html);
+  for (const b of [onayli, gonderilmis]) p.incomingOrders.approveLine(b.lines[0].id);
+  p.incomingOrders.markLinesSent([gonderilmis.lines[0].id]);
+
+  // gonderilen satir 'onaylandi' sayacindan cikar, 'gonderildi'ye gecer (liste ve ayrinti ayni)
+  const sayac = { bekliyor: 0, onaylandi: 0, gonderildi: 1, reddedildi: 0 };
+  assert.deepEqual(p.incomingOrders.getBatch(gonderilmis.id).counts, sayac);
+  assert.deepEqual(p.incomingOrders.listBatches().find((b) => b.id === gonderilmis.id).counts, sayac);
+
+  assert.throws(() => p.incomingOrders.deleteBatch(gonderilmis.id), (e) => e.status === 409 && e.code === 'has-sent-lines');
+  assert.equal(p.incomingOrders.getBatch(gonderilmis.id).lines.length, 1);
+
+  assert.deepEqual(p.incomingOrders.deleteBatch(onayli.id), { deleted: true });
+  assert.throws(() => p.incomingOrders.getLine(onayli.lines[0].id), (e) => e.status === 404);
+  assert.throws(() => p.incomingOrders.deleteBatch(onayli.id), (e) => e.status === 404);
+  p.close();
+});
+
 /* ============================================================================================== importPdf (+ OCR) */
 
 const latin1 = (s) => Buffer.from(s, 'latin1');
@@ -690,5 +716,38 @@ test('approvedLinesForOrder: onayli bir satir urune esli DEGILSE (veri butunlugu
   // bozuk veriyi dogrudan simule et: onaylanmis ama urun esli DEGIL (normal akista imkansiz, savunma amacli)
   p.db.db.prepare("UPDATE incoming_lines SET matched_stock_code = NULL WHERE id = ?").run(batch.lines[0].id);
   assert.throws(() => p.incomingOrders.approvedLinesForOrder(batch.id), (e) => e.code === 'no-product');
+  p.close();
+});
+
+/* ======================================================================== Ayvaz N (Bulgaristan) ve belge dovizi */
+
+test('importPdf: Ingilizce Ayvaz N belgesi - musteri "Ayvaz N", para birimi EUR, fiyat ve siparis no okunur, urun ayni kartla eslesir', () => {
+  const p = planlama();
+  p.createProduct({ stockCode: 'SR091.002', name: 'REDUKSIYON NIPEL', customerCode: '601TEST00001' });
+  const buf = orderPdf([
+    [{ x: 300, y: 750, text: 'AYVAZ N' }], [{ x: 300, y: 720, text: 'Bulgaria' }],
+    [{ x: 300, y: 660, text: 'Order No.' }, { x: 366, y: 660, text: 'SAS0000001' }],
+    [{ x: 29, y: 555, text: 'No' }, { x: 108, y: 555, text: 'Description' }, { x: 259, y: 555, text: 'Miktar' }, { x: 410, y: 555, text: 'Cost' }, { x: 495, y: 555, text: 'Amount' }],
+    [{ x: 29, y: 538, text: '601TEST00001' }, { x: 108, y: 538, text: 'REDUCTION NIPPLE' }, { x: 265, y: 538, text: '1.000,00' }, { x: 413, y: 538, text: '2,50' }, { x: 496, y: 538, text: '2.500,00' }],
+    [{ x: 334, y: 270, text: 'Total EUR' }, { x: 488, y: 270, text: '2.500,00' }],
+  ]);
+  const batch = p.incomingOrders.importPdf(buf);
+  assert.deepEqual([batch.customerGuess, batch.currency], ['Ayvaz N', 'EUR']);
+  assert.equal(batch.lines.length, 1, 'toplam satiri kalem sayilmaz');
+  const l = batch.lines[0];
+  assert.deepEqual([l.matchedStockCode, l.qty, l.price, l.custOrderNo], ['SR091.002', 1000, 2.5, 'SAS0000001']);
+  assert.equal(l.batchId, batch.id);
+  p.close();
+});
+
+test('setBatchCustomer: elle secilen cari taslakta saklanir, bos kod secimi kaldirir, olmayan taslak 404', () => {
+  const p = planlama();
+  const batch = p.incomingOrders.importEmailTable('<table><tr><th>MALZEME KODU</th><th>MIKTAR</th><th>TESLIM TARIHI</th></tr><tr><td>X</td><td>1</td><td>01.01.2027</td></tr></table>');
+  assert.equal(batch.currency, null);
+  const secili = p.incomingOrders.setBatchCustomer(batch.id, { customerCode: '120.10.0008', customerName: 'AYVAZ N LTD.' });
+  assert.deepEqual([secili.customerCode, secili.customerName], ['120.10.0008', 'AYVAZ N LTD.']);
+  const bos = p.incomingOrders.setBatchCustomer(batch.id, { customerCode: null });
+  assert.deepEqual([bos.customerCode, bos.customerName], [null, null]);
+  assert.throws(() => p.incomingOrders.setBatchCustomer(999, { customerCode: 'X' }), (e) => e.status === 404);
   p.close();
 });

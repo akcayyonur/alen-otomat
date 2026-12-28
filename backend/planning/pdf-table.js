@@ -18,12 +18,12 @@ const HEADER_KEYWORDS = [
   // NUMARASIMALZEME: iki satira yayilmis "Malzeme" (ust) + "Numarasi" (alt) basligi tek hucrede ters sirayla birlesiyor
   // (gercek Konveyor/SAP siparis formu, 2026-11-18).
   { field: 'code', strong: true, keys: ['URUNKODU', 'MALZEMEKODU', 'MALZEMENUMARASI', 'NUMARASIMALZEME'] },
-  { field: 'description', strong: true, keys: ['URUNADI', 'TANIM', 'MALZEMEACIKLAMASI', 'ACIKLAMA'] },
+  { field: 'description', strong: true, keys: ['URUNADI', 'TANIM', 'MALZEMEACIKLAMASI', 'ACIKLAMA', 'DESCRIPTION'] },
   { field: 'qty', strong: true, keys: ['MIKTAR', 'SIPARISMIKTARI', 'KALANMIKTAR'] },
   // GIRISTARIHI (2026-11-18, gerçek HAVANA/SAS0003812 belgesi): bu belgede "Beklenen" bir ÜST alt-başlık
   // satırında ayrı duruyor, "Giriş Tarihi" ana başlık satırında TEK BAŞINA — BEKLENENGIRISTARIHI hiç
   // eşleşmiyordu (iki ayrı hücre asla birleşmiyor), kendi anahtarı gerekti.
-  { field: 'deliveryDate', strong: true, keys: ['TESLIMTARIHI', 'TESLIMATTARIHI', 'BEKLENENGIRISTARIHI', 'GIRISTARIHI'] },
+  { field: 'deliveryDate', strong: true, keys: ['TESLIMTARIHI', 'TESLIMATTARIHI', 'BEKLENENGIRISTARIHI', 'GIRISTARIHI', 'SHIPMENT'] },
   { field: 'custOrderNo', strong: true, keys: ['SIPARISNUMARASI', 'SIPARISNO', 'EBANUMARASI'] },
   // FIYAT (Siamp "BR FİYATI"/"TOP. FİYATI") ve TUTAR (Konveyör "Tutar"/"Net Tutar") AYNI alana ("price") duser:
   // iki ayri sutun (birim fiyat + satir toplami) olsa bile sadece SOLDAKİ (en kucuk x) kayit edilir, digeri bu
@@ -33,7 +33,9 @@ const HEADER_KEYWORDS = [
   // "Giriş Tarihi" basliklari TEK hucrede birlesiyor ("TutarGirişTarihi"), 'TUTAR' erken kontrol edilirse
   // deliveryDate'in kendi anahtari ('GIRISTARIHI') hic denenmeden bu alan kazanirdi (gercek testle bulunup
   // bu siralamayla onlendi, 2026-11-18).
-  { field: 'price', strong: true, keys: ['FIYAT', 'TUTAR'] },
+  // COST / UNITPRICE: Ingilizce satinalma belgesi (gercek Ayvaz N / Bulgaristan: "Direct Unit Cost" iki satira yayilir,
+  // alt satirda yalniz "Cost" kalir). "Amount" (satir toplami) ayri anahtar DEGIL, bu sutunun icinde arkadan gelir.
+  { field: 'price', strong: true, keys: ['FIYAT', 'TUTAR', 'COST', 'UNITPRICE'] },
   // "No" genelde SATIR NUMARASIDIR (1, 2, 3...), urun kodu degil (gercek Konveyor formu). Baska bir kod sutunu YOKSA
   // eski davranis korunur: lineNo -> code (bkz. extractOrderTable).
   { field: 'lineNo', strong: false, keys: ['NO'] },
@@ -41,7 +43,8 @@ const HEADER_KEYWORDS = [
   { field: 'currency', strong: false, keys: ['PBR', 'PARABIRIMI'] },
 ];
 
-const FOOTER_SIGNS = ['TOPLAMTUTAR', 'TOPLAMFIYAT', 'KDV', 'NETTUTAR', 'ONEMLINOT', 'ONAYLAR', 'ODEMEKOSUL', 'TESLIMSART'];
+const FOOTER_SIGNS = ['TOPLAMTUTAR', 'TOPLAMFIYAT', 'KDV', 'NETTUTAR', 'ONEMLINOT', 'ONAYLAR', 'ODEMEKOSUL', 'TESLIMSART',
+  'TOTALEUR', 'TOTALUSD', 'PAYMENTTERMS', 'SHIPMENTMETHOD'];
 
 const fold = (s) => foldTr(String(s ?? '')).replace(/\s+/g, '');
 
@@ -284,7 +287,9 @@ export function extractDocOrderNo(runs) {
   // 1) Ayvaz tarzi: etiket hucresi TEK BASINA bir anahtar kelimeye esit, deger AYNI satirda HEMEN SONRAKI hucrede.
   for (const line of lines) {
     for (let i = 0; i < line.cells.length - 1; i += 1) {
-      if (!DOC_ORDER_NO_KEYWORDS.includes(fold(line.cells[i].text))) continue;
+      // "Order No." (Ingilizce belge) yalniz BU kesin yolda taninir: alt dizge olarak "ORDERNOTE" gibi etiketlere de uyardi.
+      const label = fold(line.cells[i].text).replace(/[.:]+$/, '');
+      if (label !== 'ORDERNO' && !DOC_ORDER_NO_KEYWORDS.includes(label)) continue;
       const raw = String(line.cells[i + 1].text ?? '').trim();
       if (DOC_ORDER_NO_VALUE_RE.test(foldTr(raw).replace(/\s+/g, ''))) return raw;
     }

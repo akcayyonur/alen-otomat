@@ -576,6 +576,60 @@ test('sweepDailyTransfers: kapi ACIKKEN aktif TUM is emirlerini dener; uretimi o
   );
 });
 
+/* ===================================== biten is emirleri de sweep'le gider (2026-12-28: fabrikada adet sahipsiz kaliyordu) */
+
+const miktar = (c) => c.body.evraklar[0].satirlar[0].sth_miktar;
+
+test('sweep: gun icinde BITEN is emrinin kalani gider; Mikro kapaliyken gonderilemeyen sonraki turda gider; iki kez gitmez', async () => {
+  let kapali = true;
+  const { p, calls, events } = kur({
+    call: async () => { if (kapali) throw new Error('fetch failed'); return { Data: { list: [{ guid: 'g', evrakno_seri: '', evrakno_sira: '1' }] } }; },
+  });
+  p.db.setSetting(SWEEP_CUTOFF_KEY, String(day(3, 0)));
+  await p.productDepot.sweepDailyTransfers({ now: day(3, 6) }); // ozellik ilk calisti
+  const no = uretimdeIsEmri(p, { startAt: day(3, 7, 30) });
+  events.push(ev(day(3, 9), 400));
+  p.finishWorkOrder(no, { endAt: day(3, 11) }, { now: day(3, 11) });
+
+  await p.productDepot.sweepDailyTransfers({ now: day(3, 12) }); // Mikro kapali
+  assert.equal(p.productDepot.statusFor(no).bitis.pending, 400);
+  kapali = false;
+  await p.productDepot.sweepDailyTransfers({ now: day(5, 12) });
+  assert.equal(miktar(calls.at(-1)), 400);
+  assert.equal(p.productDepot.statusFor(no).bitis.pending, 0);
+  const sayi = calls.length;
+  await p.productDepot.sweepDailyTransfers({ now: day(5, 13) });
+  assert.equal(calls.length, sayi, 'ikinci kez gonderilmez');
+});
+
+test('sweep: ozellik calismadan ONCE biten is emri kendiliginden gonderilmez (dugmeyle gonderilir)', async () => {
+  const { p, calls, events } = kur();
+  p.db.setSetting(SWEEP_CUTOFF_KEY, String(day(3, 0)));
+  const no = uretimdeIsEmri(p, { startAt: day(3, 7, 30) });
+  events.push(ev(day(3, 9), 250));
+  p.finishWorkOrder(no, { endAt: day(3, 11) }, { now: day(3, 11) });
+  await p.productDepot.sweepDailyTransfers({ now: day(4, 8) });
+  assert.equal(calls.length, 0);
+  await p.productDepot.sendFinishTransfer(no);
+  assert.equal(miktar(calls[0]), 250);
+});
+
+test('takipten ONCE acilmis is emri: dugme ve sweep yalniz takip SONRASI uretimi gonderir (eskisi disaridan girildi)', async () => {
+  const { p, calls, events } = kur();
+  const no = uretimdeIsEmri(p, { startAt: day(2, 7, 30) });
+  events.push(ev(day(2, 9), 900)); // takipten once
+  p.db.setSetting(SWEEP_CUTOFF_KEY, String(day(3, 0)));
+  await p.productDepot.sweepDailyTransfers({ now: day(3, 6) });
+  events.push(ev(day(3, 9), 100)); // takipten sonra
+  p.finishWorkOrder(no, { endAt: day(3, 11) }, { now: day(3, 11) });
+
+  const s = p.productDepot.statusFor(no).bitis;
+  assert.deepEqual([s.produced, s.pending, s.before], [1000, 100, 900]);
+  await p.productDepot.sweepDailyTransfers({ now: day(3, 12) });
+  assert.equal(miktar(calls.at(-1)), 100);
+  await assert.rejects(() => p.productDepot.sendFinishTransfer(no), (e) => e.code === 'nothing-to-send');
+});
+
 /* ===================================== sweepDailyTransfers: cutoff - ILK ACILISTA BACKFILL YOK (2026-12-21, kullanici istegi) */
 
 test('sweepDailyTransfers: cutoff HIC YOKSA ilk cagri cutoff\'u o anki "now"a sabitler ve HICBIR SEY GONDERMEZ (eski uretim backfill edilmez)', async () => {

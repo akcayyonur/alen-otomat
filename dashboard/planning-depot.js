@@ -74,13 +74,15 @@ export function depotPanelHtml(w) {
       (pendingOk > 0 ? `${chip('ok', '✓', `${fmtNum(pendingOk)} adet OK`)} (iş emri bitince Geçici'ye aktarılacak)` : '') +
       '</p>'
     : '';
+  const before = d.bitis.before ?? 0;
+  const beforeLine = before > 0 ? `<p class="hint">Takip başlamadan önce üretilen ${fmtNum(before)} adet bu aktarıma dahil değil.</p>` : '';
   return (
     '<section class="pl-prog" data-role="depot">' +
     '<h4 class="sub">Bitmiş ürün depo akışı (Mikro)</h4>' +
     '<p class="hint">İş emri bitince ya da her üretim günü kapanınca üretilen adet Geçici depoda GİRİŞ virmanıyla otomatik oluşur, ' + (d.packingTransferEnabled
       ? 'paketlenince (paketleme formu toplamı) Geçici\'den Merkez depoya Depolar Arası Sevk Fişiyle aktarılır.'
       : 'Paketleme sevki (Geçici→Merkez) şu an KAPALI: paketlenen ürünler de Geçici depoda kalır.') + '</p>' +
-    karantinaLine +
+    karantinaLine + beforeLine +
     '<div class="pl-kpis">' +
     line('Geçici depoya aktarım', d.bitis, 'depot-finish-send', 'Geçici depoya aktar…') +
     line('Merkez depoya sevk', d.paketleme, 'depot-pack-send', 'Merkeze sevk et…', packBlocked) +

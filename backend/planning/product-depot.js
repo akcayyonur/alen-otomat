@@ -104,11 +104,14 @@
  * kendiliğinden `null` döner — backfill hiç denenmez; (2) cutoff'tan SONRA geçen gerçek bir kesinti (gün atlasa
  * bile) üretim penceresi hâlâ `cutoffMs`'ten (aşağıdaki `dayBoundaryMs(now)`'a kadar) hesaplandığı için normal
  * şekilde yakalanır. Bir iş emri cutoff'tan SONRA açılırsa (`w.startedAt > cutoffMs`) cutoff'un hiç etkisi olmaz,
- * pencere yine kendi başlangıcından sayılır. **`sendFinishTransfer` (manuel "bitiş" düğmesi) BİLEREK bu cutoff'a
- * tabi DEĞİL** — admin'in kendi bildiği/tetiklediği bir eylem; bir iş emri cutoff'u aşıp bitince, günlük sweep'in
- * cutoff'tan ÖNCE göndermediği kısım da (`#girisSentTotal` ikisini birlikte saydığı için) otomatik olarak "bitiş"
- * ile gider, veri kaybolmaz. `sendDailyTransfer`'a doğrudan (sweep dışında) `cutoffMs` VERİLMEZSE eski davranış
- * (`w.startedAt`) aynen çalışır — yalnız `sweepDailyTransfers` bu cutoff mantığını uygular.
+ * pencere yine kendi başlangıcından sayılır. `sendDailyTransfer`'a doğrudan (sweep dışında) `cutoffMs` VERİLMEZSE
+ * `w.startedAt` kullanılır.
+ *
+ * BİTEN İŞ EMİRLERİ (2026-12-28, fabrikada bulundu: 39 iş emrinde adet Geçici'ye hiç girmemişti): sweep yalnız süren
+ * iş emirlerine bakıyordu; gün içinde bitenin son üretimi ve Mikro kapalıyken gönderilemeyenler sahipsiz kalıyordu.
+ * Artık sweep, bu özellik ilk çalıştıktan SONRA biten iş emirlerinin kalanını da gönderir (`#finishedToSend`).
+ * `sendFinishTransfer` (düğme) de cutoff'a UYAR: takipten önce açılmış iş emrinde eski üretim Mikro'ya uygulama
+ * dışında girildiği için düğme onu ikinci kez gönderiyordu (bkz. `#finishedTarget`).
  *
  * ÜST SINIR DA `now` DEĞİL, GÜNÜN 07:00 SINIRIDIR — HER ZAMAN TAM 24 SAATLİK KAPANMIŞ GÜN (2026-12-21, kullanıcı
  * isteği): *"üretim her saatte bir yazıyor ya öyle olmasın her gün sabah 07:00'da yazsın, eğer o saatte sistem
@@ -133,6 +136,9 @@ export const GECICI_DEPO_NO = 2;
 /** `settings` tablosundaki anahtar: günlük sweep'in bir kerelik, kalıcı başlangıç cutoff'u (bkz. dosya başı "SWEEP
  * BAŞLANGIÇ CUTOFF'U"). Dışa aktarılır, yalnız testler doğrudan `planning.db.setSetting`/`getSetting` ile okur/seeder. */
 export const SWEEP_CUTOFF_KEY = 'productDepot.sweepCutoffMs';
+/** Sweep'in BİTEN iş emirlerini de göndermeye başladığı an: bundan önce bitenler kendiliğinden gönderilmez (elle). */
+export const FINISHED_SWEEP_KEY = 'productDepot.finishedSweepMs';
+const FINISHED_LOOKBACK_MS = 30 * 86_400_000;
 
 /**
  * NUMUNE İŞ EMRİ mi (`work_orders.sample_id` dolu)? Atölyede normal iş emri gibi yürür ama Mikro'ya ASLA hiçbir şey
@@ -251,6 +257,19 @@ export class ProductDepot {
     return 0;
   }
 
+  /**
+   * Biten iş emrinden Geçici'ye TOPLAMDA ne kadar girmiş olmalı. Takip (cutoff) başlamadan ÖNCE açılmış iş
+   * emrinde eski üretim Mikro'ya uygulama DIŞINDA girildi: onu tekrar göndermemek için yalnız cutoff sonrası
+   * sayılır. Elle bitirilen iş emrinde admin'in yazdığı adet geçerlidir.
+   */
+  #finishedTarget(w) {
+    const produced = w.result?.produced ?? 0;
+    const cutoff = this.planning.db.getSetting(SWEEP_CUTOFF_KEY);
+    if (cutoff == null || w.startedAt == null || w.startedAt >= Number(cutoff) || w.result?.source === 'elle') return produced;
+    if (w.finishedAt <= Number(cutoff)) return 0;
+    return Math.min(produced, this.planning.producedQtyBetween(w, Number(cutoff), w.finishedAt));
+  }
+
   #insert({ woNo, kind, stockCode, qty, fromDepot, toDepot, status, evrakSeri = null, evrakSira = null, error = null, by, now }) {
     this.db.prepare(
       `INSERT INTO product_depot_transfers (wo_no, kind, stock_code, qty, from_depot, to_depot, status, evrak_seri, evrak_sira, error, at, by_user)
@@ -286,6 +305,7 @@ export class ProductDepot {
     // Karantinada (tashih sonucu belirlenmemis) bekleyen kisim: "Gecici depoya aktar"ilabilir toplamdan ayri
     // raporlanir (bkz. quarantine-depot.js); iki kez sayilmaz, pending hesabindan dusulur.
     const pendingQuarantine = this.planning.quarantineDepot.pendingQtyForWorkOrder(w.no);
+    const target = !sample && w.status === 'bitti' ? this.#finishedTarget(w) : null;
     return {
       stockCode: w.stockCode,
       sample,
@@ -296,7 +316,12 @@ export class ProductDepot {
       // Paketleme sevki (Geçici->Merkez) için ayrı, varsayılan KAPALI kapı (bkz. constructor).
       packingTransferEnabled: this.packingTransferEnabled(),
       // history: 'bitis' + 'gunluk' BIRLESIK (ikisi de Gecici'ye GIRIS; usta/admin icin tek bir "aktarim" akisidir).
-      bitis: { history: this.#girisHistory(w.no), produced, sent: girisSent, pendingQuarantine, pending: !sample && w.status === 'bitti' ? Math.max(0, produced - pendingQuarantine - girisSent) : 0 },
+      // before: takip başlamadan önce üretilmiş, gönderime girmeyen kısım (yalnız biten iş emrinde).
+      bitis: {
+        history: this.#girisHistory(w.no), produced, sent: girisSent, pendingQuarantine,
+        pending: target == null ? 0 : Math.max(0, target - pendingQuarantine - girisSent),
+        before: target == null ? 0 : Math.max(0, produced - target),
+      },
       paketleme: { history: this.#history(w.no, 'paketleme'), packedTotal, sent: paketlemeSent, pending: sample ? 0 : Math.max(0, packedTotal - paketlemeSent) },
       // "remaining": Gecici'de bu is emrinden kalan, hic Merkez'e donmemis adet (= paketlenmeyecek fark); yalniz is emri
       // bittiyse ve hala temizlenmemis bir sey varsa elle temizlenebilir (bkz. clearRemaining, dosya basindaki not).
@@ -319,11 +344,12 @@ export class ProductDepot {
     const pendingQuarantine = this.planning.quarantineDepot.pendingQtyForWorkOrder(w.no);
     // Gunluk sweep bu is emri BITMEDEN zaten bir kismini (ya da tamamini) gondermis olabilir (bkz. sendDailyTransfer) -
     // #girisSentTotal IKISINI BIRLIKTE sayar, bu yuzden burada kalan (genelde ~0) gonderilir, cifte sayim olmaz.
-    const qty = produced - pendingQuarantine - this.#girisSentTotal(w.no);
+    const target = this.#finishedTarget(w);
+    const qty = target - pendingQuarantine - this.#girisSentTotal(w.no);
     if (qty <= 0) {
       throw new PlanningError(
         produced === 0 ? 'Hiç parça üretilmedi: aktarılacak adet yok.'
-          : pendingQuarantine > 0 && produced - this.#girisSentTotal(w.no) === pendingQuarantine ? `Kalan ${pendingQuarantine} adet hâlâ karantinada (tashih sonucu belirlenmedi): aktarılacak başka adet yok.`
+          : pendingQuarantine > 0 && target - this.#girisSentTotal(w.no) === pendingQuarantine ? `Kalan ${pendingQuarantine} adet hâlâ karantinada (tashih sonucu belirlenmedi): aktarılacak başka adet yok.`
           : 'Bu iş emrinin üretimi zaten Geçici depoya aktarıldı.',
         409, 'nothing-to-send',
       );
@@ -392,7 +418,21 @@ export class ProductDepot {
     const cutoffMs = this.#sweepCutoffMs(now);
     const list = this.planning.db.listActiveWorkOrders().filter((w) => !isSampleOrder(w));
     await Promise.allSettled(list.map((w) => this.sendDailyTransfer(w.no, { by, now, cutoffMs }).catch(() => {})));
-    return { attempted: list.length };
+    const finished = this.#finishedToSend(now);
+    // Sirayla: bir onceki turda Mikro'ya ulasilamadiysa birikenler burada gider; gonderilecek yoksa istek atilmaz.
+    for (const w of finished) await this.sendFinishTransfer(w.no, { by, now }).catch(() => {});
+    return { attempted: list.length + finished.length };
+  }
+
+  /**
+   * Biten iş emirleri: gün içinde bitenin son üretimi ve Mikro kapalıyken gönderilemeyenler kendiliğinden gitsin.
+   * Yalnız bu özellik ilk çalıştıktan SONRA bitenler (eski birikim admin'in elinde) ve elle bitirilmeyenler.
+   */
+  #finishedToSend(now) {
+    let since = this.planning.db.getSetting(FINISHED_SWEEP_KEY);
+    if (since == null) { since = now; this.planning.db.setSetting(FINISHED_SWEEP_KEY, String(now)); }
+    const from = Math.max(Number(since), now - FINISHED_LOOKBACK_MS);
+    return this.planning.db.listFinishedBetween(from, now + 1).filter((w) => !isSampleOrder(w) && w.result?.source !== 'elle');
   }
 
   /**

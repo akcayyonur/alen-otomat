@@ -72,6 +72,35 @@ export function realConsumptionOf(w, packing, producedQty) {
   };
 }
 
+const STARTED = new Set(['uretimde', 'duraklatildi']);
+
+/**
+ * Eldeki stoğu açık iş emirlerine dağıtır: önce başlamış olanlar (üretimde, duraklatılan), sonra planlananlar; her grupta iş emri numarası
+ * küçük olan önce. Stok bilinmiyorsa (anahtar yok ya da null) dört alan da bilinmiyor; kg bilinmiyorsa iş emri stoktan pay almaz.
+ * Eksi stok dağıtımda 0 sayılır.
+ * @param {{no: string, status: string, material: string|null, kg: number|null}[]} rows
+ * @param {Map<string, number|null>} availableByKey materialKey -> eldeki kg
+ * @returns satırların KOPYALARI, dağıtım sırasında: + availableKg, availableBeforeKg, shortKg, coverage
+ */
+export function allocateNeed(rows, availableByKey) {
+  const rank = (r) => (STARTED.has(r.status) ? 0 : 1);
+  const left = new Map();
+  return [...rows]
+    .sort((a, b) => rank(a) - rank(b) || String(a.no).localeCompare(String(b.no)))
+    .map((r) => {
+      const key = materialKey(r.material);
+      const stock = availableByKey.get(key) ?? null;
+      if (stock == null) return { ...r, availableKg: null, availableBeforeKg: null, shortKg: null, coverage: 'bilinmiyor' };
+      const before = left.get(key) ?? round(Math.max(0, stock), 3);
+      const base = { ...r, availableKg: round(stock, 3), availableBeforeKg: before };
+      if (r.kg == null) return { ...base, shortKg: null, coverage: 'bilinmiyor' };
+      // her adımda yuvarlanır: kayan nokta artığı sahte "eksik" üretmesin
+      const shortKg = round(Math.max(0, r.kg - before), 3);
+      left.set(key, round(Math.max(0, before - r.kg), 3));
+      return { ...base, shortKg, coverage: shortKg === 0 ? 'yeterli' : before > 0 ? 'kismen' : 'yok' };
+    });
+}
+
 /**
  * Satırları hammaddeye göre toplar. Her satır: {material, kg, bars, scrapKg, qty, pendingKg?}. Bilinmeyen (null) değerler toplama katılmaz;
  * kaç satırda bilinmediği `unknownKg` ile ayrıca verilir.

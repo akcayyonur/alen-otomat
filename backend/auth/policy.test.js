@@ -299,6 +299,7 @@ test('ekran: urun kartlari / siparisler / hammadde / verimlilik / cizelgeleme / 
   S('GET', '/api/planning/orders', 'siparisler', 'read');
   S('GET', '/api/planning/orders/lines', 'siparisler', 'read');
   S('GET', '/api/planning/material/need', 'hammadde', 'read');
+  S('GET', '/api/planning/material/need/2026000001', 'hammadde', 'read');
   S('GET', '/api/planning/material/consumption', 'hammadde', 'read');
   S('GET', '/api/planning/material/mikro/depots', 'hammadde', 'read');
   S('POST', '/api/planning/material/mikro/transfer-preview', 'hammadde', 'read');

@@ -124,8 +124,8 @@
  *   GET  /api/planning/crates/:id/sheet             urun tanitim kartinin olcu kontrol foyu (kartin zaman araligindaki olcumler)
  *   POST /api/planning/work-orders/:no/cards {person?, gkkReportNo?, steps?, reject?} URUN TANITIM KARTI BAS (steps: yikama/kurutma/tavlama kutulari; reject: URUN RET tiki, ret kasa paketlemeye gitmez) (tek adim: kasa doldu; kart numarasini sistem verir, kasa kaydi kapali olusur);
  *   POST /api/planning/work-orders/:no/crates {person?} uretimdeki is emrinde yeni kasa ac (eski iki adimli akis; kart numarasini sistem verir);  PUT /api/planning/crates/sequence {last}: kart sirasi tabani (yonetici)
- *   GET  /api/planning/material/need                    hammadde IHTIYACI (planlanan + uretimdeki kalan adet; hammadde bazinda kg ve cubuk)
- *   GET  /api/planning/material/stock                   DEPO STOGU (Kaynak klasorunden Mikro goruntusu) + ayrilan/girilmemis tuketim -> hammadde bazinda SERBEST kg
+ *   GET  /api/planning/material/need                    hammadde IHTIYACI (acik is emirlerinin TAMAMI; eldeki = Merkez + Rezerv; is emri ve hammadde bazinda eksik/fazla; yalniz hesap);  .../need/:no  tek is emrinin satiri ve grubu
+ *   GET  /api/planning/material/stock                   DEPO STOGU (Mikro goruntusu): hammadde bazinda Merkez (stockKg) ve Rezerv (rezervKg) kg
  *   GET  /api/planning/material/consumption?from=&to=&fis=&hidden=1   gerceklesen SARFIYAT (biten is emirleri; fis: bekleyen | girildi | tumu; hidden=1: yalniz GIZLENMIS satirlar);  .../consumption.csv?...&view=is-emri|hammadde
  *   POST /api/planning/material/fis {orders[], docNo?, kg?, note?, sendVirman?}   sarfiyat fisini GIRILDI isaretle - varsayilan (sendVirman!==false) her is emri icin ONCE gercek Mikro virman fisi (Merkez'den CIKAN) GONDERIR, SONRA isaretler (2026-12-21); biri basarisiz olursa isaretlenmez, digerleri etkilenmez (yanit {marked,kg,failed[]}); sendVirman:false -> eski SALT YEREL davranis ("Virman fisi kes (Mikro)…" ile ELLE, farkli hammadde/kg ile zaten gonderilmis is emirleri icin);  POST .../fis/undo {orders[]}  geri al
  *   POST /api/planning/material/consumption/hide {orders[]}   is emrini bu rapordan GIZLE (yalniz fisi bekleyen; kayit SILINMEZ);  POST .../unhide {orders[]}  geri getir
@@ -158,7 +158,6 @@
  *   POST /api/planning/work-orders/:no/depot/finish-transfer    is emri BITINCE: uretilen adedin gonderilmemis kismi Merkez->Gecici (ayni MIKRO_WRITE_ENABLED kurali)
  *   POST /api/planning/work-orders/:no/depot/packing-transfer   PAKETLENINCE: paketlenen adedin gonderilmemis kismi (delta) Gecici->Merkez
  *   POST /api/planning/work-orders/:no/depot/clear-remaining     ELLE (geri alinamaz): uretim-paketleme farkini Gecici depodan CIKAN virmanla temizler; yalniz bitti durumunda
- *   POST /api/planning/work-orders/:no/material-depot/retry   HAMMADDE REZERVASYONU: is emri ACILINCA OTOMATIK denenir (Merkez->Rezerv Hammadde, dep_no=4), bu uc yalniz BASARISIZ/eksik kalani elle yeniden dener (ayni MIKRO_WRITE_ENABLED kurali); durum GET .../work-orders/:no yanitinin icinde (materialDepot alani)
  *   GET  /api/planning/efficiency?from=&to=&machine=&stockCode=    verimlilik raporu (is emri x vardiya; yalniz yonetici); stockCode verilirse
  *        totals/matrix/days/machines/segments/atRisk O URUNE filtrelenir (urun bazli ekran), `products` HER ZAMAN tum urunler (secici icin).
  *        .../efficiency.csv?...&view=gunluk|matris|urun|tezgah (stockCode burada da gecerli)
@@ -1016,10 +1015,6 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
           : await planning.productDepot.clearRemaining(m[1], { by });
         return sendJson(res, 200, result), true;
       }
-      /* ---- hammadde rezervasyonu (Merkez<->Rezerv Hammadde, is emri acilinca OTOMATIK; Mikro yazma MIKRO_WRITE_ENABLED=1 olmadan KAPALI; yalniz yonetici) ---- */
-      if (method === 'POST' && (m = /^\/api\/planning\/work-orders\/(\d{10})\/material-depot\/retry$/.exec(path))) {
-        return sendJson(res, 200, await planning.materialDepot.retry(m[1], { by: who(req) })), true;
-      }
       /* ---- olcu kontrolu (EYS.FR.005): operator + yonetici ---- */
       if (method === 'GET' && (m = /^\/api\/planning\/work-orders\/(\d{10})\/measurements$/.exec(path))) return sendJson(res, 200, planning.getMeasurements(m[1])), true;
       if (method === 'PUT' && (m = /^\/api\/planning\/work-orders\/(\d{10})\/measure-plan$/.exec(path))) {
@@ -1256,6 +1251,7 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
 
       /* ---- hammadde ve sarfiyat (yalniz yonetici) ---- */
       if (method === 'GET' && path === '/api/planning/material/need') return sendJson(res, 200, planning.materialNeed()), true;
+      if (method === 'GET' && (m = /^\/api\/planning\/material\/need\/(\d{10})$/.exec(path))) return sendJson(res, 200, planning.materialNeedOf(m[1])), true;
       if (method === 'GET' && path === '/api/planning/material/stock') return sendJson(res, 200, planning.materialStock()), true;
       if (method === 'GET' && (path === '/api/planning/material/consumption' || path === '/api/planning/material/consumption.csv')) {
         const fis = url.searchParams.get('fis') ?? 'tumu';

@@ -19,8 +19,7 @@ import { Mikro } from './mikro.js';
 import { MikroClient } from './mikro-client.js';
 import { MikroStock } from './mikro-stock.js';
 import { MikroOrders } from './mikro-order.js';
-import { ProductDepot, MERKEZ_DEPO_NO } from './product-depot.js';
-import { MaterialDepot } from './material-depot.js';
+import { ProductDepot, MERKEZ_DEPO_NO, REZERV_DEPO_NO } from './product-depot.js';
 import { DocFolder } from './doc-folder.js';
 import { GkkFolder } from './gkk-folder.js';
 import { Packing } from './packing.js';
@@ -48,7 +47,7 @@ import { computeProgress, excludePauses } from './progress.js';
 import { groupScrapByProduct, groupScrapQuantities } from './scrap.js';
 import { buildStops, attachReasons, DEFAULT_MIN_STOP_MS } from './downtime.js';
 import { shiftOf, dateKey, parseDateKey, addDays, daysBetween } from '../../shared/shifts.js';
-import { consumptionOf, groupByMaterial, materialKey, realConsumptionOf } from './material.js';
+import { allocateNeed, consumptionOf, groupByMaterial, materialKey, realConsumptionOf } from './material.js';
 import { reservedKgOf } from './material-reservations.js';
 import { csvDocument } from '../csv.js';
 import { orderSegments, summarize, matrixRows, productRows, productDayRows, dayRows, splitByShift, applyExtraProcessCorrection } from './efficiency.js';
@@ -166,11 +165,6 @@ export class Planning {
     this.productDepot = new ProductDepot({ planning: this });
     /** Karantina deposu (quarantine-depot.js): hurda girişi bir iş emrine bağlıysa Karantina<->Geçici/Hurda Mikro hareketleri. `productDepot`'un KARDEŞİ, aynı kapı (PRODUCT_DEPOT_ENABLED). */
     this.quarantineDepot = new QuarantineDepot({ planning: this });
-    /** Hammadde rezervasyonu (material-depot.js): iş emri AÇILINCA hedef adet × brüt gramaj kadar hammadde
-     * Merkez'den REZERV HAMMADDE'ye (dep_no=4) otomatik taşınır — `mikroStock`'u kullanır, AYNI MIKRO_WRITE_ENABLED
-     * kapısı (ayrı bir açma/kapama bayrağı YOK, `productDepot`'un aksine). `material-reservations.js`
-     * (F aşaması, tamamen YEREL bookkeeping)'den BAĞIMSIZ. */
-    this.materialDepot = new MaterialDepot({ planning: this });
     /** Cizelgeleme / optimizasyon (OR-Tools CP-SAT, ayri Python sureci): bekleyen is emirlerini tezgahlara ONERIR (schedule.js). ASLA otomatik uygulamaz. */
     this.schedule = new Schedule({ planning: this });
     this.listSeenPrograms = listSeenPrograms;
@@ -607,11 +601,7 @@ export class Planning {
       this.db.addWorkOrderEvent(no, 'olusturuldu', `${product.stockCode} · ${f.targetQty} adet · ${f.machineId ?? 'tezgah atanmadı (başlatırken seçilir)'}`, { by, now });
       return no;
     });
-    const createdRow = this.db.getWorkOrder(created);
-    // Hammadde rezervasyonu (material-depot.js): is emri olusturmayi ASLA bekletmez/engellemez - basarisiz
-    // denemeler gecmise yazilir, is emri ayrintisindan "Gonder"/"Yeniden dene" ile elle denenebilir.
-    this.materialDepot.reserveOnCreate(createdRow, { by, now }).catch(() => { /* gecmise zaten yazildi */ });
-    return { ...this.#woView(createdRow), warnings };
+    return { ...this.#woView(this.db.getWorkOrder(created)), warnings };
   }
 
   /**
@@ -822,9 +812,6 @@ export class Planning {
       // OZEL olan "uretimdeyken OK cikip ertelenmis, Mikroya henuz gonderilmemis" miktar eklenir (ayni sebeple: sonsuz donguyu onlemek icin quarantineDepot de ham satirdan okur).
       depot: this.productDepot.statusFor(w.no, { now }),
       karantina: { pendingOk: this.quarantineDepot.pendingOkForWorkOrder(w.no) },
-      // Hammadde rezervasyonu (Merkez->Rezerv Hammadde, Mikro, material-depot.js): ayni "ham satirdan oku, sonsuz
-      // donguye girme" ilkesi - statusFor() yalniz kendi ledger tablosunu okur, getWorkOrder()'i tekrar cagirmaz.
-      materialDepot: this.materialDepot.statusFor(w.no),
       // kart basma penceresindeki "ek islem" onerisi: bu urunun gecmis kartlarinda yikama/kurutma/tavlama'ya GIDECEK isaretlenmis mi (bkz. cardStepDefaultsFor).
       cardStepDefaults: this.db.cardStepDefaultsFor(w.codeKey),
       reservation: this.db.getReservation(w.no),
@@ -1327,7 +1314,6 @@ export class Planning {
     if (cur.status === 'bitti') throw new PlanningError('Biten iş emri iptal edilemez. Hatalıysa önce "Üretime geri al".', 409, 'finished');
     const why = text(reason, 'İptal nedeni', 200);
     if (why === null || why.length < 3) throw new PlanningError('İptal nedeni gerekli (en az 3 karakter).');
-    const wasPlanned = cur.status === 'planlandi';
     this.db.tx(() => {
       const cols = { status: 'iptal', cancelled_at: now, cancel_reason: why };
       if (cur.status === 'uretimde' || cur.status === 'duraklatildi') {
@@ -1344,11 +1330,6 @@ export class Planning {
       this.db.updateWorkOrder(cur.no, cols, { by, now });
       this.db.addWorkOrderEvent(cur.no, 'iptal', why, { by, now });
     });
-    // Hiç üretime baslamadan ('planlandi') iptal edilen is emrinin Rezerv'e ayrilmis hammaddesi varsa geri alinir
-    // (uretimdeyken iptalde GERI ALINMAZ: kismi tuketim belirsiz, elle duzeltilir - bkz. material-depot.js).
-    if (wasPlanned) {
-      this.materialDepot.releaseOnCancel(cur.no, { by, now }).catch(() => { /* gecmise zaten yazildi */ });
-    }
     return this.getWorkOrder(cur.no, { now });
   }
 
@@ -1391,35 +1372,60 @@ export class Planning {
   }
 
   /**
-   * Hammadde IHTIYACI: planlanan + uretimdeki (kalan adet) is emirleri; hammadde kodu bazinda kg ve cubuk. Depo stogu + ayrilan/girilmemis
-   * tuketimden gelen SERBEST kg (F) ile karsilastirilir: `freeKg` (depoda eslesen kod yoksa null, bilinmiyor) ve `shortKg` (ihtiyac serbesti
-   * asiyorsa fark, asmiyorsa 0). Brut agirligi olmayan is emri kg'a katilmaz, ayrica sayilir.
+   * Hammadde IHTIYACI (yalniz hesap, Mikro'ya yazmaz): acik is emirleri (uretimde, duraklatildi, planlandi; numune haric). Ihtiyac is emrinin
+   * TAMAMIDIR (max(hedef, uretilen) x brut): Mikro stogu ancak sarfiyat fisi kesilince duser. Eldeki stok = Merkez + Rezerv; is emirlerine
+   * `allocateNeed` sirasiyla dagitilir. Bilinmeyen (brut agirlik, stokta olmayan kod) null kalir.
    */
   materialNeed({ now = Date.now() } = {}) {
-    const open = [...this.db.listWorkOrders({ status: 'uretimde', limit: 500, samples: '0' }).items, ...this.db.listWorkOrders({ status: 'planlandi', limit: 500, samples: '0' }).items];
-    const rows = open.map((w) => {
-      const done = w.status === 'uretimde' ? this.#progressOf(w, now)?.produced ?? 0 : 0;
-      const remaining = Math.max(0, w.targetQty - done);
-      const c = consumptionOf(w, remaining);
+    // limit -1 = sinirsiz (SQLite): sinir yuzunden hicbir acik is emri hesaptan dusmesin
+    const open = this.db.listWorkOrders({ status: 'aktif', samples: '0', limit: -1 }).items;
+    const needs = open.map((w) => {
+      const produced = w.status === 'planlandi' ? 0 : this.#progressOf(w, now)?.produced ?? 0;
+      const c = consumptionOf(w, Math.max(w.targetQty, produced));
       return {
-        no: w.no, status: w.status, machineId: w.machineId, stockCode: w.stockCode, productName: w.productName, targetQty: w.targetQty, remaining,
-        dueDate: w.dueDate, altMaterial: w.altMaterial, material: c.material, kg: c.kg, bars: c.bars, scrapKg: c.scrapKg, qty: c.qty,
+        no: w.no, status: w.status, machineId: w.machineId, stockCode: w.stockCode, productName: w.productName, targetQty: w.targetQty,
+        produced, remaining: Math.max(0, w.targetQty - produced), dueDate: w.dueDate, altMaterial: w.altMaterial,
+        material: c.material, qty: c.qty, kg: c.kg, bars: c.bars, scrapKg: c.scrapKg,
       };
     });
-    const freeByKey = new Map(this.materialStock({ now }).rows.map((r) => [r.materialKey, r.freeKg]));
-    const byMaterial = groupByMaterial(rows).map((g) => {
-      const freeKg = freeByKey.has(g.key) ? freeByKey.get(g.key) : null;
-      return { ...g, freeKg, shortKg: g.kg != null && freeKg != null ? Math.round(Math.max(0, g.kg - freeKg) * 1000) / 1000 : null };
-    });
+    const round3 = (x) => Math.round(x * 1000) / 1000;
+    const stockByKey = new Map(this.materialStock({ now }).rows.map((r) => [r.materialKey, {
+      stockKg: r.stockKg, rezervKg: r.rezervKg,
+      availableKg: r.stockKg == null && r.rezervKg == null ? null : round3((r.stockKg ?? 0) + (r.rezervKg ?? 0)),
+    }]));
+    const allocated = allocateNeed(needs, new Map([...stockByKey].map(([key, s]) => [key, s.availableKg])));
+    const byMaterial = groupByMaterial(needs)
+      .map((g) => {
+        const s = stockByKey.get(g.key) ?? { stockKg: null, rezervKg: null, availableKg: null };
+        // gruptaki hicbir is emrinin agirligi bilinmiyorsa ihtiyac da fark da bilinmiyor (stok "fazla" gorunmesin)
+        const balanceKg = s.availableKg == null || g.unknownKg === g.orders ? null : round3(s.availableKg - g.kg);
+        return { ...g, ...s, balanceKg, shortKg: balanceKg == null ? null : Math.max(0, -balanceKg) };
+      })
+      .sort((a, b) => (b.shortKg ?? 0) - (a.shortKg ?? 0)); // esitlikte groupByMaterial sirasi (ihtiyac azalan) korunur
+    const order = new Map(byMaterial.map((g, i) => [g.key, i]));
+    const groupIndex = (r) => order.get(materialKey(r.material) || '—');
+    const rows = allocated.sort((a, b) => groupIndex(a) - groupIndex(b)); // hammadde icinde dagitim sirasi korunur
     return {
       now, rows, byMaterial,
       totals: {
-        orders: rows.length, kg: Math.round(rows.reduce((a, r) => a + (r.kg ?? 0), 0) * 1000) / 1000,
+        orders: rows.length, kg: round3(rows.reduce((a, r) => a + (r.kg ?? 0), 0)),
         bars: Math.round(rows.reduce((a, r) => a + (r.bars ?? 0), 0) * 100) / 100, noWeight: rows.filter((r) => r.kg == null).length,
         noMaterial: rows.filter((r) => !r.material).length,
-        short: byMaterial.filter((g) => (g.shortKg ?? 0) > 0).length, noStock: byMaterial.filter((g) => g.kg != null && g.freeKg == null).length,
+        short: byMaterial.filter((g) => g.shortKg > 0).length,
+        shortKg: round3(byMaterial.reduce((a, g) => a + (g.shortKg ?? 0), 0)),
+        shortOrders: rows.filter((r) => r.shortKg > 0).length,
+        noStock: byMaterial.filter((g) => g.key !== '—' && g.availableKg == null).length, // hammaddesi yazili olmayanlar noMaterial'de sayilir
       },
     };
+  }
+
+  /** Bir is emrinin ihtiyac satiri ve hammaddesinin grubu; acik degilse ya da numuneyse ikisi de null. Olmayan is emri 404. */
+  materialNeedOf(no, { now = Date.now() } = {}) {
+    const w = this.#get(no);
+    const need = this.materialNeed({ now });
+    const row = need.rows.find((r) => r.no === w.no) ?? null;
+    const group = row && need.byMaterial.find((g) => g.key === (materialKey(row.material) || '—'));
+    return { no: w.no, row, group: group ?? null };
   }
 
   /**
@@ -1595,8 +1601,9 @@ export class Planning {
 
   /**
    * Depo hammadde stogu (F): Kaynak klasorunden/MikroAPI'den gelen en son Mikro goruntusu, hammadde bazinda.
-   * **YALNIZ MERKEZ(1) depo** sayilir (2026-12-01'e kadar MERKEZ+GECICI(2) toplanıyordu; kullanıcı kararıyla
-   * değişti — bkz. altta). Hurda/Rezerv/Karantina zaten DISARIDA (uretim icin "serbest" sayilmaz).
+   * `stockKg`/`freeKg` **YALNIZ MERKEZ(1)** depodur (Sayim sonrasi yakalama buna dayanir); `rezervKg` REZERV HAMMADDE(4) ayrica verilir
+   * (kayit yoksa null; ihtiyac hesabi ikisini toplar). Yalniz Rezerv'de kaydi olan hammadde de listelenir (`stockKg: null`).
+   * GECICI/Hurda/Karantina DISARIDA (2026-12-01'e kadar MERKEZ+GECICI toplaniyordu; kullanici karariyla degisti — bkz. altta).
    *
    * **GECICI DEPO (2) HAMMADDE ICIN NEDEN DISARIDA (2026-12-01, kullanici karari + gercek Mikro'da bulunan
    * bir anomaliyle dogrulandi):** kullanicinin kendi sozu — "merkezde uretimde olmayan hammaddeler duracak,
@@ -1627,18 +1634,20 @@ export class Planning {
    * yalnız bu toplamdan artık ÇIKARILMIYOR).
    */
   materialStock({ now = Date.now() } = {}) {
-    const stock = this.db.listMaterialStock().filter((r) => r.depotNo === MERKEZ_DEPO_NO);
+    const stock = this.db.listMaterialStock().filter((r) => r.depotNo === MERKEZ_DEPO_NO || r.depotNo === REZERV_DEPO_NO);
     const byKey = new Map();
     for (const r of stock) {
-      const g = byKey.get(r.materialKey) ?? { materialKey: r.materialKey, name: r.name, stockCodes: [], stockKg: 0, known: false };
+      const g = byKey.get(r.materialKey) ?? { materialKey: r.materialKey, name: r.name, stockCodes: [], stockKg: null, rezervKg: null };
       if (!g.stockCodes.includes(r.stockCode)) g.stockCodes.push(r.stockCode);
-      if (r.onHandKg != null) { g.stockKg += r.onHandKg; g.known = true; }
+      const field = r.depotNo === MERKEZ_DEPO_NO ? 'stockKg' : 'rezervKg';
+      if (r.onHandKg != null) g[field] = (g[field] ?? 0) + r.onHandKg;
       byKey.set(r.materialKey, g);
     }
+    const round3 = (x) => (x == null ? null : Math.round(x * 1000) / 1000);
     const rows = [...byKey.values()]
       .map((g) => {
-        const stockKg = g.known ? Math.round(g.stockKg * 1000) / 1000 : null;
-        return { materialKey: g.materialKey, name: g.name, stockKg, stockCodes: g.stockCodes, freeKg: stockKg };
+        const stockKg = round3(g.stockKg);
+        return { materialKey: g.materialKey, name: g.name, stockKg, rezervKg: round3(g.rezervKg), stockCodes: g.stockCodes, freeKg: stockKg };
       })
       .sort((a, b) => (a.freeKg ?? Infinity) - (b.freeKg ?? Infinity) || a.materialKey.localeCompare(b.materialKey, 'tr'));
     return {
@@ -1646,6 +1655,7 @@ export class Planning {
       totals: {
         materials: rows.length,
         freeKg: Math.round(rows.reduce((a, r) => a + (r.freeKg ?? 0), 0) * 1000) / 1000,
+        rezervKg: Math.round(rows.reduce((a, r) => a + (r.rezervKg ?? 0), 0) * 1000) / 1000,
       },
     };
   }

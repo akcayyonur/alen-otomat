@@ -1,6 +1,6 @@
 /**
  * NUMUNE İŞ EMRİ korumaları: `work_orders.sample_id` dolu iş emri atölyede normal yürür ama Mikro'ya ASLA hiçbir şey
- * yazmaz (product-depot.js, quarantine-depot.js, material-depot.js) ve çizelgeleme kuyruğuna girmez (schedule.js).
+ * yazmaz (product-depot.js, quarantine-depot.js) ve çizelgeleme kuyruğuna girmez (schedule.js).
  * GERÇEK AĞ YOK: sahte Mikro istemcisi çağrıları sayar; yazma ve depo kapıları bilerek AÇIK, böylece eksik bir
  * koruma çağrı sayısında yakalanır.
  *
@@ -48,12 +48,8 @@ function numuneYap(p, no) {
   p.db.raiseSeqFloor(year, seq);
 }
 
-/** createWorkOrder numune işaretinden ÖNCE çalıştığı için açılıştaki hammadde ayırma kancası kurulum sırasında kapatılır. */
 function isEmriAc(p, { numune = true, machine = 'CNC-01', target = 100, now = NOW } = {}) {
-  const hook = p.materialDepot.reserveOnCreate;
-  p.materialDepot.reserveOnCreate = async () => null;
   const w = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: target, machineId: machine }, { now });
-  p.materialDepot.reserveOnCreate = hook;
   if (numune) numuneYap(p, w.no);
   return w.no;
 }
@@ -103,25 +99,6 @@ test('numune: günlük sweep hiç göndermez, normal iş emri aynı turda gönde
     assert.equal(p.productDepot.statusFor(normal, { now: day(4, 8) }).sample, false);
     assert.equal(p.productDepot.statusFor(normal, { now: day(4, 8) }).bitis.sent, 40);
     assert.equal(p.productDepot.statusFor(numune, { now: day(4, 8) }).bitis.sent, 0);
-  } finally { p.close(); }
-});
-
-test('numune: hammadde ayırma ve iptalde geri alma hiçbir şey yapmaz, retry 409', async () => {
-  const { p, calls } = kur();
-  try {
-    const no = isEmriAc(p);
-    assert.equal(await p.materialDepot.reserveOnCreate(p.db.getWorkOrder(no), { now: NOW }), null);
-    await assert.rejects(p.materialDepot.retry(no, { now: NOW }), red);
-    // Rezerv'de (bir sekilde) duran kg olsa bile numune icin geri alma gonderilmez.
-    p.db.db.prepare(`INSERT INTO material_depot_transfers (wo_no, kind, stock_code, kg, from_depot, to_depot, status, at)
-      VALUES (?, 'ayir', 'HM614.YU23.00', 3.9, 1, 4, 'basarili', ?)`).run(no, NOW);
-    assert.equal(await p.materialDepot.releaseOnCancel(no, { now: NOW }), null);
-    p.cancelWorkOrder(no, { reason: 'numune vazgeçildi' }, { now: NOW });
-    await flush();
-    assert.equal(p.materialDepot.statusFor(no).sample, true);
-    assert.equal(calls.length, 0);
-    assert.equal(depoSatiri(p, 'material_depot_transfers'), 1, 'yalniz elle eklenen satir');
-    assert.deepEqual(depoOlaylari(p, no), []);
   } finally { p.close(); }
 });
 

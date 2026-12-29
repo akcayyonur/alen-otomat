@@ -9,7 +9,7 @@ import { escapeHtml } from './format.js';
 import { api, post } from './lib-common.js';
 import {
   put, cellText, fmtNum, dateText, dateTimeText, debounce, openModal, parseInput, gramToKg, chip,
-  rawMaterial, plannedHours, isoDate, fmtDec, woStatusChip, isAdminRole, truncCell, machineOptions,
+  rawMaterial, plannedHours, isoDate, fmtDec, woStatusChip, isAdminRole, truncCell, machineOptions, sectionClosed,
 } from './planning-common.js';
 import { openWorkOrderForm } from './planning-wo-form.js';
 import { openProductDialog } from './planning-products.js';
@@ -19,7 +19,7 @@ import { openMeasureDialog, openMeasureSheet, openMeasurePlanDialog } from './pl
 import { openGkkPicker } from './planning-gkk.js';
 import { createFirstApproval } from './planning-approvals.js';
 import { drawingsEditorHtml, wireDrawings } from './planning-drawings.js';
-import { materialPanelHtml, materialDepotPanelHtml } from './planning-material.js';
+import { materialPanelHtml, materialNeedPanelHtml } from './planning-material.js';
 import { depotPanelHtml } from './planning-depot.js';
 import { secondPassHtml, handleSecondPassAction } from './planning-second-pass.js';
 import { openFormDialog } from './auth-view.js';
@@ -474,6 +474,24 @@ export async function openWorkOrderDialog(no, onChanged = () => {}) {
     m.body.innerHTML = `<p class="notice notice-sim">Alınamadı: ${escapeHtml(err.message)}</p>`;
     return;
   }
+
+  // "Hammadde durumu" paneli: pencereyi bekletmeden sonradan gelir; gelen değer saklanır, iş emri yenilenince (yeni `w`) tekrar istenir.
+  let need = null;
+  let needFor = null;
+  const wantsNeed = () => ['planlandi', 'uretimde', 'duraklatildi'].includes(w.status) && w.sampleId == null && !sectionClosed('hammadde');
+  const needHtml = () => materialNeedPanelHtml(wantsNeed() ? need : null);
+  async function loadNeed() {
+    const asked = w;
+    needFor = asked;
+    if (!wantsNeed()) { need = null; return; }
+    let next = null;
+    try { next = await api(`/api/planning/material/need/${encodeURIComponent(asked.no)}`); } catch { /* alınamadı: panel gizli kalır */ }
+    if (needFor !== asked) return; // daha yeni bir istek var
+    need = next;
+    const el = m.body.querySelector('[data-role="material-need"]');
+    if (el) el.outerHTML = needHtml();
+  }
+
   function draw() {
     // iptal edilince ayni pencere yeniden cizilir: salt okunur bayragi her cizimde w.status'tan hesaplanir
     const ro = w.status === 'iptal';
@@ -486,8 +504,8 @@ export async function openWorkOrderDialog(no, onChanged = () => {}) {
       (ro ? `<p class="notice notice-sim"><b>İptal edildi</b> (${escapeHtml(dateTimeText(w.cancelledAt))}): ${escapeHtml(w.cancelReason ?? '')}</p>` : '') +
       (w.line ? `<p class="notice"><b>Sipariş:</b> ${escapeHtml(w.customer)} · müşteri sip. no <b class="mono">${escapeHtml(w.custOrderNo || '—')}</b> · evrak ${escapeHtml(w.docNo || '—')} · satır: sipariş ${fmtNum(w.line.qty)}, kalan ${fmtNum(w.line.remaining)}, iş emrinde ${fmtNum(w.line.planned)}, planlanmamış ${fmtNum(w.line.unplanned)}</p>` : w.sampleId != null ? `<p class="notice"><b>Numune iş emri</b> · müşteri ${cellText(w.customer)}</p>` : '<p class="notice">Siparişsiz iş emri.</p>') +
       `<p class="hint" data-role="calc">${[w.plannedHours !== null ? `planlanan süre ${fmtDec(w.plannedHours)} saat` : null, w.rawKg !== null ? `hammadde ${fmtDec(w.rawKg)} kg` : null, w.bars !== null ? `${fmtDec(w.bars)} çubuk` : null].filter(Boolean).join(' · ')}</p>` +
-      // numune iş emrinde Mikro depo panelleri (hammadde rezervasyonu, bitmiş ürün akışı) gösterilmez
-      progressHtml(w) + materialPanelHtml(w) + (w.sampleId != null ? '' : materialDepotPanelHtml(w) + depotPanelHtml(w)) + secondPassHtml(w) + cratesHtml(w) +
+      // numune iş emrinde bitmiş ürün (Mikro depo) paneli ve hammadde durumu gösterilmez
+      progressHtml(w) + materialPanelHtml(w) + needHtml() + (w.sampleId != null ? '' : depotPanelHtml(w)) + secondPassHtml(w) + cratesHtml(w) +
       '<form autocomplete="off" data-role="form"><div class="fld-grid">' +
       input('targetQty', 'Hedef adet', w.targetQty, ' inputmode="numeric"') +
       `<label class="fld"><span>Termin</span><input name="dueDate" type="date" value="${escapeHtml(isoDate(w.dueDate))}"${dis}></label>` +
@@ -545,6 +563,7 @@ export async function openWorkOrderDialog(no, onChanged = () => {}) {
       '<div class="dt-actions"><button type="button" class="icon-btn" data-act="finish-manual-no">Vazgeç</button><button type="button" class="icon-btn btn-primary" data-act="finish-manual-yes">Adedi onayla, bitir</button></div></div>' +
       '<h4 class="sub">Geçmiş</h4><ul class="pl-events">' + w.events.map((e) => `<li><span class="mono">${escapeHtml(dateTimeText(e.at))}</span> · ${escapeHtml(e.by ?? '—')} · <b>${escapeHtml(EVENT_LABEL[e.kind] ?? e.kind)}</b>${e.detail ? ` — ${escapeHtml(e.detail)}` : ''}</li>`).join('') + '</ul>';
     wire();
+    if (needFor !== w) loadNeed();
   }
 
   /** Teknik resim bölümü: yükleme/kaldırma sonrası yalnız bölüm yeniden çizilir (formda yazılanlar silinmez). */
@@ -756,16 +775,6 @@ export async function openWorkOrderDialog(no, onChanged = () => {}) {
         draw();
       } catch (e) { btn.disabled = false; window.alert(e.message); }
     }
-    else if (act === 'material-depot-retry') {
-      const btn = ev.target.closest('[data-act]');
-      btn.disabled = true;
-      try {
-        const r = await post(`/api/planning/work-orders/${encodeURIComponent(w.no)}/material-depot/retry`, {});
-        w.materialDepot = r;
-        onChanged();
-        draw();
-      } catch (e) { btn.disabled = false; window.alert(e.message); }
-    }
   });
   draw();
 
@@ -780,15 +789,12 @@ export async function openWorkOrderDialog(no, onChanged = () => {}) {
       w.crates = fresh.crates;
       w.consumption = fresh.consumption;
       w.depot = fresh.depot;
-      w.materialDepot = fresh.materialDepot;
       const box = m.body.querySelector('[data-role="progress"]');
       if (box) box.outerHTML = progressHtml(w);
       const cbox = m.body.querySelector('[data-role="crates"]');
       if (cbox) cbox.outerHTML = cratesHtml(w);
       const mbox = m.body.querySelector('[data-role="material"]');
       if (mbox) mbox.outerHTML = materialPanelHtml(w);
-      const mdbox = m.body.querySelector('[data-role="material-depot"]');
-      if (mdbox) mdbox.outerHTML = materialDepotPanelHtml(w);
       const dbox = m.body.querySelector('[data-role="depot"]');
       if (dbox) dbox.outerHTML = depotPanelHtml(w);
     } catch { /* gecici ag hatasi: bir sonraki turda yeniden denenir */ }

@@ -1,5 +1,5 @@
 /**
- * Hammadde ve sarfiyat (planlama D asamasi): kg = islenen adet (sayac) x brut agirlik, cubuk, beklenen talas, ihtiyac (planlanan + uretimdeki kalan),
+ * Hammadde ve sarfiyat (planlama D asamasi): kg = islenen adet (sayac) x brut agirlik, cubuk, beklenen talas, ihtiyac (acik is emirlerinin tamami; Merkez + Rezerv stoguna dagitim),
  * hammadde bazinda toplamlar, Mikro sarfiyat fisi "elle girildi" takibi, Excel CSV, HTTP. TUM veriler sentetiktir.
  *
  * Calistirma:  npm test
@@ -9,8 +9,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { Planning } from './planning.js';
 import { createPlanningRoutes } from './routes.js';
-import { consumptionOf, groupByMaterial, materialKey, realConsumptionOf } from './material.js';
-import { MERKEZ_DEPO_NO } from './product-depot.js';
+import { allocateNeed, consumptionOf, groupByMaterial, materialKey, realConsumptionOf } from './material.js';
+import { MERKEZ_DEPO_NO, REZERV_DEPO_NO } from './product-depot.js';
 
 const day = (h, m = 0, s = 0, d = 12) => new Date(2026, 9, d, h, m, s).getTime();
 const NOW = day(10);
@@ -89,35 +89,131 @@ test('hammadde bazinda toplam: kg, cubuk, talas, bekleyen; bilinmeyenler toplama
   ]);
 });
 
-test('ihtiyac: planlanan (hedef) + uretimdeki (kalan) is emirleri, hammadde bazinda; agirligi olmayan ayri sayilir', () => {
-  const { p, st } = kur();
-  const c = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 40, machineId: 'CNC-01', lengthMm: 13 }, { now: NOW });
-  p.startWorkOrder(c.no, { startAt: day(9) }, { now: NOW });
-  st.events.push(ev('CNC-01', day(9, 30), 5));
-  p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 200, machineId: 'CNC-03' }, { now: NOW });
-  p.createWorkOrder({ stockCode: 'Nİ002.001', targetQty: 10, machineId: 'CNC-03', grossKg: null, netKg: null }, { now: NOW });
-  bitmis(p, st, { start: day(7), end: day(8), qty: 3, machine: 'CNC-03' }); // bitmis: ihtiyaca girmez
+/** Merkez ve Rezerv stogunun TAMAMINI yazar: {kod: {depoNo: kg}} (verilmeyen kayit silinir). */
+function stok(p, codes) {
+  p.db.replaceMaterialStock(
+    Object.entries(codes).flatMap(([code, depots]) => Object.entries(depots)
+      .map(([no, kg]) => ({ stockCode: code, depotNo: Number(no), materialKey: materialKey(code), onHandKg: kg }))),
+    { depotNos: [MERKEZ_DEPO_NO, REZERV_DEPO_NO], now: NOW },
+  );
+}
+/** Brut 1 kg/adet: adet = kg. */
+const isEmri = (p, qty, o = {}) => p.createWorkOrder({ stockCode: 'SR001.013', targetQty: qty, machineId: 'CNC-01', grossKg: 1, ...o }, { now: NOW });
+const ozet = (rows) => rows.map((r) => [r.no, r.kg, r.availableBeforeKg, r.shortKg, r.coverage]);
 
-  const n = p.materialNeed({ now: NOW });
-  assert.equal(n.rows.length, 3);
-  const a = n.byMaterial.find((x) => x.material === 'HM614.YU23.00');
-  assert.deepEqual([a.orders, a.qty, a.kg], [2, 235, 9.165], '(40-5) + 200 adet x 0,039');
-  assert.equal(n.rows.find((r) => r.status === 'uretimde').remaining, 35);
-  assert.ok(n.totals.orders === 3 && n.totals.kg > 9.16);
+test('dagitim (saf): baslamislar once, sonra numara sirasi; bilinmeyen null, eksi stok 0, kayan nokta artigi eksik uretmez', () => {
+  const rows = [
+    { no: '2026000003', status: 'planlandi', material: 'a', kg: 5 },
+    { no: '2026000002', status: 'duraklatildi', material: 'A', kg: 8 },
+    { no: '2026000001', status: 'planlandi', material: 'A', kg: null },
+    { no: '2026000004', status: 'planlandi', material: 'A', kg: 0 },
+    { no: '2026000005', status: 'planlandi', material: 'YOK', kg: 1 },
+    { no: '2026000006', status: 'planlandi', material: 'NULL-STOK', kg: 1 },
+    { no: '2026000007', status: 'planlandi', material: 'EKSI', kg: 2 },
+    { no: '2026000008', status: 'planlandi', material: 'F', kg: 0.1 + 0.2 },
+    { no: '2026000009', status: 'planlandi', material: 'F', kg: 0 },
+  ];
+  const kopya = structuredClone(rows);
+  const out = allocateNeed(rows, new Map([[materialKey('A'), 10], [materialKey('NULL-STOK'), null], [materialKey('EKSI'), -4], [materialKey('F'), 0.3]]));
+  assert.deepEqual(rows, kopya, 'girdi degismez');
+  assert.deepEqual(out.map((r) => [r.no.slice(-1), r.availableKg, r.availableBeforeKg, r.shortKg, r.coverage]), [
+    ['2', 10, 10, 0, 'yeterli'], // duraklatilan (baslamis) once
+    ['1', 10, 2, null, 'bilinmiyor'], // agirliksiz: pay almaz
+    ['3', 10, 2, 3, 'kismen'],
+    ['4', 10, 0, 0, 'yeterli'], // 0 kg her zaman yeterli
+    ['5', null, null, null, 'bilinmiyor'],
+    ['6', null, null, null, 'bilinmiyor'],
+    ['7', -4, 0, 2, 'yok'],
+    ['8', 0.3, 0.3, 0, 'yeterli'],
+    ['9', 0.3, 0, 0, 'yeterli'],
+  ]);
 });
 
-test('ihtiyac: depo stoguyla karsilastirilir (serbest kg, eksik kg); eslesmeyen hammadde ayrica sayilir', () => {
+test('ihtiyac: kullanicinin ornegi - Merkez 1000, is emirleri 700 + 500 -> 200 kg eksik (hammadde ve is emri bazinda); 1400 kg -> 200 fazla', () => {
   const { p } = kur();
-  p.db.replaceMaterialStock([{ stockCode: 'HM614.YU23.00', depotNo: 1, materialKey: materialKey('HM614.YU23.00'), onHandKg: 5 }], { depotNos: [1], now: NOW });
-  p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 200, machineId: 'CNC-01' }, { now: NOW }); // 200 x 0,039 = 7,8 kg ihtiyac, 5 kg serbest -> 2,8 kg eksik
-  p.createWorkOrder({ stockCode: 'Nİ002.001', targetQty: 10, machineId: 'CNC-03' }, { now: NOW }); // HM617.YU18.00: depoda hic yok
+  stok(p, { 'HM614.YU23.00': { [MERKEZ_DEPO_NO]: 1000 } });
+  const a = isEmri(p, 700);
+  const b = isEmri(p, 500);
 
   const n = p.materialNeed({ now: NOW });
-  const a = n.byMaterial.find((x) => x.material === 'HM614.YU23.00');
-  assert.deepEqual([a.kg, a.freeKg, a.shortKg], [7.8, 5, 2.8]);
-  const b = n.byMaterial.find((x) => x.material === 'HM617.YU18.00');
-  assert.deepEqual([b.freeKg, b.shortKg], [null, null], 'depoda eslesen kod yok: bilinmiyor (0 degil)');
-  assert.deepEqual([n.totals.short, n.totals.noStock], [1, 1]);
+  assert.deepEqual(ozet(n.rows), [[a.no, 700, 1000, 0, 'yeterli'], [b.no, 500, 300, 200, 'kismen']]);
+  const [g] = n.byMaterial;
+  assert.deepEqual([g.orders, g.kg, g.stockKg, g.rezervKg, g.availableKg, g.balanceKg, g.shortKg], [2, 1200, 1000, null, 1000, -200, 200]);
+  assert.equal('freeKg' in g, false);
+  assert.deepEqual(n.totals, { orders: 2, kg: 1200, bars: n.totals.bars, noWeight: 0, noMaterial: 0, short: 1, shortKg: 200, shortOrders: 1, noStock: 0 });
+
+  stok(p, { 'HM614.YU23.00': { [MERKEZ_DEPO_NO]: 1400 } });
+  const f = p.materialNeed({ now: NOW });
+  assert.deepEqual([f.byMaterial[0].balanceKg, f.byMaterial[0].shortKg, f.totals.short, f.totals.shortKg, f.totals.shortOrders], [200, 0, 0, 0, 0]);
+});
+
+test('ihtiyac: Merkez + Rezerv toplanir, ayri ayri da doner; yalniz Rezerv\'de kaydi olan hammadde; depo stogunda freeKg Merkez kalir', () => {
+  const { p } = kur();
+  stok(p, { 'HM614.YU23.00': { [MERKEZ_DEPO_NO]: 600, [REZERV_DEPO_NO]: 400 }, 'HM617.YU18.00': { [REZERV_DEPO_NO]: 30 } });
+  isEmri(p, 700);
+  isEmri(p, 50, { stockCode: 'Nİ002.001' });
+
+  const n = p.materialNeed({ now: NOW });
+  const a = n.byMaterial.find((g) => g.material === 'HM614.YU23.00');
+  assert.deepEqual([a.stockKg, a.rezervKg, a.availableKg, a.balanceKg], [600, 400, 1000, 300]);
+  const b = n.byMaterial.find((g) => g.material === 'HM617.YU18.00');
+  assert.deepEqual([b.stockKg, b.rezervKg, b.availableKg, b.balanceKg, b.shortKg], [null, 30, 30, -20, 20]);
+
+  const s = p.materialStock({ now: NOW });
+  assert.deepEqual(s.rows.map((r) => [r.materialKey, r.stockKg, r.rezervKg, r.freeKg]), [
+    [materialKey('HM614.YU23.00'), 600, 400, 600], [materialKey('HM617.YU18.00'), null, 30, null],
+  ]);
+  assert.deepEqual(s.totals, { materials: 2, freeKg: 600, rezervKg: 430 });
+});
+
+test('ihtiyac: is emrinin TAMAMI; baslamis ve duraklatilan once pay alir; numune ve biten girmez; hedefi asan uretimde uretilen adet', () => {
+  const { p, st } = kur();
+  stok(p, { 'HM614.YU23.00': { [MERKEZ_DEPO_NO]: 100 } });
+  bitmis(p, st, { start: day(6), end: day(7), qty: 3, machine: 'CNC-03' });
+  const plan = isEmri(p, 40);
+  const durak = isEmri(p, 50, { machineId: 'CNC-03' });
+  p.startWorkOrder(durak.no, { startAt: day(7) }, { now: NOW });
+  st.events.push(ev('CNC-03', day(7, 30), 5));
+  p.pauseWorkOrder(durak.no, {}, { now: day(8) });
+  const run = isEmri(p, 30);
+  p.startWorkOrder(run.no, { startAt: day(9) }, { now: NOW });
+  st.events.push(ev('CNC-01', day(9, 30), 45)); // hedefi (30) asti
+  p.startSampleWorkOrder(p.samples.create({ customer: 'Berg Metal', stockCode: 'SR001.013' }, { now: NOW }).id, { machineId: 'CNC-03', targetQty: 5 }, { now: NOW });
+
+  const n = p.materialNeed({ now: NOW });
+  assert.deepEqual(n.rows.map((r) => [r.no, r.status, r.produced, r.remaining, r.qty]), [
+    [durak.no, 'duraklatildi', 5, 45, 50], [run.no, 'uretimde', 45, 0, 45], [plan.no, 'planlandi', 0, 40, 40],
+  ]);
+  assert.deepEqual(n.rows.map((r) => [r.availableBeforeKg, r.shortKg, r.coverage]), [[100, 0, 'yeterli'], [50, 0, 'yeterli'], [5, 35, 'kismen']]);
+});
+
+test('ihtiyac: bilinmeyenler null (agirliksiz is emri, stokta olmayan kod, eksi stok); siralama ve totals; materialNeedOf', () => {
+  const { p, st } = kur();
+  stok(p, { 'HM-EKSI': { [MERKEZ_DEPO_NO]: -10 }, 'HM-AZ': { [MERKEZ_DEPO_NO]: 90 }, 'HM-AGIRLIKSIZ': { [MERKEZ_DEPO_NO]: 50 } });
+  const yeni = (material, qty, o = {}) => isEmri(p, qty, { material, ...o });
+  const bol = yeni('HM-YOK', 500); // stokta yok: eksik bilinmiyor, ihtiyaci buyuk
+  const az = yeni('HM-AZ', 100); // 10 kg eksik
+  const eksi = yeni('HM-EKSI', 20); // eksi stok: fark -30, is emrinde 20
+  const agirliksiz = yeni('HM-AGIRLIKSIZ', 10, { grossKg: null, netKg: null });
+  const eksi2 = yeni('HM-EKSI', 1);
+
+  const n = p.materialNeed({ now: NOW });
+  assert.deepEqual(n.byMaterial.map((g) => [g.material, g.kg, g.availableKg, g.balanceKg, g.shortKg]), [
+    ['HM-EKSI', 21, -10, -31, 31], ['HM-AZ', 100, 90, -10, 10], ['HM-YOK', 500, null, null, null], ['HM-AGIRLIKSIZ', 0, 50, null, null],
+  ]);
+  assert.deepEqual(ozet(n.rows), [
+    [eksi.no, 20, 0, 20, 'yok'], [eksi2.no, 1, 0, 1, 'yok'], [az.no, 100, 90, 10, 'kismen'],
+    [bol.no, 500, null, null, 'bilinmiyor'], [agirliksiz.no, null, 50, null, 'bilinmiyor'],
+  ]);
+  assert.deepEqual([n.totals.noWeight, n.totals.short, n.totals.shortKg, n.totals.shortOrders, n.totals.noStock], [1, 2, 41, 3, 1]);
+
+  const bir = p.materialNeedOf(eksi2.no, { now: NOW });
+  assert.deepEqual([bir.no, bir.row, bir.group], [eksi2.no, n.rows[1], n.byMaterial[0]]);
+  const biten = bitmis(p, st, { start: day(7), end: day(8), qty: 3, machine: 'CNC-03' });
+  assert.deepEqual(p.materialNeedOf(biten.no, { now: NOW }), { no: biten.no, row: null, group: null });
+  const numune = p.startSampleWorkOrder(p.samples.create({ customer: 'Berg Metal' }, { now: NOW }).id, { machineId: 'CNC-03', targetQty: 5 }, { now: NOW });
+  assert.deepEqual(p.materialNeedOf(numune.no, { now: NOW }), { no: numune.no, row: null, group: null });
+  assert.throws(() => p.materialNeedOf('2026999999', { now: NOW }), (e) => e.status === 404);
 });
 
 test('sarfiyat: bitis tarih araligi, dondurulmus adet, hammadde bazinda toplam, uretimdekiler ayri', () => {
@@ -589,7 +685,6 @@ test('fis takibi: yalniz biten is emri, cift fis yok, kg varsayilan hesaplanan /
 test('markFis: sendVirman VARSAYILAN (true) - once Merkez\'den CIKAN sarfiyat virman fisi GONDERILIR, SONRA fis girildi isaretlenir', async () => {
   const { p, st } = kur();
   const calls = sahteMikro(p);
-  p.materialDepot.reserveOnCreate = async () => null; // bu dosyanin konusu DEGIL - ayni sahte client/calls sayacini paylasiyor (bkz. product-depot.test.js'teki ayni desen)
   const a = bitmis(p, st, { start: day(7), end: day(9), qty: 30 }); // SR001.013, HM614.YU23.00, 1.17 kg
   const r = await p.markFis({ orders: [a.no] }, { by: 'ofis', now: NOW }); // sendVirman hic verilmedi -> varsayilan true
   assert.deepEqual(r, { marked: 1, kg: 1.17, failed: [] });
@@ -606,7 +701,6 @@ test('markFis: sendVirman VARSAYILAN (true) - once Merkez\'den CIKAN sarfiyat vi
 test('markFis: toplu gonderimde HER iş emri KENDI numarasiyla sth_belge_no gonderir (tek bir docNo kutusuna sigmayan N farkli deger)', async () => {
   const { p, st } = kur();
   const calls = sahteMikro(p);
-  p.materialDepot.reserveOnCreate = async () => null;
   const a = bitmis(p, st, { start: day(2), end: day(4), qty: 30 });
   const b = bitmis(p, st, { start: day(6), end: day(8), qty: 10 });
   await p.markFis({ orders: [a.no, b.no], docNo: 'TOPLU-ORTAK' }, { now: NOW });
@@ -618,7 +712,6 @@ test('markFis: toplu gonderimde HER iş emri KENDI numarasiyla sth_belge_no gond
 test('markFis: docNo ELLE verilirse Mikro\'nun gercek evrak no\'sunun ONUNE GECER (fis_doc_no kullanicinin yazdigi kalir)', async () => {
   const { p, st } = kur();
   sahteMikro(p);
-  p.materialDepot.reserveOnCreate = async () => null;
   const a = bitmis(p, st, { start: day(7), end: day(9), qty: 30 });
   await p.markFis({ orders: [a.no], docNo: 'SF-ELLE-1' }, { now: NOW });
   assert.equal(p.getWorkOrder(a.no, { now: NOW }).consumption.fis.docNo, 'SF-ELLE-1');
@@ -627,7 +720,6 @@ test('markFis: docNo ELLE verilirse Mikro\'nun gercek evrak no\'sunun ONUNE GECE
 test('markFis: virman BASARISIZ olursa (TEK is emri) hata firlatilir, GIRILDI ISARETLENMEZ, pending kalir', async () => {
   const { p, st } = kur();
   const calls = sahteMikro(p, async () => { throw new Error('Mikro\'ya ulaşılamadı: zaman aşımı'); });
-  p.materialDepot.reserveOnCreate = async () => null;
   const a = bitmis(p, st, { start: day(7), end: day(9), qty: 30 });
   await assert.rejects(p.markFis({ orders: [a.no] }, { now: NOW }), /zaman aşımı/);
   assert.equal(calls.length, 1, 'deneme GERCEKTEN yapildi (Mikro cagrisi gitti)');
@@ -648,7 +740,6 @@ test('markFis: TOPLU gonderimde biri BASARISIZ olursa YALNIZ o isaretlenmez, dig
     if (kod === 'HM617.YU18.00') throw new Error('Nİ002.001\'in hammaddesi reddedildi (test)');
     return { Data: { list: [{ evrakno_seri: 'CNCT', evrakno_sira: '7' }] } };
   });
-  p.materialDepot.reserveOnCreate = async () => null;
   const a = bitmis(p, st, { start: day(7), end: day(9), qty: 30 }); // SR001.013, HM614.YU23.00 -> BASARILI
   const b = bitmis(p, st, { stock: 'Nİ002.001', machine: 'CNC-03', start: day(7), end: day(10), qty: 20 }); // HM617.YU18.00 -> BASARISIZ
   const r = await p.markFis({ orders: [a.no, b.no] }, { now: NOW });
@@ -665,7 +756,6 @@ test('markFis: TOPLU gonderimde biri BASARISIZ olursa YALNIZ o isaretlenmez, dig
 test('markFis: hammadde yazili degilse (sendVirman varsayilan true) Mikro\'ya HIC GIDILMEDEN "no-material" hatasi verir', async () => {
   const { p, st } = kur();
   const calls = sahteMikro(p);
-  p.materialDepot.reserveOnCreate = async () => null;
   const a = bitmis(p, st, { start: day(7), end: day(9), qty: 30 });
   p.db.updateWorkOrder(a.no, { material: null, used_material: null }, { now: NOW }); // hammadde hic yazili degil (eski/eksik kayit)
   await assert.rejects(p.markFis({ orders: [a.no] }, { now: NOW }), (e) => e.code === 'no-material');
@@ -675,7 +765,6 @@ test('markFis: hammadde yazili degilse (sendVirman varsayilan true) Mikro\'ya HI
 test('markFis: sendVirman:false ELLE zaten "Virman fişi kes (Mikro)…" ile gonderilmis bir is emri icin Mikro\'ya HIC GITMEDEN yalniz isaretler', async () => {
   const { p, st } = kur();
   const calls = sahteMikro(p); // yazma ACIK ve basarili olurdu - ama sendVirman:false hic cagirmamali
-  p.materialDepot.reserveOnCreate = async () => null;
   const a = bitmis(p, st, { start: day(7), end: day(9), qty: 30 });
   const r = await p.markFis({ orders: [a.no], sendVirman: false, docNo: 'ELLE-GIRILDI-1' }, { now: NOW });
   assert.deepEqual(r, { marked: 1, kg: 1.17 }, 'eski kisiti olmayan [marked,kg] sekli, failed alani YOK');
@@ -749,7 +838,7 @@ test('depo stogu (F): "serbest" artik DOGRUDAN Mikro\'daki guncel stoktur - acik
   ], { depotNos: [1], now: NOW });
 
   const bos = p.materialStock({ now: NOW });
-  assert.deepEqual(bos.rows, [{ materialKey: materialKey('HM614.YU23.00'), name: 'Pirinç çubuk', stockKg: 200, stockCodes: ['HM614.YU23.00'], freeKg: 200 }]);
+  assert.deepEqual(bos.rows, [{ materialKey: materialKey('HM614.YU23.00'), name: 'Pirinç çubuk', stockKg: 200, rezervKg: null, stockCodes: ['HM614.YU23.00'], freeKg: 200 }]);
 
   const w = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 100, machineId: 'CNC-01' }, { now: NOW });
   p.startWorkOrder(w.no, { startAt: day(7) }, { now: NOW });
@@ -781,6 +870,11 @@ test('HTTP: ihtiyac, sarfiyat (json ve csv), fis isaretle ve geri al', async () 
   };
   try {
     assert.equal((await j('/api/planning/material/need')).status, 200);
+    const acik = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 10, machineId: 'CNC-01' }, { now: NOW });
+    const bir = await j(`/api/planning/material/need/${acik.no}`);
+    assert.deepEqual([bir.status, bir.json.row.no, bir.json.group.kg], [200, acik.no, 0.39]);
+    assert.deepEqual((await j(`/api/planning/material/need/${w.no}`)).json, { no: w.no, row: null, group: null });
+    assert.equal((await j('/api/planning/material/need/2026999999')).status, 404);
     const q = '?from=2026-10-12&to=2026-10-12';
     const c = await j(`/api/planning/material/consumption${q}`);
     assert.equal(c.json.rows.length, 1);

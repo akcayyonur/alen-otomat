@@ -131,6 +131,7 @@ import { productionDate, shiftWindow, SHIFTS } from '../../shared/shifts.js';
 
 /** DEPOLAR (gerçek, SqlVeriOkuV2 ile salt okuma doğrulandı, CLAUDE.md "G aşaması"): 1=MERKEZ DEPO, 2=GEÇİCİ DEPO. */
 export const MERKEZ_DEPO_NO = 1;
+export const REZERV_DEPO_NO = 4; // REZERV HAMMADDE: eskiden taşınan hammadde fiziksel olarak orada durur, eldeki stoğa sayılır
 export const GECICI_DEPO_NO = 2;
 
 /** `settings` tablosundaki anahtar: günlük sweep'in bir kerelik, kalıcı başlangıç cutoff'u (bkz. dosya başı "SWEEP

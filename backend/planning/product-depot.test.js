@@ -44,10 +44,6 @@ function kur({ writeEnabled = true, depotEnabled = true, packingTransfer = true,
   // Paketleme sevki (Gecici->Merkez) ayri, varsayilan KAPALI kapi (2026-12-23); mevcut testler sevki ACIK varsayar,
   // kapali davranis `packingTransfer:false` ile ayrica denenir.
   p.productDepot.packingTransferEnabled = () => packingTransfer;
-  // material-depot.js: createWorkOrder artik OTOMATIK bir hammadde rezervasyonu dener (bu dosyanin konusu
-  // DEGIL, ama AYNI sahte client/calls sayacini paylasiyor) - bu dosyanin "calls.length" varsayimlarini
-  // bozmasin diye bu test harness'inde devre disi birakilir.
-  p.materialDepot.reserveOnCreate = async () => null;
   return { p, calls, events };
 }
 

@@ -425,3 +425,28 @@ test('materialOptions: depo stoğu + ürün kartı hammadde/alternatif hammadde 
   assert.deepEqual(items, [...items].sort((a, b) => a.localeCompare(b, 'tr', { sensitivity: 'base' })));
   p.close();
 });
+
+test('iş emri açmak ve planlandı iken iptal etmek Mikro\'ya hiçbir istek göndermez (yazma açık, hammadde ve brüt ağırlık dolu)', async () => {
+  const calls = [];
+  const client = {
+    configured: () => true,
+    sqlQuery: async (sql) => { calls.push({ sql }); return []; },
+    call: async (endpoint, body) => { calls.push({ endpoint, body }); return { Data: { list: [{ evrakno_seri: 'CNCT', evrakno_sira: '7' }] } }; },
+  };
+  const p = new Planning({ dbFile: ':memory:', listMachines: () => MAKINELER, mikroClient: client });
+  const turBekle = () => new Promise((r) => setTimeout(r, 0));
+  try {
+    p.importCsv(Buffer.from(ISEMRI, 'utf8'));
+    p.mikroStock.writeEnabled = () => true;
+
+    const w = p.createWorkOrder({ stockCode: 'SR001.013', targetQty: 100, machineId: 'CNC-01' }, { now: NOW });
+    assert.ok(w.material && w.grossKg > 0, 'ön koşul: hammadde ve brüt ağırlık dolu');
+    await turBekle();
+    assert.equal(calls.length, 0, 'açılışta istek yok');
+
+    p.cancelWorkOrder(w.no, { reason: 'vazgeçildi' }, { now: NOW });
+    await turBekle();
+    assert.equal(calls.length, 0, 'iptalde istek yok');
+    assert.doesNotMatch(JSON.stringify(p.db.workOrderEvents(w.no)), /hammadde-rezerve-/);
+  } finally { p.close(); }
+});

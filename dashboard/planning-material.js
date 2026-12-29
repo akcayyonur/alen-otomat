@@ -7,7 +7,7 @@
  */
 import { escapeHtml } from './format.js';
 import { api, post } from './lib-common.js';
-import { cellText, fmtNum, fmtDec, dateText, dateTimeText, openModal, chip, sectionClosed, truncCell, debounce, parseInput, canWrite, put, RANGE_PRESETS as PRESETS } from './planning-common.js';
+import { cellText, fmtNum, fmtDec, dateText, dateTimeText, openModal, chip, woStatusChip, sectionClosed, truncCell, debounce, parseInput, canWrite, put, RANGE_PRESETS as PRESETS } from './planning-common.js';
 import { showMikroStatus, runMikroRefresh } from './planning-mikro.js';
 
 const kg = (v) => (v == null ? '<span class="is-null">—</span>' : `${fmtDec(v, 3)}`);
@@ -78,39 +78,58 @@ export function materialPanelHtml(w) {
   );
 }
 
+/** Hammadde grubunun ihtiyacı; gruptaki tüm iş emirleri ağırlıksızsa bilinmiyor (0 değil). */
+const groupNeed = (g) => (g.unknownKg === g.orders ? null : g.kg);
+
+/** Hammaddenin elde yetip yetmediği "bilinmiyor" ise nedeni. */
+const unknownReason = (r) => (!r.material ? 'hammadde yazılı değil' : r.kg == null ? 'brüt ağırlık yok' : 'stokta kodu yok');
+
+/** İş emrinin sonucu: yeterli / N kg eksik / bilinmiyor (nedeni title'da). */
+function coverageCell(r) {
+  if (r.coverage === 'yeterli') return chip('ok', '✓', 'yeterli');
+  if (r.coverage === 'kismen' || r.coverage === 'yok') {
+    const label = r.shortKg == null ? 'eksik' : `${fmtDec(r.shortKg, 3)} kg eksik`;
+    return chip('bad', r.coverage === 'yok' ? '✕' : '▲', label);
+  }
+  return `<span class="is-null" title="${escapeHtml(unknownReason(r))}">—</span>`;
+}
+
 /**
- * İş emri ayrıntısındaki "Hammadde rezervasyonu (Mikro)" paneli (`material-depot.js`): iş emri AÇILINCA hedef
- * adet × brüt gramaj kadar hammadde Merkez'den REZERV HAMMADDE'ye otomatik taşınır. `materialPanelHtml`'TEN AYRI
- * bir section'dır — `materialPanelHtml` yalnız GERÇEKLEŞEN adet (progress) bilinince gösterilir, 'planlandı'
- * durumunda (rezervasyonun TAM olduğu an) hep gizlidir; bu panel targetQty bazlı olduğu için bağımsız çalışır.
- * @param {object} w /api/planning/work-orders/:no yanıtı (`materialDepot` alanıyla)
+ * İş emri ayrıntısındaki "Hammadde durumu" paneli: yalnız hesap, Mikro'ya yazmaz.
+ * @param {{no: string, row: object|null, group: object|null}|null} need GET /api/planning/material/need/:no
  */
-export function materialDepotPanelHtml(w) {
-  const material = w.usedMaterial ?? w.material;
-  const md = w.materialDepot;
-  if (!md || !material || w.grossKg == null || w.grossKg <= 0) return '<section class="pl-prog" data-role="material-depot" hidden></section>';
-  const canRetry = w.status === 'planlandi' || w.status === 'uretimde';
-  const blocked = !md.writeEnabled ? (md.configured ? 'Mikro yazma şu an kapalı (onay bekliyor ya da ağ dışı).' : 'MikroAPI yapılandırılmadı.') : null;
-  const retryBtn = (label) => `<button type="button" class="icon-btn icon-btn-sm" data-act="material-depot-retry"${blocked ? ` disabled title="${escapeHtml(blocked)}"` : ''}>${escapeHtml(label)}</button>`;
-  let value;
-  if (md.netKg > 0) value = chip('ok', '✓', `${kg(md.netKg)} kg ayrıldı`);
-  else if (md.lastFailed) value = `${chip('bad', '✕', 'başarısız')}${canRetry ? ` ${retryBtn('Yeniden dene')}` : ''}`;
-  else if (canRetry) value = `<span class="is-null">henüz gönderilmedi</span> ${retryBtn('Gönder')}`;
-  else return '<section class="pl-prog" data-role="material-depot" hidden></section>';
+export function materialNeedPanelHtml(need) {
+  const r = need?.row;
+  if (!r) return '<section class="pl-prog" data-role="material-need" hidden></section>';
+  const g = need.group;
+  const tile = (label, value, sub = '') => `<div class="pl-kpi"><span class="pl-kpi-l">${label}</span><span class="pl-kpi-v">${value}</span>${sub ? `<small class="hint">${sub}</small>` : ''}</div>`;
+  const withUnit = (v) => (v == null ? kg(v) : `${kg(v)} kg`);
+  const stock = g?.availableKg;
+  let stockSub = '';
+  if (stock == null) stockSub = r.material ? 'stokta kodu yok' : 'hammadde yazılı değil';
+  else if (g.rezervKg) stockSub = `Merkez ${kg(g.stockKg)} + Rezerv ${kg(g.rezervKg)}`;
+  else stockSub = 'Merkez';
+  const totalSub = g ? `${fmtNum(g.orders)} iş emri${g.unknownKg ? ` · +${fmtNum(g.unknownKg)} ağırlıksız` : ''}` : '';
+  let resultSub = '';
+  if (r.coverage === 'bilinmiyor') resultSub = unknownReason(r);
+  else if (r.availableBeforeKg != null) resultSub = `bu iş emrine kalan stok ${kg(r.availableBeforeKg)} kg`;
   return (
-    '<section class="pl-prog" data-role="material-depot">' +
-    '<h4 class="sub">Hammadde rezervasyonu (Mikro)</h4>' +
-    '<p class="hint">İş emri açılınca hedef adet × brüt gramaj kadar hammadde Merkez\'den REZERV HAMMADDE depoya otomatik taşınır.</p>' +
-    `<div class="pl-kpis"><div class="pl-kpi"><span class="pl-kpi-l">REZERV HAMMADDE</span><span class="pl-kpi-v">${value}</span></div></div>` +
-    (md.lastFailed && md.netKg <= 0 ? `<p class="notice notice-sim">Son deneme başarısız: ${escapeHtml(md.lastFailed.error ?? '')}</p>` : '') +
-    '</section>'
+    '<section class="pl-prog" data-role="material-need">' +
+    '<h4 class="sub">Hammadde durumu</h4>' +
+    `<p class="hint">Hammadde: <b class="mono">${cellText(r.material)}</b>. Stok son "Mikro'dan yenile" anındaki değerdir.</p>` +
+    '<div class="pl-kpis">' +
+    tile('Bu iş emrinin ihtiyacı', withUnit(r.kg)) +
+    tile('Eldeki stok', withUnit(stock), stockSub) +
+    tile('Tüm açık iş emirleri', withUnit(g ? groupNeed(g) : null), totalSub) +
+    tile('Sonuç (bu iş emri)', coverageCell(r), resultSub) +
+    '</div></section>'
   );
 }
 
 /** @param {HTMLElement} host */
 export async function renderMaterial(host) {
   const now = new Date();
-  const st = { view: 'sarfiyat', preset: 'ay', from: PRESETS[1].range(now)[0], to: PRESETS[1].range(now)[1], fis: 'bekleyen', data: null, need: null, stock: null, quarantine: null, sayim: null, selected: new Set(), seq: 0, catchUp: null, catchUpCutoff: rememberedCutoff() };
+  const st = { view: 'sarfiyat', onlyShort: false, preset: 'ay', from:PRESETS[1].range(now)[0], to: PRESETS[1].range(now)[1], fis: 'bekleyen', data: null, need: null, stock: null, quarantine: null, sayim: null, selected: new Set(), seq: 0, catchUp: null, catchUpCutoff: rememberedCutoff() };
   host.innerHTML =
     '<div class="seg pl-tabs" role="group" aria-label="Hammadde bölümleri" data-role="views">' +
     '<button type="button" data-view="sarfiyat">Sarfiyat ve fiş</button><button type="button" data-view="ihtiyac">İhtiyaç</button><button type="button" data-view="stok">Depo stoğu</button>' +
@@ -202,31 +221,52 @@ export async function renderMaterial(host) {
   }
 
   /* ------------------------------------------------------------- ihtiyaç */
+  /** Hammadde grubunun sonucu: fazla / eksik / tam / bilinmiyor. */
+  function balanceChip(g) {
+    if (g.key === '—') return chip('none', '?', 'hammadde yazılı değil');
+    if (g.availableKg == null) return chip('none', '?', 'stokta kodu yok');
+    if (g.balanceKg == null) return chip('none', '?', 'brüt ağırlık yok'); // stok biliniyor, ihtiyaç hesaplanamıyor
+    if (g.balanceKg < 0) return chip('bad', '▲', `${fmtDec(-g.balanceKg, 3)} kg eksik`);
+    if (g.balanceKg > 0) return chip('ok', '✓', `${fmtDec(g.balanceKg, 3)} kg fazla`);
+    return chip('ok', '✓', 'tam yetiyor');
+  }
+
   function needHtml() {
     const n = st.need;
     const t = n.totals;
+    const groups = st.onlyShort ? n.byMaterial.filter((g) => g.shortKg > 0) : n.byMaterial;
+    const rows = st.onlyShort ? n.rows.filter((r) => r.shortKg > 0) : n.rows;
+    const hasRezerv = n.byMaterial.some((g) => g.rezervKg != null && g.rezervKg !== 0);
+    const altHint = (r) => (r.altMaterial ? `<br><small class="hint">alternatif: ${escapeHtml(r.altMaterial)}</small>` : '');
+    const matTitle = (r) => truncCell(r.altMaterial ? `${r.material ?? '—'} (alternatif: ${r.altMaterial})` : r.material);
+    const emptyText = n.byMaterial.length === 0 ? 'Açık iş emri yok.' : 'Eksik görünen kayıt yok.';
     return (
-      '<p class="hint">Planlanan ve üretimdeki iş emirlerinin (üretimdekiler için <b>kalan</b> adet) hammadde ihtiyacı; hammadde kullanılacaksa o, yoksa planlı hammadde esas alınır. ' +
-      '"Depoda serbest" Depo stoğu sekmesindeki en son Mikro görüntüsünden gelir (hammadde koduna göre eşleşir).</p>' +
-      `<div class="pl-kpis"><div class="pl-kpi"><span class="pl-kpi-l">İhtiyaç</span><span class="pl-kpi-v">${kg(t.kg)} kg</span><small class="hint">${fmtNum(t.orders)} iş emri</small></div>` +
-      `<div class="pl-kpi"><span class="pl-kpi-l">Çubuk (BOY)</span><span class="pl-kpi-v">${fmtDec(t.bars, 2)}</span></div></div>` +
-      (t.noWeight > 0 ? `<p class="notice notice-sim"><b>${t.noWeight} iş emrinde brüt ağırlık yok</b>: ihtiyaca katılamadı.</p>` : '') +
-      (t.noMaterial > 0 ? `<p class="notice notice-sim"><b>${t.noMaterial} iş emrinde hammadde yazılı değil</b> (ürün kartını tamamlayın).</p>` : '') +
-      (t.short > 0 ? `<p class="notice notice-sim"><b>${t.short} hammaddede ihtiyaç depodaki serbest stoğu aşıyor</b> (satırlarda işaretli): depoyu tazeleyin ya da tedarik planlayın.</p>` : '') +
-      (t.noStock > 0 ? `<p class="notice"><b>${t.noStock} hammaddenin depo stoğunda eşleşen kodu yok</b>: Depo stoğu sekmesinden kontrol edin.</p>` : '') +
+      '<p class="hint">Açık iş emirlerinin (planlanan, üretimde, duraklatılan) <b>tamamı</b> için gereken hammadde. ' +
+      'Stok son "Mikro\'dan yenile" anındaki değerdir; sarfiyat fişi kesilmemiş işlerin harcadığı henüz düşmemiştir. Bu ekran Mikro\'ya hiçbir şey yazmaz.</p>' +
+      `<div class="pl-kpis"><div class="pl-kpi"><span class="pl-kpi-l">Toplam ihtiyaç</span><span class="pl-kpi-v">${kg(t.kg)} kg</span><small class="hint">${fmtNum(t.orders)} iş emri</small></div>` +
+      `<div class="pl-kpi"><span class="pl-kpi-l">Eksik hammadde</span><span class="pl-kpi-v">${fmtNum(t.short)}</span><small class="hint">toplam ${kg(t.shortKg)} kg eksik</small></div>` +
+      `<div class="pl-kpi"><span class="pl-kpi-l">Eksiği olan iş emri</span><span class="pl-kpi-v">${fmtNum(t.shortOrders)}</span></div></div>` +
+      (t.noWeight > 0 ? `<p class="notice notice-sim"><b>${t.noWeight} iş emrinde brüt ağırlık yok</b>: ihtiyaca katılmadı, "fazla" görünen miktar kesin değil.</p>` : '') +
+      (t.noMaterial > 0 ? `<p class="notice notice-sim"><b>${t.noMaterial} iş emrinde hammadde yazılı değil</b>: ürün kartını tamamlayın.</p>` : '') +
+      (t.noStock > 0 ? `<p class="notice"><b>${t.noStock} hammaddenin kodu depo stoğunda yok</b>: Depo stoğu sekmesinden kontrol edin.</p>` : '') +
+      `<div class="pl-bar"><label class="chk"><input type="checkbox" data-role="only-short"${st.onlyShort ? ' checked' : ''}> Yalnız eksikler</label></div>` +
       '<h4 class="sub">Hammadde bazında</h4>' +
-      (n.byMaterial.length === 0 ? '<p class="empty">Planlanan ya da üretimdeki iş emri yok.</p>' :
-        '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Hammadde</th><th class="num">İş emri</th><th class="num">Kalan adet</th><th class="num">İhtiyaç (kg)</th><th class="num">Depoda serbest (kg)</th><th class="num">Eksik (kg)</th><th class="num">Çubuk (BOY)</th><th class="num">Beklenen talaş (kg)</th></tr></thead><tbody>' +
-        n.byMaterial.map((g) => `<tr><td class="mono trunc-wide"${truncCell(g.material)}><b>${cellText(g.material)}</b></td><td class="num">${fmtNum(g.orders)}</td><td class="num">${fmtNum(g.qty)}</td>` +
-          `<td class="num"><b>${kg(g.kg)}</b>${g.unknownKg ? ` <small class="hint">+${g.unknownKg} ağırlıksız</small>` : ''}</td>` +
-          `<td class="num">${kg(g.freeKg)}</td><td class="num">${(g.shortKg ?? 0) > 0 ? `<b>${kg(g.shortKg)}</b> ${chip('bad', '▲', 'yetersiz')}` : g.shortKg == null ? cellText(null) : '0'}</td>` +
-          `<td class="num">${fmtDec(g.bars, 2)}</td><td class="num">${kg(g.scrapKg)}</td></tr>`).join('') + '</tbody></table></div>') +
+      (hasRezerv && groups.length > 0 ? '<p class="hint">Durum, Merkez + Rezerv toplamına göre hesaplanır.</p>' : '') +
+      (groups.length === 0 ? `<p class="empty">${emptyText}</p>` :
+        `<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Hammadde</th><th class="num">İş emri</th><th class="num">İhtiyaç (kg)</th><th class="num">Merkez'de (kg)</th>${hasRezerv ? '<th class="num">Rezerv\'de (kg)</th>' : ''}<th>Durum</th><th class="num">Çubuk (BOY)</th></tr></thead><tbody>` +
+        groups.map((g) => `<tr><td class="mono trunc-wide"${truncCell(g.material)}><b>${cellText(g.material)}</b></td><td class="num">${fmtNum(g.orders)}</td>` +
+          `<td class="num"><b>${kg(groupNeed(g))}</b>${g.unknownKg ? ` <small class="hint">+${g.unknownKg} ağırlıksız</small>` : ''}</td>` +
+          `<td class="num">${kg(g.stockKg)}</td>${hasRezerv ? `<td class="num">${kg(g.rezervKg)}</td>` : ''}` +
+          `<td class="nowrap">${balanceChip(g)}</td><td class="num">${fmtDec(g.bars, 2)}</td></tr>`).join('') + '</tbody></table></div>') +
       '<h4 class="sub">İş emri bazında</h4>' +
-      (n.rows.length === 0 ? '' :
-        '<div class="table-wrap table-wrap-tall"><table class="tbl tbl-pl"><thead><tr><th>İş emri</th><th>Durum</th><th>Tezgah</th><th>Ürün</th><th>Hammadde</th><th>Alternatif</th><th class="num">Hedef</th><th class="num">Kalan</th><th class="num">İhtiyaç (kg)</th><th class="num">Çubuk</th><th>Termin</th></tr></thead><tbody>' +
-        n.rows.map((r) => `<tr><td class="mono"><b>${escapeHtml(r.no)}</b></td><td>${r.status === 'uretimde' ? chip('info', '▶', 'üretimde') : chip('none', '◔', 'planlandı')}</td><td class="mono">${escapeHtml(r.machineId)}</td>` +
-          `<td class="prod-cell"><span class="mono">${escapeHtml(r.stockCode)}</span> <span class="prod-name"${truncCell(r.productName)}>${cellText(r.productName)}</span></td><td class="mono trunc-wide"${truncCell(r.material)}>${cellText(r.material)}</td><td class="mono trunc-wide"${truncCell(r.altMaterial)}>${cellText(r.altMaterial)}</td>` +
-          `<td class="num">${fmtNum(r.targetQty)}</td><td class="num">${fmtNum(r.remaining)}</td><td class="num"><b>${kg(r.kg)}</b></td><td class="num">${r.bars == null ? cellText(null) : fmtDec(r.bars, 2)}</td><td>${dateText(r.dueDate)}</td></tr>`).join('') + '</tbody></table></div>')
+      '<p class="hint">Stok sırayla dağıtılır: önce başlamış olanlar, sonra iş emri numarası küçük olanlar. "Kalan stok", önceki iş emirleri payını aldıktan sonra bu iş emrine kalandır.</p>' +
+      (rows.length === 0 ? `<p class="empty">${emptyText}</p>` :
+        '<div class="table-wrap table-wrap-tall"><table class="tbl tbl-pl"><thead><tr><th>Hammadde</th><th>İş emri</th><th class="num">İhtiyaç (kg)</th><th class="num">Kalan stok (kg)</th><th>Sonuç</th><th>Durum</th><th>Tezgah</th><th>Ürün</th><th class="num">Hedef</th><th>Termin</th></tr></thead><tbody>' +
+        // sonuç sütunu dar ekranda da kaydırmadan görünsün: hesap sütunları solda, iş emri bilgileri sağda
+        rows.map((r) => `<tr><td class="mono trunc-wide"${matTitle(r)}>${cellText(r.material)}${altHint(r)}</td><td class="mono"><b>${escapeHtml(r.no)}</b></td>` +
+          `<td class="num"><b>${kg(r.kg)}</b></td><td class="num">${kg(r.availableBeforeKg)}</td><td class="nowrap">${coverageCell(r)}</td>` +
+          `<td>${woStatusChip(r.status)}</td><td class="mono nowrap">${cellText(r.machineId)}</td><td class="prod-cell"><span class="mono">${escapeHtml(r.stockCode)}</span> <span class="prod-name"${truncCell(r.productName)}>${cellText(r.productName)}</span></td>` +
+          `<td class="num">${fmtNum(r.targetQty)}</td><td>${dateText(r.dueDate)}</td></tr>`).join('') + '</tbody></table></div>')
     );
   }
 
@@ -243,14 +283,17 @@ export async function renderMaterial(host) {
   function stockHtml() {
     const d = st.stock;
     const t = d.totals;
+    const hasRezerv = d.rows.some((r) => r.rezervKg != null && r.rezervKg !== 0);
     return (
-      '<p class="hint">Mikro\'daki hammadde deposu (<b>yalnız MERKEZ depo</b>, canlı "Mikro\'dan yenile" ya da Kaynak klasöründen gelen son görüntü — Geçici depo bitmiş ürün akışının kendi deposudur, hammaddede sayılmaz). ' +
+      '<p class="hint">Mikro\'daki hammadde deposu (<b>MERKEZ depo</b>; Rezerv Hammadde\'de stok varsa ayrı sütunda görünür), canlı "Mikro\'dan yenile" ya da Kaynak klasöründen gelen son görüntü. Geçici depo bitmiş ürün akışınındır, hammaddede sayılmaz. ' +
       'Burada gösterilen, Mikro\'daki GÜNCEL stoktur (ekip sarfiyat fişini zaten doğrudan Mikro\'ya giriyor).</p>' +
-      `<div class="pl-kpis"><div class="pl-kpi"><span class="pl-kpi-l">Toplam stok</span><span class="pl-kpi-v">${kg(t.freeKg)} kg</span><small class="hint">${fmtNum(t.materials)} hammadde</small></div></div>` +
+      `<div class="pl-kpis"><div class="pl-kpi"><span class="pl-kpi-l">${hasRezerv ? 'Merkez stoğu' : 'Toplam stok'}</span><span class="pl-kpi-v">${kg(t.freeKg)} kg</span><small class="hint">${fmtNum(t.materials)} hammadde</small></div>` +
+      (hasRezerv ? `<div class="pl-kpi"><span class="pl-kpi-l">Rezerv stoğu</span><span class="pl-kpi-v">${kg(t.rezervKg)} kg</span></div>` : '') + '</div>' +
       (d.rows.length === 0 ? '<p class="empty">Depo stoğu henüz içeri alınmadı ("Mikro\'dan yenile" ya da Kaynak klasöründen "Kaynak dosyadan yenile").</p>' :
-        '<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Hammadde</th><th class="num">Mikro\'daki stok (kg)</th></tr></thead><tbody>' +
-        d.rows.map((r) => `<tr><td class="prod-cell"><span class="mono"><b>${cellText(r.materialKey)}</b></span>${r.name ? ` <span class="prod-name"${truncCell(r.name)}>${cellText(r.name)}</span>` : ''}${r.stockKg == null ? ` ${chip('bad', '▲', 'depoda eşleşmedi')}` : ''}</td>` +
-          `<td class="num"><b>${kg(r.stockKg)}</b>${r.stockKg != null && r.stockKg < 0 ? ` ${chip('bad', '▼', 'eksi')}` : ''}</td></tr>`).join('') + '</tbody></table></div>') +
+        `<div class="table-wrap"><table class="tbl tbl-pl"><thead><tr><th>Hammadde</th><th class="num">${hasRezerv ? 'Merkez\'de (kg)' : 'Mikro\'daki stok (kg)'}</th>${hasRezerv ? '<th class="num">Rezerv\'de (kg)</th>' : ''}</tr></thead><tbody>` +
+        d.rows.map((r) => `<tr><td class="prod-cell"><span class="mono"><b>${cellText(r.materialKey)}</b></span>${r.name ? ` <span class="prod-name"${truncCell(r.name)}>${cellText(r.name)}</span>` : ''}${r.stockKg == null && r.rezervKg == null ? ` ${chip('bad', '▲', 'depoda eşleşmedi')}` : ''}</td>` +
+          `<td class="num"><b>${kg(r.stockKg)}</b>${r.stockKg != null && r.stockKg < 0 ? ` ${chip('bad', '▼', 'eksi')}` : ''}</td>` +
+          `${hasRezerv ? `<td class="num">${kg(r.rezervKg)}${r.rezervKg != null && r.rezervKg < 0 ? ` ${chip('bad', '▼', 'eksi')}` : ''}</td>` : ''}</tr>`).join('') + '</tbody></table></div>') +
       catchUpHtml()
     );
   }
@@ -1184,7 +1227,11 @@ export async function renderMaterial(host) {
   };
   host.onchange = async (ev) => {
     const role = ev.target.dataset?.role;
-    if (role === 'from' || role === 'to') {
+    if (role === 'only-short') { // istemci tarafı süzgeç, yeni istek yok
+      st.onlyShort = ev.target.checked;
+      $('body').innerHTML = needHtml();
+      host.querySelector('[data-role="only-short"]')?.focus();
+    } else if (role === 'from' || role === 'to') {
       if (role === 'from') st.from = ev.target.value; else st.to = ev.target.value;
       st.preset = '';
       if (st.from && st.to) await loadConsumption();

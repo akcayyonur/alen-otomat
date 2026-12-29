@@ -102,6 +102,7 @@ test('sunucu: kapali hammadde bolumunde /material/* uclari reddedilir; paketleme
       assert.equal(r.status, 403, `${method} ${yol}`);
       assert.deepEqual(r.json, { error: 'Bu bölüm bu kurulumda kapalı.', code: 'section-closed', section: 'hammadde' });
     }
+    assert.equal((await s.j('/api/planning/material/need/2026000001')).json.code, 'section-closed', 'tek is emri ucu da kapali');
     assert.notEqual((await s.j('/api/planning/crates/1/pack', post({ qty: 1 }))).json?.code, 'section-closed', 'paketleme acik');
     assert.equal((await s.j('/api/planning/summary')).status, 200);
   } finally { await s.kapat(); }

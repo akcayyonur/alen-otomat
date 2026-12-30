@@ -1,13 +1,15 @@
 /**
- * Planlama > Banka fişleri: Akbank TL hesap ekstresinden (.xlsx) muhasebe fişlerini HAZIRLAR ve Mikro'da
- * zaten kesilmiş olanlarla karşılaştırır. Mikro'dan YALNIZ OKUNUR (`client.sqlQuery` ile SELECT);
- * bu modülde Mikro'ya yazan hiçbir yol yoktur (kullanıcı kararı).
+ * Planlama > Banka fişleri: Akbank TL hesap ekstresinden (.xlsx) muhasebe fişlerini HAZIRLAR, Mikro'da
+ * zaten kesilmiş olanlarla karşılaştırır ve yalnız ONAYLANMIŞ fişleri Mikro'ya gönderir. Bu modül Mikro'yu
+ * yalnız OKUR (`client.sqlQuery` ile SELECT); yazma bank-send.js'tedir. Bir fiş asla iki kez yazılmamalı:
+ * gönderimden hemen önce yeniden karşılaştırılır, sonucu anlaşılamayan gönderim yinelenmez.
  * Tutarlar kuruş (tam sayı); okunamayan değer null.
  */
 import { PlanningError } from './errors.js';
 import { readXlsx, XlsxError } from './xlsx-read.js';
 import { foldTr, headerKey } from './normalize.js';
 import { buildDraft, BANK_ACCOUNT, FIXED_ACCOUNTS } from './bank-draft.js';
+import { sendSlip } from './bank-send.js';
 
 export { BANK_ACCOUNT, FIXED_ACCOUNTS };
 export const KINDS = Object.freeze({
@@ -23,10 +25,16 @@ const BANK_CODE = '00046';
 const WINDOW_DAYS = 4;
 const CARD_CACHE_MS = 5 * 60_000;
 const hasPayee = (kind) => kind === 'giden' || kind === 'gelen';
+/** Bu süreden genç, sonuçlanmamış gönderim Mikro'da henüz bitmemiş olabilir. */
+const RESOLVE_AFTER_MS = 10 * 60_000;
+const MAX_DATE_SHIFT_DAYS = 31;
+const isUnresolved = (state) => state === 'gonderiliyor' || state === 'belirsiz';
+const UNRESOLVED_TEXT = 'Bu fişin gönderimi sonuçlanmadı; önce "Mikro ile karşılaştır" deyin.';
+const SENT_TEXT = 'Bu fiş Mikro\'ya gönderildi ve orada duruyor; değiştirilemez.';
 
 /* ============================================================================== ekstre okuma */
 
-/** "-14.553,60 TL" ya da sayı hücresi "-14553.6" → kuruş; okunamazsa null. */
+/** "-12.345,60 TL" ya da sayı hücresi "-12345.6" → kuruş; okunamazsa null. */
 export function parseAmount(value) {
   const raw = String(value ?? '').replace(/\s/g, '');
   const turkish = /TL|TRY|₺|,/i.test(raw);
@@ -108,6 +116,16 @@ export function parseStatement(sheets) {
     lines.push({ at, dateKey, second: at.slice(0, 19), amount, balance: parseAmount(balanceText), description: String(row[textCol] ?? '').trim(), rowNo });
   }
   return { account: accountOf(sheet.rows.slice(0, headerRow)), lines, warnings, gaps: countGaps(lines) };
+}
+
+const MONEY = /^(\d{1,3}(\.\d{3})+|\d+)(,\d{1,2})?$|^\d+(\.\d{1,2})?$/;
+
+/** Elle girilen artı tutar → kuruş. "12.345" on iki bin üç yüz kırk beştir. */
+function enteredMoney(value, label) {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return Math.round(value * 100);
+  const s = String(value ?? '').replace(/\s|TL|TRY|₺/gi, '');
+  if (!MONEY.test(s)) throw new PlanningError(`${label} okunamadı: 12.345,60 biçiminde yazın.`);
+  return parseAmount(/^\d{1,3}(\.\d{3})+$/.test(s) ? `${s} TL` : s);
 }
 
 /* ============================================================================== fiş kurma */
@@ -227,6 +245,9 @@ export function matchAccounts(name, cards) {
 
 const trimmed = (v) => String(v ?? '').trim();
 
+/** Satırın değişmeyen kimliği. Evrak numarası kimlik OLAMAZ: Mikro silinen fişin numarasını yeniden kullanır. */
+const lineId = ({ guid, type, seri, sira, satir }) => guid ?? `${type}|${seri}|${sira}|${satir}`;
+
 /** Cari hareket satırlarından "bizim bankadan giren/çıkan" fiş satırları. */
 function mikroLines(rows) {
   const docs = new Map();
@@ -234,6 +255,7 @@ function mikroLines(rows) {
     const row = {
       type: Number(r.tip), seri: trimmed(r.seri), sira: Number(r.sira), satir: Number(r.satir), yon: Number(r.yon), cins: Number(r.cins),
       kod: trimmed(r.kod), banka: trimmed(r.banka), amount: Math.round(Number(r.tutar) * 100), date: trimmed(r.tarih).slice(0, 10),
+      guid: trimmed(r.guid).replace(/[{}]/g, '').toUpperCase() || null,
     };
     const key = `${row.type}|${row.seri}|${row.sira}`;
     if (!docs.has(key)) docs.set(key, []);
@@ -241,7 +263,7 @@ function mikroLines(rows) {
   }
   const out = [];
   const add = (row, direction, account) => out.push({
-    id: `${row.type}|${row.seri}|${row.sira}|${row.satir}`, type: row.type, seri: row.seri, sira: row.sira, satir: row.satir,
+    id: lineId(row), guid: row.guid, type: row.type, seri: row.seri, sira: row.sira, satir: row.satir,
     date: row.date, amount: Math.abs(row.amount), direction, account: account || null,
   });
   for (const doc of docs.values()) {
@@ -322,18 +344,44 @@ CREATE TABLE IF NOT EXISTS bank_payees (
 );
 `;
 
-const slipView = (r) => ({
-  id: Number(r.id), at: r.at, date: r.date, kind: r.kind, kindLabel: KINDS[r.kind].label,
-  amount: Number(r.amount), fee: Number(r.fee), tax: Number(r.tax), description: r.description, name: r.name,
-  accountCode: r.account_code, accountName: r.account_name, accountSource: r.account_source, guessCode: r.guess_code,
-  candidates: JSON.parse(r.candidates), mikroDoc: r.mikro_doc ? JSON.parse(r.mikro_doc) : null, mikroState: r.mikro_state,
-  skipped: Number(r.skipped) === 1, note: r.note,
+/** Tablo kurulu bilgisayarlarda zaten var: sonradan eklenen sütunlar ALTER ile gelir. */
+const ADDED_COLUMNS = Object.freeze({
+  approved_at: 'INTEGER', approved_by: 'TEXT', send_state: 'TEXT', send_error: 'TEXT', send_started_at: 'INTEGER',
+  sent_doc: 'TEXT', sent_at: 'INTEGER', sent_by: 'TEXT', bank_values: 'TEXT',
 });
 
+function migrate(db) {
+  const have = new Set(db.prepare('PRAGMA table_info(bank_slips)').all().map((c) => c.name));
+  for (const [name, type] of Object.entries(ADDED_COLUMNS)) {
+    if (!have.has(name)) db.exec(`ALTER TABLE bank_slips ADD COLUMN ${name} ${type}`);
+  }
+}
+
+const json = (text) => (text ? JSON.parse(text) : null);
+
+function slipView(r) {
+  const slip = {
+    id: Number(r.id), at: r.at, date: r.date, kind: r.kind, kindLabel: KINDS[r.kind].label,
+    amount: Number(r.amount), fee: Number(r.fee), tax: Number(r.tax), description: r.description, name: r.name,
+    accountCode: r.account_code, accountName: r.account_name, accountSource: r.account_source, guessCode: r.guess_code,
+    candidates: JSON.parse(r.candidates), mikroDoc: json(r.mikro_doc), mikroState: r.mikro_state,
+    skipped: Number(r.skipped) === 1, note: r.note,
+    approved: r.approved_at !== null, approvedBy: r.approved_by, sendState: r.send_state, sendError: r.send_error,
+    sentDoc: json(r.sent_doc), sentAt: r.sent_at === null ? null : Number(r.sent_at), sentBy: r.sent_by, bankValues: json(r.bank_values),
+  };
+  slip.problem = buildDraft(slip).problems[0] ?? null;
+  slip.sendable = slip.approved && !slip.skipped && slip.mikroState === 'yok' && !isUnresolved(slip.sendState) &&
+    slip.sendState !== 'gonderildi' && slip.problem === null;
+  return slip;
+}
+
 function summarize(slips) {
-  const s = { total: slips.length, needAccount: 0, inMikro: 0, different: 0, notInMikro: 0, unchecked: 0, skipped: 0, guessRight: 0, guessWrong: 0, guessEmpty: 0 };
+  const s = { total: slips.length, needAccount: 0, inMikro: 0, different: 0, notInMikro: 0, unchecked: 0, skipped: 0, approved: 0, sent: 0, guessRight: 0, guessWrong: 0, guessEmpty: 0 };
   for (const slip of slips) {
-    if (slip.mikroDoc?.account) {
+    if (slip.sendable) s.approved += 1;
+    if (slip.sendState === 'gonderildi') s.sent += 1;
+    // Buradan gönderilen fiş programın kendi hesabını "doğrulamaz".
+    if (slip.mikroDoc?.account && slip.sendState !== 'gonderildi') {
       if (!slip.guessCode) s.guessEmpty += 1;
       else if (slip.guessCode === slip.mikroDoc.account) s.guessRight += 1;
       else s.guessWrong += 1;
@@ -349,18 +397,24 @@ function summarize(slips) {
 }
 
 export class BankSlips {
-  /** @param {{planning: import('./planning.js').Planning}} deps */
-  constructor({ planning }) {
+  /** @param {{planning: import('./planning.js').Planning, writeEnabled?: () => boolean}} deps */
+  constructor({ planning, writeEnabled = () => process.env.MIKRO_WRITE_ENABLED === '1' }) {
     this.planning = planning;
+    this.writeEnabled = writeEnabled;
     this.db = planning.db.db; // ayni sqlite baglantisi
     this.db.exec(SCHEMA);
+    migrate(this.db);
     this.cardCache = null;
+    this.sending = null; // süren gönderim (aynı anda yalnız bir tane)
+    this.writing = null; // Mikro'ya yazılmakta olan fiş
+    this.writes = 0;
+    this.writtenAt = new Map(); // fiş id -> yazma sıra numarası (eski okuma sonucu ezmesin diye)
   }
 
   /* -------------------------------------------------------------- Mikro (yalnız okuma) */
 
   /**
-   * Bu modülün Mikro'ya dokunduğu TEK yer: yalnız SELECT. Tarih verilmezse yalnız kartlar okunur.
+   * Bu modülün Mikro'yu okuduğu yer: yalnız SELECT. Tarih verilmezse yalnız kartlar okunur.
    * @param {string|null} [fromKey] @param {string|null} [toKey]
    */
   async readMikro(fromKey = null, toKey = null) {
@@ -378,7 +432,7 @@ export class BankSlips {
     const to = sqlDate(shiftKey(toKey, WINDOW_DAYS));
     const rows = await client.sqlQuery(
       'SELECT cha_evrak_tip tip, cha_evrakno_seri seri, cha_evrakno_sira sira, cha_satir_no satir, cha_tip yon, cha_cari_cins cins, ' +
-      'cha_kod kod, cha_kasa_hizkod banka, cha_meblag tutar, CONVERT(varchar(10),cha_tarihi,120) tarih ' +
+      'cha_kod kod, cha_kasa_hizkod banka, cha_meblag tutar, CONVERT(varchar(10),cha_tarihi,120) tarih, CONVERT(varchar(40),cha_Guid) guid ' +
       `FROM CARI_HESAP_HAREKETLERI WHERE cha_iptal=0 AND cha_evrak_tip IN (7,34,35,58,131) AND cha_tarihi>='${from}' AND cha_tarihi<='${to}'`);
     return { cards, lines: mikroLines(rows) };
   }
@@ -458,12 +512,18 @@ export class BankSlips {
   /** Daha once komisyonu/BSMV'si eksik yuklenmis odemeye yeni dosyadaki kesintiyi ekler. */
   #completeFees(owner, slip) {
     if (owner.slip_key !== slip.key) return;
-    const fee = Number(owner.fee) || slip.fee;
-    const tax = Number(owner.tax) || slip.tax;
-    if (fee === Number(owner.fee) && tax === Number(owner.tax)) return;
+    const current = this.db.prepare('SELECT fee, tax, bank_values FROM bank_slips WHERE id = ?').get(owner.id);
+    const original = json(current.bank_values);
+    const bank = original ?? { fee: Number(current.fee), tax: Number(current.tax) };
+    const fee = bank.fee || slip.fee;
+    const tax = bank.tax || slip.tax;
+    if (fee === bank.fee && tax === bank.tax) return;
     for (const k of slip.lineKeys.slice(1)) this.db.prepare('DELETE FROM bank_slips WHERE slip_key = ?').run(k);
     const keys = [...new Set([...JSON.parse(owner.line_keys), ...slip.lineKeys])];
-    this.db.prepare('UPDATE bank_slips SET fee = ?, tax = ?, line_keys = ? WHERE id = ?').run(fee, tax, JSON.stringify(keys), owner.id);
+    // Elle değiştirilmiş kesinti korunur.
+    const kept = (field, value) => (Number(current[field]) === bank[field] ? value : Number(current[field]));
+    this.db.prepare('UPDATE bank_slips SET fee = ?, tax = ?, line_keys = ?, bank_values = ?, approved_at = NULL, approved_by = NULL WHERE id = ?')
+      .run(kept('fee', fee), kept('tax', tax), JSON.stringify(keys), original ? JSON.stringify({ ...original, fee, tax }) : null, owner.id);
   }
 
   #transaction(fn) {
@@ -502,16 +562,20 @@ export class BankSlips {
   /** `initial`: yüklemedeki ilk bakış; addan bulunan hesap "tahmin" olarak da saklanır. */
   async #compare(statementId, { initial = false, now }) {
     const statement = this.#statement(statementId);
+    // Elle değiştirilmiş ve bankadaki tarihlerin hepsi okunan aralığa girmeli.
+    const dates = [statement.from_date, statement.to_date,
+      ...this.#rows(statementId).flatMap((r) => [r.date, json(r.bank_values)?.date ?? r.date])].sort();
+    const writesBefore = this.writes;
     let data;
     try {
-      data = await this.readMikro(statement.from_date, statement.to_date);
+      data = await this.readMikro(dates[0], dates.at(-1));
     } catch (err) {
       return { mikroError: `Mikro okunamadı: ${err.message}` };
     }
     this.#statement(statementId); // okuma surerken silinmis olabilir
     this.#transaction(() => {
       this.#matchNames(statementId, data.cards, { initial });
-      this.#matchDocs(statementId, data, { now });
+      this.#matchDocs(statementId, data, { now, writesBefore });
       this.db.prepare('UPDATE bank_statements SET checked_at = ? WHERE id = ?').run(now, statementId);
     });
     return { mikroError: null };
@@ -541,22 +605,33 @@ export class BankSlips {
   }
 
   /** Fişleri Mikro satırlarıyla bire bir eşler: en yakın tarih önce. */
-  #matchDocs(statementId, { cards, lines }, { now }) {
-    const taken = new Set(this.db.prepare('SELECT mikro_doc FROM bank_slips WHERE statement_id != ? AND mikro_doc IS NOT NULL').all(statementId)
-      .map((r) => JSON.parse(r.mikro_doc).id));
+  #matchDocs(statementId, { cards, lines }, { now, writesBefore }) {
+    // Şu an yazılan ya da okuma sürerken yazılan fişe dokunulmaz: eldeki Mikro verisi ondan eski olabilir.
+    const stale = (r) => this.writing === Number(r.id) || (this.writtenAt.get(Number(r.id)) ?? 0) > writesBefore;
+    const all = this.#rows(statementId);
+    const taken = new Set([
+      ...this.db.prepare('SELECT mikro_doc FROM bank_slips WHERE statement_id != ? AND mikro_doc IS NOT NULL').all(statementId),
+      ...all.filter((r) => stale(r) && r.mikro_doc),
+    ].map((r) => JSON.parse(r.mikro_doc).id));
     const free = lines.filter((l) => !taken.has(l.id));
-    const rows = this.#rows(statementId);
+    const rows = all.filter((r) => !stale(r));
     const pairs = [];
     for (const r of rows) {
       const type = KINDS[r.kind].type;
+      const bank = json(r.bank_values);
+      const sent = json(r.sent_doc);
+      const amounts = [r.amount, bank?.amount ?? r.amount].map((a) => Math.abs(Number(a)));
       for (const l of free) {
-        if (l.direction !== Math.sign(Number(r.amount)) || l.amount !== Math.abs(Number(r.amount)) || (type !== null && l.type !== type)) continue;
-        const distance = Math.abs(dayNumber(l.date) - dayNumber(r.date));
-        if (distance <= WINDOW_DAYS) pairs.push({ r, l, distance, mismatch: r.account_code && r.account_code !== l.account ? 1 : 0 });
+        // Kendi gönderdiğimiz satır, tutarı ya da tarihi Mikro'da değiştirilmiş olsa da tanınır (yeniden gönderilmesin).
+        const own = sent?.guid && sent.guid === l.guid ? 0 : 1;
+        const distance = Math.min(...[r.date, bank?.date ?? r.date].map((d) => Math.abs(dayNumber(l.date) - dayNumber(d))));
+        if (own === 1 && (l.direction !== Math.sign(Number(r.amount)) || !amounts.includes(l.amount) || (type !== null && l.type !== type) || distance > WINDOW_DAYS)) continue;
+        pairs.push({ r, l, own, waiting: isUnresolved(r.send_state) ? 0 : 1, distance, mismatch: r.account_code && r.account_code !== l.account ? 1 : 0 });
       }
     }
-    pairs.sort((a, b) => a.distance - b.distance || a.mismatch - b.mismatch || Number(a.r.skipped) - Number(b.r.skipped) ||
-      a.r.at.localeCompare(b.r.at) || a.l.sira - b.l.sira || a.l.satir - b.l.satir);
+    // Önce kendi gönderdiğimiz evrak, sonra sonucu beklenen gönderim.
+    pairs.sort((a, b) => a.own - b.own || a.waiting - b.waiting || a.distance - b.distance || a.mismatch - b.mismatch ||
+      Number(a.r.skipped) - Number(b.r.skipped) || a.r.at.localeCompare(b.r.at) || a.l.sira - b.l.sira || a.l.satir - b.l.satir);
     const found = new Map(); // fis id -> Mikro satiri
     const used = new Set();
     for (const { r, l } of pairs) {
@@ -583,21 +658,43 @@ export class BankSlips {
         }
       }
       const l = found.get(r.id);
-      const doc = l ? { id: l.id, type: l.type, seri: l.seri, sira: l.sira, date: l.date, account: l.account, accountName: l.account ? this.#accountName(l.account, cards) : null } : null;
+      const doc = l ? { id: l.id, guid: l.guid, type: l.type, seri: l.seri, sira: l.sira, date: l.date, account: l.account, accountName: l.account ? this.#accountName(l.account, cards) : null } : null;
       this.db.prepare('UPDATE bank_slips SET mikro_doc = ?, mikro_state = ? WHERE id = ?')
         .run(doc ? JSON.stringify(doc) : null, doc ? stateOf(r.account_code, doc) : 'yok', r.id);
+      this.#resolveSend(r, doc, { now });
     }
+  }
+
+  /** Karşılaştırma sonucuna göre gönderim durumu. */
+  #resolveSend(r, doc, { now }) {
+    if (isUnresolved(r.send_state)) {
+      if (doc) {
+        const sent = r.sent_doc ?? JSON.stringify({ type: doc.type, seri: doc.seri, sira: doc.sira, guid: doc.guid });
+        this.db.prepare("UPDATE bank_slips SET send_state = 'gonderildi', send_error = NULL, sent_doc = ?, sent_at = COALESCE(sent_at, ?) WHERE id = ?").run(sent, now, r.id);
+      } else if (now - Number(r.send_started_at) > RESOLVE_AFTER_MS) {
+        this.db.prepare("UPDATE bank_slips SET send_state = 'hata', send_error = ?, approved_at = NULL, approved_by = NULL WHERE id = ?")
+          .run('Mikro\'da bulunamadı, yazılmamış; yeniden onaylayıp gönderebilirsiniz.', r.id);
+      }
+    } else if (r.send_state === 'gonderildi' && !doc) {
+      this.db.prepare('UPDATE bank_slips SET approved_at = NULL, approved_by = NULL WHERE id = ?').run(r.id); // Mikro'da elle silinmiş
+    }
+  }
+
+  #slipRow(id) {
+    const r = this.db.prepare('SELECT * FROM bank_slips WHERE id = ?').get(id);
+    if (!r) throw new PlanningError('Fiş bulunamadı.', 404);
+    return r;
+  }
+
+  #result(id, extra = {}) {
+    const r = this.#slipRow(id);
+    return { slip: slipView(r), ...extra, summary: summarize(this.#rows(r.statement_id).map(slipView)) };
   }
 
   /* -------------------------------------------------------------- elle düzeltme */
 
   async updateSlip(id, input, { by = null, now = Date.now() } = {}) {
-    const slipRow = () => {
-      const r = this.db.prepare('SELECT * FROM bank_slips WHERE id = ?').get(id);
-      if (!r) throw new PlanningError('Fiş bulunamadı.', 404);
-      return r;
-    };
-    slipRow();
+    this.#slipRow(id);
     let account; // undefined: dokunma · null: temizle · {code, name}
     if (input.accountCode !== undefined) {
       const code = trimmed(input.accountCode);
@@ -617,9 +714,32 @@ export class BankSlips {
 
     let alsoFilled = 0;
     const statementId = this.#transaction(() => {
-      const r = slipRow();
-      if (input.kind !== undefined && input.kind !== r.kind) {
-        r.kind = input.kind;
+      const r = this.#slipRow(id);
+      const next = this.#entered(r, input);
+      const values = ['date', 'amount', 'fee', 'tax'].filter((f) => next[f] !== (f === 'date' ? r.date : Number(r[f])));
+      const kind = input.kind ?? r.kind;
+      const skipped = input.skipped === undefined ? Number(r.skipped) : (input.skipped ? 1 : 0);
+      const rematch = kind !== r.kind || values.includes('date') || values.includes('amount');
+      const changed = kind !== r.kind || values.length > 0 || skipped !== Number(r.skipped) ||
+        (account !== undefined && (account?.code ?? null) !== r.account_code);
+      // Sonuçlanmamış ya da Mikro'da duran gönderimde yalnız not değişebilir.
+      const lock = isUnresolved(r.send_state) ? UNRESOLVED_TEXT : (r.send_state === 'gonderildi' && r.mikro_state !== 'yok' ? SENT_TEXT : null);
+      if (lock && changed) throw new PlanningError(lock, 409, isUnresolved(r.send_state) ? 'slip-unresolved' : 'already-in-mikro');
+      if (lock) account = undefined;
+
+      if (values.length > 0) {
+        if (!r.bank_values) {
+          this.db.prepare('UPDATE bank_slips SET bank_values = ? WHERE id = ?')
+            .run(JSON.stringify({ date: r.date, amount: Number(r.amount), fee: Number(r.fee), tax: Number(r.tax) }), id);
+        }
+        this.db.prepare('UPDATE bank_slips SET date = ?, amount = ?, fee = ?, tax = ? WHERE id = ?').run(next.date, next.amount, next.fee, next.tax, id);
+      }
+      if (changed) {
+        this.db.prepare('UPDATE bank_slips SET approved_at = NULL, approved_by = NULL WHERE id = ?').run(id);
+        if (r.send_state === 'hata' || r.send_state === 'gonderildi') this.#clearSend(id);
+      }
+      if (rematch) {
+        r.kind = kind;
         r.mikro_doc = null;
         r.mikro_state = 'bakilmadi';
       }
@@ -632,7 +752,7 @@ export class BankSlips {
       if (doc) r.mikro_state = stateOf(r.account_code, doc);
       this.db.prepare('UPDATE bank_slips SET kind = ?, account_code = ?, account_name = ?, account_source = ?, mikro_doc = ?, mikro_state = ?, skipped = ?, note = ?, updated_at = ?, updated_by = ? WHERE id = ?')
         .run(r.kind, r.account_code, r.account_name, r.account_source, r.mikro_doc, r.mikro_state,
-          input.skipped === undefined ? r.skipped : (input.skipped ? 1 : 0), note === undefined ? r.note : note, now, by, id);
+          skipped, note === undefined ? r.note : note, now, by, id);
 
       if (account && hasPayee(r.kind) && r.name_key) {
         this.#remember(r.name_key, r.kind, account.code, account.name, { by, now });
@@ -643,10 +763,141 @@ export class BankSlips {
       }
       return Number(r.statement_id);
     });
-    return { slip: slipView(slipRow()), alsoFilled, summary: summarize(this.#rows(statementId).map(slipView)) };
+    return { slip: slipView(this.#slipRow(id)), alsoFilled, summary: summarize(this.#rows(statementId).map(slipView)) };
   }
 
-  /** Fişin Mikro'ya yazılacak olan hali: yalnız gösterim (bank-draft.js), hiçbir yere gönderilmez. */
+  /** Elle girilen tarih/tutar/kesinti; girilmeyen alan olduğu gibi kalır. Tutarın yönü ekstreden gelir. */
+  #entered(r, input) {
+    const next = { date: r.date, amount: Number(r.amount), fee: Number(r.fee), tax: Number(r.tax) };
+    if (input.date !== undefined && input.date !== r.date) {
+      const date = String(input.date);
+      const bankDate = json(r.bank_values)?.date ?? r.date;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(dayNumber(date)) || shiftKey(date, 0) !== date) throw new PlanningError('Geçersiz tarih.');
+      if (Math.abs(dayNumber(date) - dayNumber(bankDate)) > MAX_DATE_SHIFT_DAYS) {
+        throw new PlanningError(`Tarih bankadaki tarihten en fazla ${MAX_DATE_SHIFT_DAYS} gün farklı olabilir.`);
+      }
+      next.date = date;
+    }
+    if (input.amount !== undefined) {
+      const amount = enteredMoney(input.amount, 'Tutar');
+      if (amount === 0) throw new PlanningError('Tutar sıfırdan büyük olmalı.');
+      next.amount = Math.sign(next.amount || 1) * amount;
+    }
+    if (input.fee !== undefined) next.fee = 0 - enteredMoney(input.fee, 'Komisyon');
+    if (input.tax !== undefined) next.tax = 0 - enteredMoney(input.tax, 'BSMV');
+    return next;
+  }
+
+  #clearSend(id) {
+    this.db.prepare('UPDATE bank_slips SET send_state = NULL, send_error = NULL, send_started_at = NULL, sent_doc = NULL, sent_at = NULL, sent_by = NULL WHERE id = ?').run(id);
+  }
+
+  /* -------------------------------------------------------------- onay ve gönderim */
+
+  #assertOpen(r) {
+    if (isUnresolved(r.send_state)) throw new PlanningError(UNRESOLVED_TEXT, 409, 'slip-unresolved');
+    if (r.send_state === 'gonderildi' && r.mikro_state !== 'yok') throw new PlanningError(SENT_TEXT, 409, 'already-in-mikro');
+  }
+
+  /** Yalnız kesilebilir (taslağı hazır) fiş onaylanır. */
+  async approve(id, { by = null, now = Date.now() } = {}) {
+    this.#assertOpen(this.#slipRow(id));
+    const draft = await this.draft(id);
+    this.#assertOpen(this.#slipRow(id));
+    if (!draft.ready) throw new PlanningError(draft.problems.join(' '), 409, 'slip-not-ready');
+    this.#clearSend(id);
+    this.db.prepare('UPDATE bank_slips SET approved_at = ?, approved_by = ? WHERE id = ?').run(now, by, id);
+    return this.#result(id);
+  }
+
+  unapprove(id) {
+    const r = this.#slipRow(id);
+    if (isUnresolved(r.send_state)) throw new PlanningError(UNRESOLVED_TEXT, 409, 'slip-unresolved');
+    this.db.prepare('UPDATE bank_slips SET approved_at = NULL, approved_by = NULL WHERE id = ?').run(id);
+    return this.#result(id);
+  }
+
+  /** Mikro'da olmayan bütün fişleri onaylar; biri onaylanamazsa diğerleri sürer. Mikro'dan silinenler tek tek onaylanır. */
+  async approveAll(statementId, opts) {
+    this.#statement(statementId);
+    const todo = this.#rows(statementId).map(slipView)
+      .filter((s) => !s.skipped && s.mikroState === 'yok' && !s.approved && s.sendState !== 'gonderildi' && !isUnresolved(s.sendState));
+    // Mikro kapalıysa her fiş için ayrı ayrı beklenmesin.
+    let cardsError = null;
+    if (todo.some((s) => hasPayee(s.kind))) {
+      try { await this.#cards(); } catch (err) { cardsError = `Mikro okunamadı: ${err.message}`; }
+    }
+    const approvedIds = [];
+    const failed = [];
+    for (const slip of todo) {
+      if (cardsError && hasPayee(slip.kind)) { failed.push({ id: slip.id, reason: cardsError }); continue; }
+      try {
+        await this.approve(slip.id, opts);
+        approvedIds.push(slip.id);
+      } catch (err) {
+        if (!(err instanceof PlanningError)) throw err;
+        failed.push({ id: slip.id, reason: err.message });
+      }
+    }
+    return { approved: approvedIds.length, approvedIds, failed, summary: summarize(this.#rows(statementId).map(slipView)) };
+  }
+
+  /** Onaylı TEK fişi Mikro'ya yazar. */
+  async send(id, { by = null, now = null } = {}) {
+    if (!this.writeEnabled()) throw new PlanningError('Mikro\'ya yazma bu kurulumda kapalı.', 409, 'mikro-write-disabled');
+    if (this.sending !== null) throw new PlanningError('Başka bir fiş gönderiliyor; bitmesini bekleyin.', 409, 'busy');
+    this.sending = id;
+    try {
+      return await this.#send(id, { by, now });
+    } finally {
+      this.sending = null;
+      this.writing = null;
+    }
+  }
+
+  async #send(id, { by, now }) {
+    const statementId = Number(this.#slipRow(id).statement_id);
+    const { mikroError } = await this.#compare(statementId, { now: now ?? Date.now() });
+    if (mikroError) throw new PlanningError(mikroError, 502, 'mikro-read');
+    const draft = await this.draft(id);
+
+    // Buradan yazma isteğine kadar `await` yok: onay ile gönderilen içerik arasına değişiklik giremez.
+    const r = this.#slipRow(id);
+    const doc = json(r.mikro_doc);
+    if (r.mikro_state === 'kesilmis' || r.mikro_state === 'farkli') {
+      throw new PlanningError(`Bu fiş Mikro'da zaten kesilmiş (evrak ${doc.seri ? `${doc.seri}-` : ''}${doc.sira}).`, 409, 'already-in-mikro');
+    }
+    this.#assertOpen(r);
+    if (r.approved_at === null) throw new PlanningError(r.send_error ?? 'Fiş onaylı değil; önce onaylayın.', 409, 'not-approved');
+    if (!draft.ready) throw new PlanningError(draft.problems.join(' '), 409, 'slip-not-ready');
+    const startedAt = now ?? Date.now();
+    this.#clearSend(id);
+    // Önce kayıt, sonra istek: program yarıda kapanırsa fiş "gönderiliyor" kalır ve karşılaştırma çözer.
+    this.db.prepare("UPDATE bank_slips SET send_state = 'gonderiliyor', send_started_at = ? WHERE id = ?").run(startedAt, id);
+    this.writing = id;
+
+    let result;
+    try {
+      result = await sendSlip(this.planning.mikro.client, draft);
+    } catch (err) {
+      result = { state: 'hata', doc: null, error: err.message }; // hiçbir şey gönderilmedi
+    }
+    this.#storeSend(id, result, { by, now: startedAt });
+    this.writtenAt.set(id, ++this.writes);
+    return this.#result(id, { state: result.state, error: result.error });
+  }
+
+  #storeSend(id, { state, doc, error }, { by, now }) {
+    this.db.prepare('UPDATE bank_slips SET send_state = ?, send_error = ? WHERE id = ?').run(state, error, id);
+    if (state !== 'gonderildi') return;
+    const r = this.#slipRow(id);
+    const { type, seri, sira, guid } = doc;
+    const mikroDoc = { id: lineId(doc), guid, type, seri, sira, date: r.date, account: r.account_code, accountName: r.account_name };
+    this.db.prepare("UPDATE bank_slips SET sent_doc = ?, sent_at = ?, sent_by = ?, mikro_doc = ?, mikro_state = 'kesilmis' WHERE id = ?")
+      .run(JSON.stringify({ type, seri, sira, guid }), now, by, JSON.stringify(mikroDoc), id);
+  }
+
+  /** Fişin Mikro'ya yazılacak olan hali (bank-draft.js); burada hiçbir yere gönderilmez. */
   async draft(id) {
     const slipOf = () => {
       const r = this.db.prepare('SELECT * FROM bank_slips WHERE id = ?').get(id);
@@ -707,12 +958,16 @@ export class BankSlips {
   get(id) {
     const r = this.#statement(id);
     const slips = this.#rows(id).map(slipView);
-    return { statement: this.#statementView(r, slips), slips, kinds: Object.entries(KINDS).map(([key, k]) => ({ id: key, label: k.label })) };
+    return {
+      statement: this.#statementView(r, slips), slips, kinds: Object.entries(KINDS).map(([key, k]) => ({ id: key, label: k.label })),
+      writeEnabled: this.writeEnabled(),
+    };
   }
 
   /** Yalnız bu uygulamadaki satırlar silinir; ad → hesap hafızası kalır. */
   remove(id) {
     this.#statement(id);
+    if (this.#rows(id).some((r) => isUnresolved(r.send_state))) throw new PlanningError(UNRESOLVED_TEXT, 409, 'slip-unresolved');
     this.#transaction(() => {
       this.db.prepare('DELETE FROM bank_slips WHERE statement_id = ?').run(id);
       this.db.prepare('DELETE FROM bank_statements WHERE id = ?').run(id);

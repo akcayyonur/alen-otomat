@@ -182,13 +182,16 @@ export const SCREEN_ROUTES = Object.freeze([
   [['POST'], /^\/api\/planning\/tool-setups\/program\/copy$/, 'takimesleme', 'write'],
   [['POST', 'DELETE'], /^\/api\/planning\/tool-setups\/program\/pens$/, 'takimesleme', 'write'],
 
-  // banka fisleri (ekstre -> muhasebe fisi hazirligi; Mikro'dan yalniz okur). Yazma = yalniz bu uygulamadaki kayitlar.
+  // banka fisleri (ekstre -> muhasebe fisi). 'write' = bu uygulamadaki kayitlar ve onay; Mikro'ya gonderme
+  // (.../slips/:id/send) kayitsiz -> yalniz admin.
   [['GET'], /^\/api\/planning\/bank\/statements$/, 'bankafisleri', 'read'],
   [['POST'], /^\/api\/planning\/bank\/statements$/, 'bankafisleri', 'write'],
   [['GET'], /^\/api\/planning\/bank\/statements\/\d{1,12}$/, 'bankafisleri', 'read'],
   [['DELETE'], /^\/api\/planning\/bank\/statements\/\d{1,12}$/, 'bankafisleri', 'write'],
   [['POST'], /^\/api\/planning\/bank\/statements\/\d{1,12}\/check$/, 'bankafisleri', 'write'],
   [['PUT'], /^\/api\/planning\/bank\/slips\/\d{1,12}$/, 'bankafisleri', 'write'],
+  [['POST'], /^\/api\/planning\/bank\/slips\/\d{1,12}\/(approve|unapprove)$/, 'bankafisleri', 'write'],
+  [['POST'], /^\/api\/planning\/bank\/statements\/\d{1,12}\/approve-all$/, 'bankafisleri', 'write'],
   [['GET'], /^\/api\/planning\/bank\/accounts$/, 'bankafisleri', 'read'],
   [['GET'], /^\/api\/planning\/bank\/slips\/\d{1,12}\/draft$/, 'bankafisleri', 'read'],
 

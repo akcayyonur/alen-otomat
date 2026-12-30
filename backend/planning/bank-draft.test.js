@@ -20,7 +20,7 @@ const slip = (extra = {}) => ({
 const rows = (d) => d.body.evraklar[0].satirlar;
 
 test('giden: odeme + komisyon + BSMV satirlari, alanlar ve gorunum', () => {
-  const d = buildDraft(slip({ fee: -1596, tax: -80 }));
+  const d = buildDraft(slip({ fee: -1250, tax: -80 }));
   assert.deepEqual([d.ready, d.problems, d.screen, d.endpoint], [true, [], 'Giden Havale (42410)', 'TahsilatTediyeKaydetV2']);
   const common = {
     cha_tarihi: '2026-11-05', cha_evrak_tip: 35, cha_tip: 0, cha_cinsi: 0, cha_d_cins: 0, cha_d_kur: 1, cha_normal_Iade: 0, cha_evrakno_seri: 'GİDEN',
@@ -28,13 +28,13 @@ test('giden: odeme + komisyon + BSMV satirlari, alanlar ve gorunum', () => {
   };
   assert.deepEqual(rows(d), [
     { ...common, cha_cari_cins: 0, cha_kod: '320.1', cha_meblag: 1000.5 },
-    { ...common, cha_cari_cins: 5, cha_kod: '780.01.0001', cha_meblag: 15.96 },
+    { ...common, cha_cari_cins: 5, cha_kod: '780.01.0001', cha_meblag: 12.5 },
     { ...common, cha_cari_cins: 5, cha_kod: '780.01.0002', cha_meblag: 0.8 },
   ]);
   assert.deepEqual(d.body.evraklar[0].evrak_aciklamalari, []);
   assert.ok(!('cha_evrakno_sira' in rows(d)[0]));
   assert.deepEqual(d.lines.map((l) => [l.text, l.accountName, l.side, l.amount]),
-    [['Ödeme', 'Örnek Tedarik', 'borc', 100050], ['Komisyon', 'EFT komisyonu', 'borc', 1596], ['BSMV', 'EFT BSMV', 'borc', 80]]);
+    [['Ödeme', 'Örnek Tedarik', 'borc', 100050], ['Komisyon', 'EFT komisyonu', 'borc', 1250], ['BSMV', 'EFT BSMV', 'borc', 80]]);
   assert.equal(rows(buildDraft(slip(), { person: true }))[0].cha_cari_cins, 1);
 });
 
@@ -46,15 +46,15 @@ test('gelen: tek satir, alacak', () => {
   assert.deepEqual([d.lines[0].text, d.lines[0].side], ['Tahsilat', 'alacak']);
 });
 
-test('virman: once paranin ciktigi hesap; kasa/vade alani yok', () => {
+test('virman: once paranin girdigi hesap; kasa/vade alani yok', () => {
   const out = buildDraft(slip({ kind: 'virman', accountCode: '102.01.009' }));
   assert.deepEqual([out.ready, out.screen, out.endpoint], [true, 'Bankalar Arası Virman Dekontu (43320)', 'DekontKaydetV2']);
-  assert.deepEqual(rows(out).map((r) => [r.cha_kod, r.cha_tip, r.cha_meblag]), [['102.01.001', 1, 1000.5], ['102.01.009', 0, 1000.5]]);
+  assert.deepEqual(rows(out).map((r) => [r.cha_kod, r.cha_tip, r.cha_meblag]), [['102.01.009', 0, 1000.5], ['102.01.001', 1, 1000.5]]);
   assert.deepEqual([...new Set(rows(out).map((r) => `${r.cha_evrak_tip}|${r.cha_cinsi}|${r.cha_cari_cins}|${r.cha_grupno}|${r.cha_evrakno_seri}`))], ['58|5|2|1|']);
   for (const r of rows(out)) assert.ok(!('cha_vade' in r) && !('cha_kasa_hizkod' in r) && !('cha_karsidgrupno' in r));
-  assert.deepEqual(out.lines.map((l) => [l.text, l.side]), [['Çıkan hesap', 'alacak'], ['Giren hesap', 'borc']]);
+  assert.deepEqual(out.lines.map((l) => [l.text, l.side]), [['Giren hesap', 'borc'], ['Çıkan hesap', 'alacak']]);
   const into = buildDraft(slip({ kind: 'virman', accountCode: '102.01.009', amount: 700 }));
-  assert.deepEqual(rows(into).map((r) => [r.cha_kod, r.cha_tip]), [['102.01.009', 1], ['102.01.001', 0]]);
+  assert.deepEqual(rows(into).map((r) => [r.cha_kod, r.cha_tip]), [['102.01.001', 0], ['102.01.009', 1]]);
 });
 
 test('kurulamayan fisler: neden soylenir, govde yok', () => {

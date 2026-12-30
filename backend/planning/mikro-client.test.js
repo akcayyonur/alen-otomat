@@ -100,6 +100,16 @@ test('call: HTTP 200 icinde govde-ici IsError:true de hata sayilir (gercek Mikro
   await assert.rejects(() => c.call('X'), (e) => e.status === 502 && e.code === 'mikro-api-error' && e.message.includes('MikroAPI lisansınız yok!'));
 });
 
+test('call: {success:false} bicimi de hata; sqlQuery "kayit yok" diye bos dizi donmez; zaman asimi ayri kodlanir', async () => {
+  const c = dolu();
+  c.fetchImpl = async () => okResponse({ result: [{ data: null, success: false, errorText: 'Geçersiz sorgu' }] });
+  await assert.rejects(() => c.sqlQuery('SELECT 1'), (e) => e.status === 502 && e.code === 'mikro-api-error' && e.message.includes('Geçersiz sorgu'));
+  c.fetchImpl = async () => okResponse({ result: [{ success: false, errorText: 'Execution Timeout Expired' }] });
+  await assert.rejects(() => c.call('X'), (e) => e.code === 'mikro-timeout');
+  c.fetchImpl = async () => okResponse({ result: [{ IsError: true, ErrorMessage: 'İşlem zaman aşımı' }] });
+  await assert.rejects(() => c.call('X'), (e) => e.code === 'mikro-timeout');
+});
+
 test('call: bozuk JSON yaniti mikro-bad-response olur', async () => {
   const c = dolu();
   c.fetchImpl = async () => ({ ok: true, status: 200, text: async () => 'bu JSON degil' });

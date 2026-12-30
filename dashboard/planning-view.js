@@ -69,7 +69,7 @@ const TABS = Object.freeze([
   { key: 'hurdaanalizi', label: 'Hurda analizi', sub: '', hint: 'Üretimde (karantina) ve paketlemede çıkan hurda birleşir; ürün bazında, yalnız üretilen adedi eşiği aşan ürünler.', plain: true, render: renderScrap },
   { key: 'cizelgeleme', label: 'Çizelgeleme', sub: 'tezgah önerisi (OR-Tools)', hint: 'Öneri asla otomatik uygulanmaz.', plain: true, render: renderSchedule },
   { key: 'fiyat', label: 'Fiyat çalışması', sub: '', hint: 'Ürün kartından önce: resim → hammadde/süre. Ürün kartına otomatik dönüşmez; yönetici dolu kaydı görüp Mikro\'da kendisi açar.', plain: true, render: renderPriceStudies },
-  { key: 'bankafisleri', label: 'Banka fişleri', sub: '', hint: 'Banka ekstresinden muhasebe fişlerini hazırlar ve Mikro\'da kesilmiş olanlarla karşılaştırır.', plain: true, render: renderBankSlips },
+  { key: 'bankafisleri', label: 'Banka fişleri', sub: '', hint: 'Banka ekstresinden muhasebe fişlerini hazırlar, Mikro\'da kesilmiş olanlarla karşılaştırır, onaylananları Mikro\'ya yazar.', plain: true, render: renderBankSlips },
 ]);
 
 const userOf = () => getSession()?.user ?? null;

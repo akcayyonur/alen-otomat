@@ -63,10 +63,10 @@ function kur(mikro = {}) {
 }
 
 test('tutar: Turkce yazim ve sayi hucresi; okunamayan null', () => {
-  assert.equal(parseAmount('-14.553,60 TL'), -1455360);
+  assert.equal(parseAmount('-12.345,60 TL'), -1234560);
   assert.equal(parseAmount('-0,80 TL'), -80);
   assert.equal(parseAmount('1.000 TL'), 100000);
-  assert.equal(parseAmount('-14553.6'), -1455360);
+  assert.equal(parseAmount('-12345.6'), -1234560);
   assert.equal(parseAmount('250'), 25000);
   for (const bad of ['', 'abc', null]) assert.equal(parseAmount(bad), null);
 });
@@ -108,16 +108,16 @@ test('fis turu kurallari', () => {
 
 test('komisyon ve BSMV ayni saniyedeki odemeye eklenir; sahipsiz kesinti ayri fis; satir kaybolmaz', () => {
   const rows = [
-    line(at(5, '13.32.09.781796'), -100000, `${TAKIM} - Örnek Bank`),
-    line(at(5, '13.32.09.786734'), -1596, `${TAKIM} - Örnek Bank- Komisyon`),
-    line(at(5, '13.32.09.790062'), -80, `${TAKIM} - Örnek Bank- Vergi (BSMV)`),
+    line(at(5, '13.00.00.000001'), -100000, `${TAKIM} - Örnek Bank`),
+    line(at(5, '13.00.00.000002'), -1250, `${TAKIM} - Örnek Bank- Komisyon`),
+    line(at(5, '13.00.00.000003'), -80, `${TAKIM} - Örnek Bank- Vergi (BSMV)`),
     line(at(5, '14.00.00.000001'), -200000, `${TAKIM} - Örnek Bank`),
     line(at(5, '14.00.00.000002'), -500, `${TAKIM} - Örnek Bank- Komisyon`),
     line(at(6), -300, `${BOYA} - Örnek Bank- Komisyon`),
   ];
   const slips = buildSlips(lines(statement(rows)).lines);
   assert.deepEqual(slips.map((s) => [s.kind, s.amount, s.fee, s.tax]).sort((a, b) => a[1] - b[1]),
-    [['giden', -200000, -500, 0], ['giden', -100000, -1596, -80], ['bilinmiyor', -300, 0, 0]]);
+    [['giden', -200000, -500, 0], ['giden', -100000, -1250, -80], ['bilinmiyor', -300, 0, 0]]);
   assert.equal(slips.reduce((n, s) => n + s.lineKeys.length, 0), rows.length);
   assert.equal(new Set(slips.flatMap((s) => s.lineKeys)).size, rows.length);
 });
@@ -269,8 +269,14 @@ test('HTTP: yukle, ac, hesap ara, duzelt, karsilastir, sil', async () => {
   }
 });
 
-test('modulde Mikro\'ya yazma yolu yok', () => {
-  const source = readFileSync(new URL('./bank-slips.js', import.meta.url), 'utf8');
-  assert.ok(!source.includes('.call('));
-  assert.ok(!/\b(INSERT INTO|UPDATE|DELETE FROM)\s+CARI_/i.test(source));
+test('Mikro\'ya yalniz bank-send.js yazar: iki kayit komutu, silme yok', () => {
+  const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
+  for (const file of ['./bank-slips.js', './bank-draft.js']) {
+    assert.ok(!read(file).includes('.call('), file);
+    assert.ok(!/\b(INSERT INTO|UPDATE|DELETE FROM)\s+CARI_/i.test(read(file)), file);
+  }
+  const send = read('./bank-send.js');
+  assert.deepEqual([...new Set(send.match(/\w+V2\b/g))].sort(), ['DekontKaydetV2', 'TahsilatTediyeKaydetV2']);
+  assert.equal(send.match(/\.call\(/g).length, 1);
+  assert.ok(!send.includes('Sil') && !/\b(INSERT INTO|UPDATE|DELETE FROM)\s/i.test(send));
 });

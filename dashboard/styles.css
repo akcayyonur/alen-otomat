@@ -497,6 +497,10 @@ h1,h2,h3,h4{margin:0;letter-spacing:-.01em;}
 .fld-inline{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--ink-soft);}
 .fld-inline input{width:150px;}
 .fld-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px 14px;margin:12px 0;}
+/* Banka fisleri: gizlenen alan/dugme gercekten gizlensin, devre disi dugme belli olsun. */
+.pl-bank .fld-grid[hidden],.pl-bank .icon-btn[hidden]{display:none;}
+.pl-bank .icon-btn:disabled{opacity:.5;cursor:not-allowed;}
+.pl-acc-found{max-height:190px;overflow:auto;}
 .fld input:focus-visible,.fld select:focus-visible,.fld-sm:focus-visible{border-color:var(--accent);}
 .tbl-lib td,.tbl-lib th{vertical-align:middle;}
 

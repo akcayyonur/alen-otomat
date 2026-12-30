@@ -1,6 +1,6 @@
 /**
- * Banka fişi TASLAĞI: bir fiş için Mikro'ya YAZILACAK OLAN satırlar, yalnız gösterim için. Saf fonksiyon:
- * girdi/çıktı yok, istemci yok; uç adı yalnız ekranda gösterilen bir metindir. Alan değerleri Mikro'da
+ * Banka fişi TASLAĞI: bir fiş için Mikro'ya YAZILACAK OLAN satırlar. Saf fonksiyon: girdi/çıktı yok,
+ * istemci yok; ekranda gösterilir, onaylanırsa bank-send.js aynı gövdeyi gönderir. Alan değerleri Mikro'da
  * elle kesilmiş fişlerden alınmıştır.
  */
 
@@ -73,8 +73,9 @@ function build(slip, person) {
     const counter = { code: slip.accountCode, name: slip.accountName };
     const [from, to] = slip.amount < 0 ? [bank, counter] : [counter, bank];
     const common = { amount: slip.amount, cins: 5, cari: 2, extra: { cha_grupno: 1 } };
-    add({ ...from, ...common, text: 'Çıkan hesap', side: 1 });
+    // Elle kesilen fişlerdeki sıra: önce giren, sonra çıkan hesap.
     add({ ...to, ...common, text: 'Giren hesap', side: 0 });
+    add({ ...from, ...common, text: 'Çıkan hesap', side: 1 });
   } else {
     const extra = { cha_kasa_hizmet: 2, cha_kasa_hizkod: BANK_ACCOUNT, cha_karsidgrupno: 1, cha_grupno: 0, cha_vade: slip.date.replace(/-/g, '') };
     add({ code: slip.accountCode, name: slip.accountName, text: def.text, side: def.side, amount: slip.amount, cins: 0, cari: person ? 1 : 0, extra });

@@ -185,6 +185,10 @@ test('ekran: takim ve pens takip (EYS.LS.026) - okuma/ekleme/duzenleme role\'e; 
   S('PUT', '/api/planning/bank/slips/1', 'bankafisleri', 'write');
   S('GET', '/api/planning/bank/accounts', 'bankafisleri', 'read');
   S('GET', '/api/planning/bank/slips/1/draft', 'bankafisleri', 'read');
+  S('POST', '/api/planning/bank/slips/1/approve', 'bankafisleri', 'write');
+  S('POST', '/api/planning/bank/slips/1/unapprove', 'bankafisleri', 'write');
+  S('POST', '/api/planning/bank/statements/1/approve-all', 'bankafisleri', 'write');
+  assert.equal(K('POST', '/api/planning/bank/slips/1/send'), 'admin'); // Mikro'ya yazar
   S('POST', '/api/planning/tool-items/5/holders', 'takimtakip', 'write');
   S('DELETE', '/api/planning/tool-items/5/holders/7', 'takimtakip', 'write');
   S('GET', '/api/planning/tool-items', 'takimtakip', 'read');

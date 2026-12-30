@@ -97,7 +97,12 @@ export class MikroClient {
     let body2;
     try { body2 = JSON.parse(text); } catch { throw new PlanningError(`MikroAPI beklenmeyen yanıt verdi (HTTP ${res.status}).`, 502, 'mikro-bad-response'); }
     const first = Array.isArray(body2.result) ? body2.result[0] : body2;
-    if (first?.IsError) throw new PlanningError(`MikroAPI: ${first.ErrorMessage || 'bilinmeyen hata'}`, 502, 'mikro-api-error');
+    // İki yanıt biçimi var: {IsError, ErrorMessage} ve {data, success, errorText}. İkincisi yakalanmazsa hata "kayıt yok" gibi görünür.
+    if (first?.IsError || first?.success === false) {
+      const message = (first.IsError ? first.ErrorMessage : first.errorText) || 'bilinmeyen hata';
+      // Zaman aşımı "reddedildi" demek değildir: istek Mikro'da yine de tamamlanmış olabilir.
+      throw new PlanningError(`MikroAPI: ${message}`, 502, /time-?\s?out|zaman aşımı/i.test(message) ? 'mikro-timeout' : 'mikro-api-error');
+    }
     return first;
   }
 

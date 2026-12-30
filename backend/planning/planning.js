@@ -36,6 +36,7 @@ import { StockCount } from './stock-count.js';
 import { MeasuringDevices } from './measuring-devices.js';
 import { ToolInventory } from './tool-inventory.js';
 import { ToolSetups } from './tool-setup.js';
+import { BankSlips } from './bank-slips.js';
 import { DrawingTracking } from './drawing-tracking.js';
 import { Maintenance } from './maintenance.js';
 import { SecondPass } from './second-pass.js';
@@ -137,6 +138,8 @@ export class Planning {
     this.mikro = new Mikro({ planning: this, client: mikroClient ?? new MikroClient({}) });
     /** Depolar arası sevkiyat / sarfiyat (virman) fişi (mikro-stock.js): yazma `MIKRO_WRITE_ENABLED=1` olmadan KAPALI, bkz. CLAUDE.md "G aşaması". */
     this.mikroStock = new MikroStock({ client: this.mikro.client });
+    /** Banka fişleri (bank-slips.js): Akbank ekstresinden fiş hazırlığı; Mikro'dan YALNIZ okur (`mikro.client.sqlQuery`). */
+    this.bankSlips = new BankSlips({ planning: this });
     /** Mail'den gelen taslak siparişi gerçek bir Mikro siparişine (SiparisKaydetV2) çevirme (mikro-order.js) — ARAŞTIRILDI,
      * GERÇEK Mikro'ya karşı HENÜZ DENENMEDİ; AYNI `MIKRO_WRITE_ENABLED` kapısı. */
     this.mikroOrders = new MikroOrders({ client: this.mikro.client });

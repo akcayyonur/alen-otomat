@@ -182,6 +182,16 @@ export const SCREEN_ROUTES = Object.freeze([
   [['POST'], /^\/api\/planning\/tool-setups\/program\/copy$/, 'takimesleme', 'write'],
   [['POST', 'DELETE'], /^\/api\/planning\/tool-setups\/program\/pens$/, 'takimesleme', 'write'],
 
+  // banka fisleri (ekstre -> muhasebe fisi hazirligi; Mikro'dan yalniz okur). Yazma = yalniz bu uygulamadaki kayitlar.
+  [['GET'], /^\/api\/planning\/bank\/statements$/, 'bankafisleri', 'read'],
+  [['POST'], /^\/api\/planning\/bank\/statements$/, 'bankafisleri', 'write'],
+  [['GET'], /^\/api\/planning\/bank\/statements\/\d{1,12}$/, 'bankafisleri', 'read'],
+  [['DELETE'], /^\/api\/planning\/bank\/statements\/\d{1,12}$/, 'bankafisleri', 'write'],
+  [['POST'], /^\/api\/planning\/bank\/statements\/\d{1,12}\/check$/, 'bankafisleri', 'write'],
+  [['PUT'], /^\/api\/planning\/bank\/slips\/\d{1,12}$/, 'bankafisleri', 'write'],
+  [['GET'], /^\/api\/planning\/bank\/accounts$/, 'bankafisleri', 'read'],
+  [['GET'], /^\/api\/planning\/bank\/slips\/\d{1,12}\/draft$/, 'bankafisleri', 'read'],
+
   // uc-takim baglantisi "Takim ve Pens Takip" penceresinden de yonetilir
   [['POST'], /^\/api\/planning\/tool-items\/\d{1,12}\/holders$/, 'takimtakip', 'write'],
   [['DELETE'], /^\/api\/planning\/tool-items\/\d{1,12}\/holders\/\d{1,12}$/, 'takimtakip', 'write'],

@@ -33,6 +33,7 @@ export const SCREENS = Object.freeze([
   { id: 'hurdaanalizi', label: 'Hurda analizi', app: 'planlama', writable: false }, // rapor: uretim (karantina) + paketleme hurdasi birlesik, urun bazli
   { id: 'cizelgeleme', label: 'Çizelgeleme', app: 'planlama', writable: true },
   { id: 'fiyat', label: 'Fiyat çalışması', app: 'planlama', writable: true },
+  { id: 'bankafisleri', label: 'Banka fişleri', app: 'planlama', writable: true }, // ekstreden fis hazirlar; Mikro'dan yalniz okur
 ]);
 
 const BY_ID = new Map(SCREENS.map((s) => [s.id, s]));

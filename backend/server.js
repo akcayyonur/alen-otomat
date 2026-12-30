@@ -195,6 +195,7 @@ const STATIC_FILES = {
   '/planning-maintenance.js': ['../dashboard/planning-maintenance.js', 'text/javascript; charset=utf-8'],
   '/planning-tool-inventory.js': ['../dashboard/planning-tool-inventory.js', 'text/javascript; charset=utf-8'],
   '/planning-tool-setup.js': ['../dashboard/planning-tool-setup.js', 'text/javascript; charset=utf-8'],
+  '/planning-bank-slips.js': ['../dashboard/planning-bank-slips.js', 'text/javascript; charset=utf-8'],
   '/planning-setup-card.js': ['../dashboard/planning-setup-card.js', 'text/javascript; charset=utf-8'],
   '/planning-drawing-tracking.js': ['../dashboard/planning-drawing-tracking.js', 'text/javascript; charset=utf-8'],
   '/planning-incoming-orders.js': ['../dashboard/planning-incoming-orders.js', 'text/javascript; charset=utf-8'],

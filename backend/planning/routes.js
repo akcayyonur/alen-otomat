@@ -111,6 +111,10 @@
  *   PUT  /api/planning/drawing-tracking/:kod                izleme alanlarini duzenle (yalniz gonderilen alanlar degisir)
  *   GET  /api/planning/drawing-tracking/:kod/files           bu urunun CIZIM dosyalari (DAR uc, 'urunler' okuma GEREKMEZ; satira basinca PDF acma + "Duzenle" dosya listesi/yukleme bunu kullanir); {items, previous}: previous = arsivlenen bir onceki revizyon (en cok 1)
  *   POST /api/planning/drawing-tracking/import              gercek EYS.LS.007 Excel'ini ilk aktar (govde = ham .xlsx, yalniz yonetici)
+ *   GET  /api/planning/bank/statements[/:id]             BANKA FISLERI (bank-slips.js): yuklenen ekstreler / fisleri. Mikro'dan YALNIZ OKUNUR, hicbir uc Mikro'ya yazmaz.
+ *   POST /api/planning/bank/statements?filename=         ekstre yukle (govde = ham .xlsx);  DELETE .../:id  yuklemeyi sil;  POST .../:id/check  Mikro ile karsilastir
+ *   PUT  /api/planning/bank/slips/:id {accountCode?, kind?, skipped?, note?};  GET /api/planning/bank/accounts?q=   hesap arama
+ *   GET  /api/planning/bank/slips/:id/draft              fisin Mikro'ya yazilacak olan hali; yalniz gosterim, hicbir sey gonderilmez
  *   GET  /api/planning/downtime-codes                   durus nedeni kodlari (D1-D46, Z1-Z4) ve gruplari
  *   GET  /api/planning/shop/overview                    fabrika PC'si ana ekrani: tezgah basina durum, uretimdeki is emri, bekleyenler, nedeni sorulmamis duruslar
  *   GET  /api/planning/shop/stops?machine=&hours=       bir tezgahin OLCULMUS duruslari ve baglanmis nedenleri
@@ -763,6 +767,26 @@ export function createPlanningRoutes({ planning, closedSections = [] }) {
         if (method === 'PUT') return sendJson(res, 200, planning.toolInventory.update(Number(m[1]), await readJson(req), { by: who(req) })), true;
         if (method === 'DELETE') return sendJson(res, 200, planning.toolInventory.delete(Number(m[1]))), true;
       }
+
+      /* ---- banka fisleri (Mikro'dan yalniz okur) ---- */
+      if (path === '/api/planning/bank/statements') {
+        if (method === 'GET') return sendJson(res, 200, planning.bankSlips.list()), true;
+        if (method === 'POST') {
+          const body = await readBuffer(req, MAX_CSV_BYTES);
+          return sendJson(res, 201, await planning.bankSlips.importStatement(body, { filename: url.searchParams.get('filename')?.slice(0, 200) || null, by: who(req) })), true;
+        }
+      }
+      if ((m = /^\/api\/planning\/bank\/statements\/(\d{1,12})(\/check)?$/.exec(path))) {
+        const id = Number(m[1]);
+        if (method === 'POST' && m[2]) return sendJson(res, 200, await planning.bankSlips.check(id)), true;
+        if (method === 'GET' && !m[2]) return sendJson(res, 200, planning.bankSlips.get(id)), true;
+        if (method === 'DELETE' && !m[2]) return sendJson(res, 200, planning.bankSlips.remove(id)), true;
+      }
+      if (method === 'PUT' && (m = /^\/api\/planning\/bank\/slips\/(\d{1,12})$/.exec(path))) {
+        return sendJson(res, 200, await planning.bankSlips.updateSlip(Number(m[1]), await readJson(req), { by: who(req) })), true;
+      }
+      if (method === 'GET' && (m = /^\/api\/planning\/bank\/slips\/(\d{1,12})\/draft$/.exec(path))) return sendJson(res, 200, await planning.bankSlips.draft(Number(m[1]))), true;
+      if (method === 'GET' && path === '/api/planning/bank/accounts') return sendJson(res, 200, await planning.bankSlips.accounts(url.searchParams.get('q') ?? '')), true;
 
       /* ---- teknik resim takip (EYS.LS.007) ---- */
       if (method === 'GET' && path === '/api/planning/drawing-tracking/customers') return sendJson(res, 200, { items: planning.drawingTracking.customers() }), true;

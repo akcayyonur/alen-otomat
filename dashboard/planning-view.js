@@ -32,6 +32,7 @@ import { renderDevices } from './planning-devices.js';
 import { renderMaintenance } from './planning-maintenance.js';
 import { renderToolInventory } from './planning-tool-inventory.js';
 import { renderToolSetup } from './planning-tool-setup.js';
+import { renderBankSlips } from './planning-bank-slips.js';
 import { renderDrawingTracking } from './planning-drawing-tracking.js';
 import { renderIncomingOrders } from './planning-incoming-orders.js';
 import { showSourceStatus, runRefresh, openSourcesDialog } from './planning-sources.js';
@@ -68,6 +69,7 @@ const TABS = Object.freeze([
   { key: 'hurdaanalizi', label: 'Hurda analizi', sub: '', hint: 'Üretimde (karantina) ve paketlemede çıkan hurda birleşir; ürün bazında, yalnız üretilen adedi eşiği aşan ürünler.', plain: true, render: renderScrap },
   { key: 'cizelgeleme', label: 'Çizelgeleme', sub: 'tezgah önerisi (OR-Tools)', hint: 'Öneri asla otomatik uygulanmaz.', plain: true, render: renderSchedule },
   { key: 'fiyat', label: 'Fiyat çalışması', sub: '', hint: 'Ürün kartından önce: resim → hammadde/süre. Ürün kartına otomatik dönüşmez; yönetici dolu kaydı görüp Mikro\'da kendisi açar.', plain: true, render: renderPriceStudies },
+  { key: 'bankafisleri', label: 'Banka fişleri', sub: '', hint: 'Banka ekstresinden muhasebe fişlerini hazırlar ve Mikro\'da kesilmiş olanlarla karşılaştırır.', plain: true, render: renderBankSlips },
 ]);
 
 const userOf = () => getSession()?.user ?? null;
@@ -96,6 +98,7 @@ const NAV_LAYOUT = Object.freeze([
   { id: 'g-kalite', label: 'Kalite', keys: ['gkk', 'ilkonay', 'olcuraporlari', 'olcucihazlari', 'bakim', 'takimtakip'] },
   { id: 'g-urunler', label: 'Ürünler', keys: ['programlar', 'urunler', 'teknikresim'] },
   { id: 'g-analiz', label: 'Analiz', keys: ['verimlilik', 'cevrimkarsilastirma', 'hurdaanalizi', 'cizelgeleme'] },
+  { id: 'g-muhasebe', label: 'Muhasebe', keys: ['bankafisleri'] },
 ]);
 /** Hangi gruplar acik: modul seviyesinde hatirlanir (nav her sekme degisiminde yeniden cizilir, kapanmasin). */
 const openGroups = new Set();

@@ -29,6 +29,7 @@ export const SCREENS = Object.freeze([
   { id: 'hurdaanalizi', label: 'Hurda analizi', app: 'planlama', writable: false },
   { id: 'cizelgeleme', label: 'Çizelgeleme', app: 'planlama', writable: true },
   { id: 'fiyat', label: 'Fiyat çalışması', app: 'planlama', writable: true },
+  { id: 'bankafisleri', label: 'Banka fişleri', app: 'planlama', writable: true }, // ekstreden fis hazirlar; Mikro'dan yalniz okur
 ]);
 
 export const PLANNING_SCREENS = Object.freeze(SCREENS.filter((s) => s.app === 'planlama'));

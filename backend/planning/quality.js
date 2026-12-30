@@ -79,6 +79,24 @@ export class Quality {
     return { total: rows.length, count: this.db.gkkCount(), items, matches, next: this.gkkNext(now) };
   }
 
+  /**
+   * İş emrine yazılı/yazılacak GKK numarasının listedeki durumu.
+   *   known   : numara listede var mı (numara boşsa null)
+   *   current : bu hammaddenin listedeki EN YENİ tam eşleşen numarası ("işlem farklı" olanlar önerilmez), yoksa null
+   * @param {{reportNo?: string|null, erpMaterial?: string|null, stockCode?: string|null}} q
+   */
+  gkkCheck({ reportNo = null, erpMaterial = null, stockCode = null }) {
+    const items = this.db.gkkAll();
+    const hit = matchMaterials(items, { erpMaterial, stockCode }).find((m) => m.kind !== 'islemli');
+    const raw = String(reportNo ?? '').trim();
+    // kâğıttan "26-176" diye de yazılıyor
+    const key = raw === '' ? null : compactKey((parseGkNo(raw) ?? parseGkNo(`GK${raw}`))?.no ?? raw);
+    return {
+      known: key === null ? null : items.some((g) => compactKey(g.reportNo) === key),
+      current: hit ? items.find((g) => g.id === hit.id).reportNo : null,
+    };
+  }
+
   #gkkFields(input, { partial = false } = {}) {
     const out = {};
     const has = (k) => Object.hasOwn(input, k);

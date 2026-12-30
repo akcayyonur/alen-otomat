@@ -28,6 +28,38 @@ function wireGkkPick(form, w) {
   });
 }
 
+/**
+ * Başlatma penceresi: GKK alanı boşsa ya da yazılı numara artık listede yoksa hammaddenin güncel numarası kendiliğinden gelir. "Kullanılan
+ * hammadde" değişirse öneri ona göre yenilenir; ustanın kendi yazdığı numaraya dokunulmaz.
+ */
+function wireGkkSuggest(form, w) {
+  const e = form.elements;
+  const hint = document.createElement('small');
+  hint.className = 'hint';
+  e.gkkReportNo.closest('.fld').append(hint);
+  let suggested = null;
+  const apply = (no) => {
+    suggested = no;
+    e.gkkReportNo.value = no ?? '';
+    hint.textContent = no ? 'GKK listesindeki güncel numara.' : 'Bu hammadde için GKK listesinde kayıt bulunamadı.';
+  };
+  if (!w.gkkReportNo || w.gkkCheck?.known === false) {
+    if (w.gkkCheck?.current || !w.gkkReportNo) apply(w.gkkCheck?.current ?? null);
+  }
+  let seq = 0;
+  e.usedMaterial.addEventListener('change', async () => {
+    const my = ++seq;
+    const before = e.gkkReportNo.value.trim();
+    if (before !== '' && before !== (suggested ?? w.gkkReportNo)) return; // usta kendisi yazdı/seçti
+    let no = null;
+    try {
+      const q = new URLSearchParams({ erpMaterial: e.usedMaterial.value.trim() || w.usedMaterial || w.material || '', stockCode: w.stockCode ?? '', limit: 1 });
+      no = (await api(`/api/planning/gkk?${q}`)).matches.find((x) => x.match !== 'islemli')?.reportNo ?? null;
+    } catch { /* öneri alınamadı: başka hammaddenin numarası kalmasın diye alan boşalır */ }
+    if (my === seq && e.gkkReportNo.value.trim() === before) apply(no);
+  });
+}
+
 const PROGRAM_CHIP = Object.freeze({
   esli: (p) => chip('ok', '✓', 'eşli'),
   'baska-urun': (p) => chip('bad', '✕', `başka ürüne eşli${p.stockCode ? ` → ${p.stockCode}` : ''}`),
@@ -153,6 +185,7 @@ export async function openStartDialog(no, onDone = () => {}, { machineId = null,
   form.elements.person.value = rememberedPerson();
   form.elements.person.focus();
   wireGkkPick(form, w);
+  wireGkkSuggest(form, w);
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const err = m.body.querySelector('[data-role="err"]');

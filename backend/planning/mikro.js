@@ -184,10 +184,12 @@ export class Mikro {
       accumulate(totals, changes, stokResult);
 
       // Hammadde depo stogu, CANLI (bkz. dosya basi MATERIAL_STOCK_SQL) - "material_stock"u (Depo stoğu sekmesi)
-      // Kaynak klasorune (Excel) PARALEL besler; depotNos = sorgunun bu calismada GORDUGU depolar, gormedigi
-      // depoyu (ornek: Excel'in Fiili/Gecici'si disinda, hic hareketi olmayan bir depo) silmez.
+      // Kaynak klasorune (Excel) PARALEL besler. Sorgu TUM depolarin tam dokumudur: hareketi kalmayan depo hic satir
+      // dondurmez, bu yuzden kayitli depolar da kapsama girer (2026-12-29: son fisi silinen Rezerv ekranda eski haliyle
+      // kaliyordu). Sorgu tamamen bos donerse (Mikro tarafinda sorun) hicbir sey silinmez.
       const depoRows = await this.client.sqlQuery(MATERIAL_STOCK_SQL, { now: new Date(now) });
-      const depoNos = [...new Set(depoRows.map((r) => Number(r.depo_no)))];
+      const depoNos = depoRows.length === 0 ? []
+        : [...new Set([...depoRows.map((r) => Number(r.depo_no)), ...this.#db.listMaterialStock().map((r) => r.depotNo)])];
       // r.stok_kod savunmaci olarak da trim'lenir (SQL metni RTRIM'li olsa bile - bkz. MATERIAL_STOCK_SQL yorumu,
       // 2026-12-01 bulgusu): STOKLAR.sto_kod sabit genislikte, sondan bosluklu bir alan; bu ikinci bir koruma katmani,
       // asil duzeltme SQL'de ama buradaki trim gelecekte SQL yeniden bozulsa/degisse bile stock_code'u temiz tutar.

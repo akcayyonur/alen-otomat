@@ -132,13 +132,13 @@ test('refresh: siparisi hic olmayan SR kodu (STOK_SQL, siparisten BAGIMSIZ) da u
   } finally { k.bitir(); }
 });
 
-test('refresh: hammadde depo stogu (MATERIAL_STOCK_SQL, CANLI, siparisten/urun kartindan BAGIMSIZ) material_stock\'u PER DEPO besler, kapsamadigi depoya dokunmaz', async () => {
+test('refresh: hammadde depo stogu (MATERIAL_STOCK_SQL, CANLI, siparisten/urun kartindan BAGIMSIZ) material_stock\'u PER DEPO besler; hareketi kalmayan deponun eski kaydi silinir, bos yanit hicbir sey silmez', async () => {
   const depoSatir = (over = {}) => ({ stok_kod: 'HM614.AA25.00', stok_adi: 'AA25 PİRİNÇ ÇUBUK', depo_no: 1, mevcut: 3543, ...over });
   const k = kur([], [], [depoSatir(), depoSatir({ depo_no: 2, mevcut: -2578 })]);
   try {
-    // Onceden depo 5'e (bu canli sorgunun HIC HAREKETI olmadigi icin asla kapsamadigi bir depo) baska bir hammadde
-    // senkronize edilmis olsun - bu satir asla silinmemeli (bkz. asagidaki iki assertion).
-    k.p.db.replaceMaterialStock([{ stockCode: 'HM-KARANTINA', depotNo: 5, materialKey: 'HM-KARANTINA', name: null, onHandKg: 2 }], { depotNos: [5], now: 1 });
+    // Gercek olay (2026-12-29): Rezerv'in (4) son fisi Mikro'dan silinince depo sorgudan tumuyle kayboldu; eski
+    // (eksi) kayit ekranda kaliyordu. Sorgu tam dokum oldugu icin bu kayit silinmeli.
+    k.p.db.replaceMaterialStock([{ stockCode: 'HM614.AA25.00', depotNo: 4, materialKey: 'HM614.AA25.00', name: null, onHandKg: -670.856 }], { depotNos: [4], now: 1 });
 
     const r = await k.p.mikro.refresh({ by: 'ayse' });
     assert.equal(r.rows, 2, 'SIPARIS_SQL 0 + STOK_SQL 0 + MATERIAL_STOCK_SQL 2');
@@ -146,24 +146,24 @@ test('refresh: hammadde depo stogu (MATERIAL_STOCK_SQL, CANLI, siparisten/urun k
     const rows = k.p.db.listMaterialStock();
     assert.deepEqual(
       rows.map((x) => [x.stockCode, x.depotNo, x.onHandKg]).sort((a, b) => a[1] - b[1]),
-      [['HM614.AA25.00', 1, 3543], ['HM614.AA25.00', 2, -2578], ['HM-KARANTINA', 5, 2]],
-      'depo 5 (bu sorgunun HIC kapsamadigi) dokunulmadan kaldi; depo 1/2 canli sorgudan geldi',
+      [['HM614.AA25.00', 1, 3543], ['HM614.AA25.00', 2, -2578]],
+      'depo 1/2 canli sorgudan geldi; artik hareketi olmayan depo 4 silindi',
     );
+    assert.equal(k.p.materialStock().rows[0].rezervKg, null, 'Depo stogu ekraninda Rezerv kalmadi');
     assert.equal(k.p.db.getMaterialStockByCode('HM614.AA25.00', 1).materialKey, 'HM614.AA25.00', 'materialKey hesaplandi');
 
-    // ikinci calisma: HM614 artik HICBIR depoda gelmiyor (ornek: stok karti gizlendi, STOKLAR join'inden dustu),
-    // yerine depo 1+2'de HM-YENI var -> depotNos bu calismada YINE [1,2] (HM-YENI'den), bu yuzden HM614'un depo 1/2
-    // satirlari (kapsam ICINDE ama bu calismanin `seen`inde YOK) silinir; depo 5 (bu sorgunun HIC GORMEDIGI) yine dokunulmaz.
+    // ikinci calisma: HM614 artik HICBIR depoda gelmiyor (ornek: stok karti gizlendi, STOKLAR join'inden dustu) -> silinir.
     k.client.sqlQuery = async (sql) => (sql.includes('STOK_HAREKETLERI')
       ? [{ stok_kod: 'HM-YENI', stok_adi: 'Yeni hammadde', depo_no: 1, mevcut: 5 }, { stok_kod: 'HM-YENI', stok_adi: 'Yeni hammadde', depo_no: 2, mevcut: 1 }]
       : []);
     await k.p.mikro.refresh({ by: 'ayse' });
-    const rows2 = k.p.db.listMaterialStock();
-    assert.deepEqual(
-      rows2.map((x) => [x.stockCode, x.depotNo]).sort(),
-      [['HM-KARANTINA', 5], ['HM-YENI', 1], ['HM-YENI', 2]],
-      'HM614 (artik gelmeyen kod) depo 1/2 satirlari silindi; depo 5 (bu sorgunun hic kapsamadigi) hala duruyor',
-    );
+    const kayitli = () => k.p.db.listMaterialStock().map((x) => [x.stockCode, x.depotNo]).sort();
+    assert.deepEqual(kayitli(), [['HM-YENI', 1], ['HM-YENI', 2]], 'artik gelmeyen kod silindi');
+
+    // ucuncu calisma: sorgu tamamen bos -> Mikro tarafinda sorun sayilir, stok silinmez.
+    k.client.sqlQuery = async () => [];
+    await k.p.mikro.refresh({ by: 'ayse' });
+    assert.deepEqual(kayitli(), [['HM-YENI', 1], ['HM-YENI', 2]], 'bos yanitta stok korunur');
   } finally { k.bitir(); }
 });
 

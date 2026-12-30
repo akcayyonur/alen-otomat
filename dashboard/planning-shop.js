@@ -52,7 +52,9 @@ export async function renderShop(host) {
     const approval = a.firstApprovalNo
       ? `<b class="mono">${escapeHtml(a.firstApprovalNo)}</b>`
       : (readOnly ? '<span class="is-null">yok</span>' : '<span class="is-null">alınmadı</span>');
-    return `<p class="hint shop-refs">GKK rapor no: ${a.gkkReportNo ? `<b class="mono">${escapeHtml(a.gkkReportNo)}</b>` : '<span class="is-null">yok</span>'}` +
+    const g = a.gkkCheck ?? {};
+    const eski = a.gkkReportNo && g.known === false ? ` ${chip('bad', '▲', g.current ? `listede yok, güncel: ${g.current}` : 'GKK listesinde yok')}` : '';
+    return `<p class="hint shop-refs">GKK rapor no: ${a.gkkReportNo ? `<b class="mono">${escapeHtml(a.gkkReportNo)}</b>${eski}` : '<span class="is-null">yok</span>'}` +
       ` · İlk onay: ${approval}${a.material ? ` · hammadde <span class="mono">${escapeHtml(a.material)}</span>` : ''}</p>`;
   }
 

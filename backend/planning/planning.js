@@ -819,6 +819,7 @@ export class Planning {
       line: w.lineId == null ? null : this.db.getLine(w.lineId),
       drawings: this.quality.listDrawings(w.no),
       approvals: this.quality.approvalsOfWo(w.no),
+      gkkCheck: this.#gkkCheckOf(w),
       packing,
       // Ikinci gecis (tak-cikar, second-pass.js): yalniz BITMIS is emrinde anlamli, ama her zaman listelenir
       // (liste bossa [] doner) - gecmis kayitlar (iptal/tamamlanan) da gorulsun diye.
@@ -867,6 +868,24 @@ export class Planning {
     return { cols, changed };
   }
 
+  /** Is emrinin GKK numarasi listede duruyor mu, hammaddesinin guncel numarasi ne (bkz. quality.js#gkkCheck). */
+  #gkkCheckOf(w) {
+    return this.quality.gkkCheck({ reportNo: w.gkkReportNo, erpMaterial: w.usedMaterial ?? w.material, stockCode: w.stockCode });
+  }
+
+  /**
+   * Acik is emrine YENI yazilan GKK numarasi listeden silinmis/eskiyse ve hammaddenin guncel numarasi varsa reddedilir (2026-12-29: ustalar
+   * eski kagittaki numarayi elle yaziyordu). Listede hic karsiligi olmayan hammaddede uretimi durdurmamak icin serbesttir; biten is emrinin
+   * gecmis kaydi da duzeltilebilir kalir.
+   */
+  #assertGkk(cur, next) {
+    if (!next.gkkReportNo || next.gkkReportNo === cur.gkkReportNo || cur.status === 'bitti') return;
+    const { known, current } = this.#gkkCheckOf(next);
+    if (!known && current) {
+      throw new PlanningError(`${next.gkkReportNo} GKK listesinde yok. Bu hammaddenin güncel numarası ${current}: onu yazın ya da "Listeden seç…" ile seçin.`, 409, 'gkk-unknown');
+    }
+  }
+
   /**
    * Operatorun (Tezgah basi) is emrinde DUZENLEYEBILDIGI alanlar: ilk parca yapildiktan sonra belli olan degerler (ilk onay rapor no, olculen net gramaj,
    * GKK rapor no) ile kullanilan hammadde ve aciklama. Planlama alanlari (hedef, hammadde kodu, agirlik, sure...) yoneticiye ozeldir.
@@ -891,6 +910,7 @@ export class Planning {
     const next = { ...cur, ...f };
     this.#checkWeights({ netKg: next.netKg, grossKg: next.grossKg });
     if (next.sampleQty != null && next.sampleQty > next.targetQty) throw new PlanningError('Numune adedi hedef adetten büyük olamaz.');
+    this.#assertGkk(cur, next);
 
     const { cols, changed } = this.#diffFields(cur, f);
     if (changed.length > 0) {
@@ -927,6 +947,7 @@ export class Planning {
     const next = { ...cur, ...f };
     this.#checkWeights({ netKg: next.netKg, grossKg: next.grossKg });
     if (next.sampleQty != null && next.sampleQty > next.targetQty) throw new PlanningError('Numune adedi hedef adetten büyük olamaz.');
+    this.#assertGkk(cur, next);
 
     for (const o of this.db.machineWindows(machineId, cur.no)) {
       if (o.status === 'uretimde') throw new PlanningError(`${machineId} tezgahında ${o.no} numaralı iş emri üretimde. Önce onu bitirin.`, 409, 'machine-busy');
@@ -2223,6 +2244,7 @@ export class Planning {
     }
     const person = text(input.person, 'Yapan kişi', 60);
     const gkk = input.gkkReportNo === undefined ? undefined : text(input.gkkReportNo, 'GKK rapor no', 40);
+    if (gkk) this.#assertGkk(w, { ...w, gkkReportNo: gkk });
     const steps = parseSteps(input.steps) ?? parseSteps({}); // işaretler her kartta açıkça yazılır (verilmeyen = işaretsiz)
     const reject = parseReject(input.reject);
     const issue = parseIssueFields(input);
@@ -2631,7 +2653,7 @@ export class Planning {
             })(),
             crateCount: this.db.cratesOfWo(w.no).length,
             measure: { rows: w.measurePlan.length, last: this.db.lastMeasurementAt(w.no) },
-            gkkReportNo: w.gkkReportNo, firstApprovalNo: w.firstApprovalNo, material: w.usedMaterial ?? w.material,
+            gkkReportNo: w.gkkReportNo, gkkCheck: this.#gkkCheckOf(w), firstApprovalNo: w.firstApprovalNo, material: w.usedMaterial ?? w.material,
             // basilan kartlar (tek adimli akis): sayi ve en son kart
             cards: (() => {
               const items = this.db.cratesOfWo(w.no).filter((c) => c.closedAt != null);

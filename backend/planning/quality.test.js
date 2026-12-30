@@ -290,6 +290,37 @@ test('GKK onayı: kabul/şartlı kabul edilince yüklü kalite raporu PDF\'leri 
   assert.deepEqual(q.gkkFileData(dosyaId).data, stamped, 'zaten damgalanmış dosya tekrar damgalanmaz');
 });
 
+test('GKK: iş emrinde güncel numara; listeden silinmiş numara reddedilir, listede karşılığı olmayan hammadde ve biten iş emri serbest', () => {
+  const { p, st } = kur();
+  const q = p.quality;
+  const eski = q.createGkk({ material: 'AA24 X 13 - PB3', reportNo: 'GK26.176', producerDate: '01.02.2026' }, { now: NOW });
+  q.createGkk({ material: 'AA24 X 13 - PB3 HB', reportNo: 'GK26.500', producerDate: '05.10.2026' }, { now: NOW });
+  const w = uretimde(p, st);
+  p.updateWorkOrder(w.no, { gkkReportNo: 'GK26.176' }, { now: day(8) });
+  assert.deepEqual(p.getWorkOrder(w.no, { now: NOW }).gkkCheck, { known: true, current: 'GK26.176' }, '"işlem farklı" (HB) daha yeni de olsa önerilmez');
+
+  // yeni teslimat gelir, eski kayıt silinir: iş emri kendiliğinden değişmez ama işaretlenir
+  q.createGkk({ material: 'AA24 X 13 - PB3', reportNo: 'GK26.492', producerDate: '21.09.2026' }, { now: NOW });
+  assert.equal(p.getWorkOrder(w.no, { now: NOW }).gkkCheck.current, 'GK26.492', 'en yeni rapor');
+  q.deleteGkk(eski.id);
+  const kart = p.shopOverview({ now: NOW }).machines.find((m) => m.id === 'CNC-01').active;
+  assert.deepEqual([kart.gkkReportNo, kart.gkkCheck], ['GK26.176', { known: false, current: 'GK26.492' }]);
+  p.updateWorkOrder(w.no, { gkkReportNo: 'GK26.176', note: 'x' }, { now: NOW }); // değişmeyen eski numara başka alanı kaydetmeyi engellemez
+
+  const red = (e) => e.status === 409 && e.code === 'gkk-unknown' && /GK26\.492/.test(e.message);
+  const w2 = p.createWorkOrder({ stockCode: 'ST001.013', targetQty: 10, machineId: 'CNC-05' }, { now: NOW });
+  assert.throws(() => p.startWorkOrder(w2.no, { fields: { gkkReportNo: '26-176' } }, { now: NOW }), red);
+  assert.equal(p.getWorkOrder(w2.no, { now: NOW }).status, 'planlandi');
+  assert.throws(() => p.updateWorkOrderFields(w.no, { gkkReportNo: 'GK26.175' }, { now: NOW }), red);
+  assert.throws(() => p.issueCard(w.no, { gkkReportNo: 'GK26.175' }, { now: NOW }), red);
+  assert.equal(p.startWorkOrder(w2.no, { fields: { gkkReportNo: '26-492' } }, { now: NOW }).gkkCheck.known, true, 'kâğıttaki yazımla da tanınır');
+
+  const w3 = p.createWorkOrder({ stockCode: 'ST002.001', targetQty: 10 }, { now: NOW });
+  assert.deepEqual(p.updateWorkOrder(w3.no, { gkkReportNo: 'GK26.999' }, { now: NOW }).gkkCheck, { known: false, current: null });
+  p.finishWorkOrder(w.no, {}, { now: NOW });
+  assert.equal(p.updateWorkOrder(w.no, { gkkReportNo: 'GK26.150' }, { now: NOW }).gkkReportNo, 'GK26.150');
+});
+
 /* ================================================================================ ilk onay */
 
 test('ilk onay: usta iş emrinden numara alır; iş emri alanı yazılır; ikinci kez onay ister; iptal edilen reddedilir', () => {

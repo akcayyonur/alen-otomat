@@ -130,8 +130,8 @@ export async function openIssueCard(woNo, onDone = null) {
     m.body.innerHTML = `<p class="notice notice-sim">İş emri alınamadı: ${escapeHtml(err.message)}</p>`;
     return;
   }
-  if (w.status !== 'uretimde' && w.status !== 'bitti') {
-    m.body.innerHTML = '<p class="notice notice-sim">Kart yalnız üretimdeki ya da bitmiş iş emri için basılır.</p>';
+  if (w.status !== 'uretimde' && w.status !== 'bitti' && w.status !== 'duraklatildi') {
+    m.body.innerHTML = '<p class="notice notice-sim">Kart yalnız üretimdeki, duraklatılmış ya da bitmiş iş emri için basılır.</p>';
     return;
   }
   // "Ek işlem var mı?" (2026-11-06, kullanıcı isteği): kart basmadan önce VAR/YOK açıkça seçilmeli - boş geçilemez.
@@ -345,7 +345,7 @@ export async function openCrateCard(id) {
 /** İş emri ayrıntısındaki "Kartlar" paneli: kart no, basılma zamanı, tezgah sayacı, sayılan (tahmin), paketlenen, fark. @param {object} w iş emri (crates ile) */
 export function cratesHtml(w) {
   const c = w.crates;
-  const canIssue = w.status === 'uretimde' || w.status === 'bitti';
+  const canIssue = w.status === 'uretimde' || w.status === 'bitti' || w.status === 'duraklatildi';
   if (!c || (c.items.length === 0 && !canIssue)) return '<section class="pl-prog" data-role="crates" hidden></section>';
   const t = c.totals;
   const packing = !sectionClosed('paketleme'); // paketleme bu kurulumda kapaliysa kesin adet / fark / "paketleme bekliyor" gosterilmez
@@ -365,7 +365,7 @@ export function cratesHtml(w) {
   return (
     '<section class="pl-prog" data-role="crates">' +
     '<div class="dt-block-head"><h4 class="sub">Ürün tanıtım kartları</h4>' +
-    `${canIssue ? '<div class="dt-actions"><button type="button" class="icon-btn" data-act="measure">Ölçü kontrolü…</button><button type="button" class="icon-btn btn-primary" data-act="issue-card">Ürün tanıtım kartı bas…</button></div>' : ''}</div>` +
+    `${canIssue ? `<div class="dt-actions">${w.status === 'duraklatildi' ? '' : '<button type="button" class="icon-btn" data-act="measure">Ölçü kontrolü…</button>'}<button type="button" class="icon-btn btn-primary" data-act="issue-card">Ürün tanıtım kartı bas…</button></div>` : ''}</div>` +
     `<p class="hint">Her kart bir kasadır. <b>Sayılan</b> adet, önceki karttan bu yana tezgahın sayacından hesaplanır (tahmin)${packing ? '; <b>kesin</b> adet paketlemede girilir; fark gizlenmez' : ''}.</p>` +
     (c.items.length === 0 ? '<p class="empty">Henüz kart basılmadı.</p>'
       : `<table class="tbl tbl-pl"><thead><tr><th>Kart no</th><th>Basıldı</th><th class="num">Tezgah sayacı</th><th class="num">Sayılan</th>${packing ? '<th class="num">Paketlenen</th><th class="num">Fark</th>' : ''}<th>İşlem</th><th>Sorun</th><th>Durum</th><th></th></tr></thead>` +

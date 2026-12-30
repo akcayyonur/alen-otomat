@@ -44,7 +44,7 @@ import { IncomingOrders } from './incoming-orders.js';
 import { foldTr, cleanCode, parseDate } from './normalize.js';
 import { programKey, suggestProducts } from './program-map.js';
 import { rawMaterial, plannedHours, machineNumber } from './calc.js';
-import { computeProgress, excludePauses } from './progress.js';
+import { activeFrom, computeProgress, excludePauses, machineStints } from './progress.js';
 import { groupScrapByProduct, groupScrapQuantities } from './scrap.js';
 import { buildStops, attachReasons, DEFAULT_MIN_STOP_MS } from './downtime.js';
 import { shiftOf, dateKey, parseDateKey, addDays, daysBetween } from '../../shared/shifts.js';
@@ -734,7 +734,7 @@ export class Planning {
     if (w.status === 'duraklatildi') {
       const r = this.#frozenResult(w, w.startedAt, now, now);
       return {
-        ...r, open: false, frozen: false, paused: true, eta: null, overdue: false, live: null,
+        ...r, uncarded: this.#uncardedQty(w, w.pauses.at(-1)?.from ?? now, now), open: false, frozen: false, paused: true, eta: null, overdue: false, live: null,
         remaining: Math.max(0, w.targetQty - r.produced), overBy: Math.max(0, r.produced - w.targetQty),
         pct: w.targetQty > 0 ? Math.round((r.produced / w.targetQty) * 1000) / 10 : null,
       };
@@ -752,27 +752,51 @@ export class Planning {
   }
 
   /**
-   * Duraklatma (ara verme): [from,to] penceresindeki olaylardan, bu is emrinin duraklama araliklarina denk
-   * gelenler CIKARILIR (bkz. excludePauses) - tezgah o araliklarda BASKA bir is emrine acik, aksi halde o is
-   * emrinin adedi/cevrimi buna da sayilir.
+   * Is emrine AIT uretim olaylari ([from,to]): adet sayan her yer buradan gecer. Duraklama araliklari cikarilir
+   * (excludePauses); is emri tezgah degistirdiyse her tezgah yalniz kendi doneminde okunur (olaya machineId eklenir).
    */
+  orderEvents(w, from, to, now = Date.now()) {
+    const stints = machineStints(w);
+    if (stints.length <= 1) return excludePauses(this.productionEvents(w.machineId, from, to), w.pauses, now);
+    const events = stints.flatMap((s) => {
+      const a = Math.max(from, s.from);
+      const b = Math.min(to, s.to ?? to);
+      return b < a ? [] : this.productionEvents(s.machineId, a, b).map((e) => ({ ...e, machineId: s.machineId }));
+    });
+    return excludePauses(events, w.pauses, now);
+  }
+
   #compute(w, from, to, open, now) {
-    const events = excludePauses(this.productionEvents(w.machineId, from, to), w.pauses, now);
-    return computeProgress({
+    const events = this.orderEvents(w, from, to, now);
+    const result = computeProgress({
       wo: w, events, programMap: this.db.getProgramMap(),
       hasMapping: this.db.programsOfProduct(w.codeKey).length > 0, from, to, open, now, live: open ? this.liveMachine(w.machineId) : null,
     });
+    const stints = machineStints(w);
+    if (stints.length > 1) {
+      result.byMachine = [...new Set(stints.map((s) => s.machineId))].map((machineId) => ({
+        machineId, qty: events.filter((e) => !e.suspect && e.machineId === machineId).reduce((a, e) => a + e.qty, 0),
+      }));
+    }
+    return result;
+  }
+
+  /** Son tezgah doneminde, son karttan sonra sayilip henuz karta baglanmamis adet (`to`ya kadar). */
+  #uncardedQty(w, to, now) {
+    const last = [...this.db.cratesOfWo(w.no)].reverse().find((c) => c.closedAt != null);
+    const from = Math.max(last?.closedAt ?? w.startedAt, machineStints(w).at(-1).from);
+    return to > from ? this.#countBetween(w, from, to, now).qty : 0;
   }
 
   /**
    * `product-depot.js`'in GUNLUK sweep'i (ve benzer ic kullanim) icin: bir is emrinin [from,to] penceresinde
-   * SAYILAN (suspect/duraklama HARIC) uretilen adet - `#compute`'un ayni cekirdegi (events + excludePauses),
+   * SAYILAN (suspect/duraklama HARIC) uretilen adet - `#compute`'un ayni cekirdegi (orderEvents),
    * ama `getWorkOrder()`'i (ve onun tetikledigi digerlerini, `productDepot.statusFor()` dahil) COGIRMADAN,
    * SONSUZ DONGUYE girmeden kullanilabilir tek bir sayi doner (`computeProgress()`'in vardiya/cevrim/program
    * kirilimlarina gerek yok, yalniz toplam adet).
    */
   producedQtyBetween(w, from, to, now = Date.now()) {
-    const events = excludePauses(this.productionEvents(w.machineId, from, to), w.pauses, now);
+    const events = this.orderEvents(w, from, to, now);
     return events.filter((e) => !e.suspect).reduce((a, e) => a + e.qty, 0);
   }
 
@@ -1046,11 +1070,10 @@ export class Planning {
   }
 
   /**
-   * Devam ettir: AYNI tezgahta (bu ozellikte tezgah degismez) duraklatilmis is emrini yeniden UretIMDE'ye alir.
-   * `startWorkOrder`'daki AYNI tezgah-mesguliyet/ikinci-gecis kontrolu burada da TEKRAR EDILIR (kod tabaninin
-   * kendi gelenegi - `reassignMachine`/`reopenWorkOrder` da bu donguyu kendi icinde ayrica tasiyor, paylasilan
-   * bir yardimciya cikarilmamis).
-   * @param {{resumeAt?: number|string, person?: string}} [input]
+   * Devam ettir: duraklatilmis is emrini ayni ya da BASKA bir tezgahta yeniden uretime alir. Tezgah degisirse
+   * kapanan duraklamaya movedFrom/movedTo yazilir: eski tezgahta sayilan adet korunur, sonrasi yeni tezgahtan
+   * sayilir. `startWorkOrder`'daki tezgah-mesguliyet/ikinci-gecis kontrolu HEDEF tezgahta tekrar edilir.
+   * @param {{machineId?: string, resumeAt?: number|string, person?: string}} [input]
    */
   resumeWorkOrder(no, input = {}, { by = null, now = Date.now() } = {}) {
     const cur = this.#get(no);
@@ -1067,27 +1090,49 @@ export class Planning {
     const resumeAt = this.#instant(input.resumeAt, now, 'Devam zamanı') ?? now;
     if (resumeAt <= last.from) throw new PlanningError('Devam zamanı, duraklatma anından sonra olmalı.');
     const person = text(input.person, 'Yapan kişi', 60);
+    const machineId = input.machineId ? this.#machine(input.machineId) : cur.machineId;
+    const moving = machineId !== cur.machineId;
 
-    for (const o of this.db.machineWindows(cur.machineId, cur.no)) {
-      if (o.status === 'uretimde') throw new PlanningError(`${cur.machineId} tezgahında ${o.no} numaralı iş emri üretimde. Önce onu bitirin.`, 409, 'machine-busy');
+    for (const o of this.db.machineWindows(machineId, cur.no)) {
+      if (o.status === 'uretimde') throw new PlanningError(`${machineId} tezgahında ${o.no} numaralı iş emri üretimde. Önce onu bitirin.`, 409, 'machine-busy');
       if (o.finishedAt > resumeAt) {
-        throw new PlanningError(`${cur.machineId} tezgahında ${o.no} numaralı iş emri ${fmtTime(o.startedAt)} – ${fmtTime(o.finishedAt)} arasında çalışmış: devam zamanı bitişinden sonra olmalı.`, 409, 'overlap');
+        throw new PlanningError(`${machineId} tezgahında ${o.no} numaralı iş emri ${fmtTime(o.startedAt)} – ${fmtTime(o.finishedAt)} arasında çalışmış: devam zamanı bitişinden sonra olmalı.`, 409, 'overlap');
       }
     }
-    const openSecondPass = this.secondPass.openOnMachine(cur.machineId);
+    const openSecondPass = this.secondPass.openOnMachine(machineId);
     if (openSecondPass) {
-      throw new PlanningError(`${cur.machineId} tezgahında ${openSecondPass.woNo} numaralı iş emrinin ikinci geçişi açık: önce onu tamamlayın ya da iptal edin.`, 409, 'machine-busy');
+      throw new PlanningError(`${machineId} tezgahında ${openSecondPass.woNo} numaralı iş emrinin ikinci geçişi açık: önce onu tamamlayın ya da iptal edin.`, 409, 'machine-busy');
     }
 
     const warnings = [];
-    const liveNow = this.liveMachine(cur.machineId);
-    if (liveNow == null) warnings.push(`${cur.machineId} için telemetri verisi yok: adet sayılamaz.`);
-    else if (!liveNow.connected) warnings.push(`${cur.machineId} tezgahından şu an veri gelmiyor: sayım, veri gelince (kopukluktan sonra) tamamlanır.`);
+    const liveNow = this.liveMachine(machineId);
+    if (liveNow == null) warnings.push(`${machineId} için telemetri verisi yok: adet sayılamaz.`);
+    else if (!liveNow.connected) warnings.push(`${machineId} tezgahından şu an veri gelmiyor: sayım, veri gelince (kopukluktan sonra) tamamlanır.`);
+
+    let oldQty = 0;
+    let startTotal = null;
+    if (moving) {
+      const soFar = this.#frozenResult(cur, cur.startedAt, now, now);
+      oldQty = soFar.byMachine?.find((x) => x.machineId === cur.machineId)?.qty ?? soFar.produced;
+      const live = Math.abs(now - resumeAt) <= 120_000 ? liveNow : null;
+      startTotal = live?.connected && Number.isInteger(live.partTotal) ? live.partTotal : null;
+      if (liveNow?.connected && liveNow.program) {
+        const m = this.db.getProgramMap().get(programKey(liveNow.program));
+        if (m && m.codeKey !== cur.codeKey) warnings.push(`Tezgahta şu an başka ürüne eşli program çalışıyor (${liveNow.program} → ${m.stockCode}).`);
+      }
+      const uncarded = this.#uncardedQty(cur, last.from, now);
+      if (uncarded > 0) warnings.push(`${cur.machineId}'de kartı basılmamış ${uncarded} adet var: o kasa için ürün tanıtım kartı artık bu tezgah numarasıyla basılamaz.`);
+    }
 
     this.db.tx(() => {
-      const pauses = cur.pauses.slice(0, -1).concat([{ ...last, to: resumeAt, resumedBy: by }]);
-      this.db.updateWorkOrder(cur.no, { status: 'uretimde', pauses_json: JSON.stringify(pauses) }, { by, now });
+      const move = moving ? { movedFrom: cur.machineId, movedTo: machineId } : {};
+      const pauses = cur.pauses.slice(0, -1).concat([{ ...last, to: resumeAt, resumedBy: by, ...move }]);
+      this.db.updateWorkOrder(cur.no, {
+        status: 'uretimde', pauses_json: JSON.stringify(pauses), ...(moving ? { machine_id: machineId, start_total: startTotal } : {}),
+      }, { by, now });
+      if (moving && cur.sampleId != null) this.samples.setMachine(cur.sampleId, machineId, { by, now });
       const parts = [];
+      if (moving) parts.push(`${cur.machineId} → ${machineId} (${cur.machineId}'deki ${oldQty} adet korundu)`);
       if (person) parts.push(person);
       if (resumeAt !== now) parts.push(`devam ${fmtTime(resumeAt)}`);
       this.db.addWorkOrderEvent(cur.no, 'devam-ettirildi', parts.length ? parts.join(' · ') : null, { by, now });
@@ -1119,10 +1164,13 @@ export class Planning {
       if (o.finishedAt > now) throw new PlanningError(`${machineId} tezgahında ${o.no} numaralı iş emri bu aralıkta çalışmış: tezgah düzeltilemez.`, 409, 'overlap');
     }
 
+    // Is emri daha once tezgah degistirdiyse yalniz SON donem yanlistir: oncekiler korunur.
+    const stints = machineStints(cur);
+    const moved = stints.length > 1;
     const warnings = [];
-    const soFar = this.#frozenResult(cur, cur.startedAt, now, now);
-    if (soFar.produced > 0) {
-      warnings.push(`${cur.machineId} tezgahında bu iş emrine az önce ${soFar.produced} adet sayılmıştı; tezgah düzeltilince bu adet KAYBOLUR (yeni tezgahta sayım sıfırdan başlar).`);
+    const lost = this.producedQtyBetween(cur, stints.at(-1).from, now, now);
+    if (lost > 0) {
+      warnings.push(`${cur.machineId} tezgahında bu iş emrine az önce ${lost} adet sayılmıştı; tezgah düzeltilince bu adet KAYBOLUR (yeni tezgahta sayım sıfırdan başlar).`);
     }
     const openCrate = this.db.openCrateOfWo(cur.no);
     if (openCrate) {
@@ -1136,7 +1184,15 @@ export class Planning {
     else if (!live.connected) warnings.push(`${machineId} tezgahından şu an veri gelmiyor: sayım, veri gelince tamamlanır.`);
 
     this.db.tx(() => {
-      this.db.updateWorkOrder(cur.no, { machine_id: machineId, started_at: now, start_total: startTotal }, { by, now });
+      const cols = { machine_id: machineId, start_total: startTotal };
+      if (!moved) cols.started_at = now;
+      else {
+        const idx = cur.pauses.findLastIndex((p) => p.movedTo);
+        const { movedFrom, movedTo: _old, ...entry } = cur.pauses[idx];
+        const fixed = { ...entry, to: now, ...(movedFrom === machineId ? {} : { movedFrom, movedTo: machineId }) };
+        cols.pauses_json = JSON.stringify([...cur.pauses.slice(0, idx), fixed]);
+      }
+      this.db.updateWorkOrder(cur.no, cols, { by, now });
       this.db.addWorkOrderEvent(cur.no, 'tezgah-duzeltildi', `${cur.machineId} → ${machineId} (yanlış tezgaha bağlıydı; sayım ${machineId}'te şimdiden yeniden başladı)`, { by, now });
       if (cur.sampleId != null) this.samples.setMachine(cur.sampleId, machineId, { by, now });
     });
@@ -1200,6 +1256,10 @@ export class Planning {
     }
     const endAt = this.#instant(input.endAt, now, 'Bitiş zamanı', 400 * 86_400_000) ?? now;
     if (endAt < cur.startedAt) throw new PlanningError(`Bitiş zamanı başlangıçtan (${fmtTime(cur.startedAt)}) önce olamaz.`);
+    const stints = machineStints(cur);
+    if (stints.length > 1 && endAt < stints.at(-1).from) {
+      throw new PlanningError(`Bu iş emri ${fmtTime(stints.at(-1).from)} itibarıyla ${cur.machineId} tezgahında sürüyor: bitiş zamanı bundan önce olamaz.`);
+    }
     const person = text(input.person, 'Yapan kişi', 60);
     const result = this.#frozenResult(cur, cur.startedAt, endAt, now);
     // Elle adet (istege bagli): telemetri adedi yerine girilen adet dondurulur; sayilan adet `telemetryProduced`ta korunur.
@@ -1305,9 +1365,11 @@ export class Planning {
       const other = cur.sampleId == null ? null
         : this.db.sampleWorkOrders(cur.sampleId).find((o) => o.no !== cur.no && (o.status === 'uretimde' || o.status === 'duraklatildi'));
       if (other) throw new PlanningError(`Bu numune ${other.no} numaralı iş emrinde açık: önce onu bitirin ya da iptal edin.`, 409, 'sample-in-production');
+      // Kendi duraklamasinda ya da tasinmadan once yeni tezgahta calisan isler engel degil: son araligin basina bakilir.
+      const since = activeFrom(cur);
       for (const o of this.db.machineWindows(cur.machineId, cur.no)) {
         if (o.status === 'uretimde') throw new PlanningError(`${cur.machineId} tezgahında ${o.no} numaralı iş emri üretimde: önce onu bitirin.`, 409, 'machine-busy');
-        if (o.startedAt >= cur.startedAt) throw new PlanningError(`${cur.machineId} tezgahında bundan sonra ${o.no} numaralı iş emri çalışmış: geri alınamaz.`, 409, 'overlap');
+        if (o.startedAt >= since) throw new PlanningError(`${cur.machineId} tezgahında bundan sonra ${o.no} numaralı iş emri çalışmış: geri alınamaz.`, 409, 'overlap');
       }
     }
     this.db.tx(() => {
@@ -1592,7 +1654,7 @@ export class Planning {
     const finished = this.db.listFinishedBetween(cutoff, now + 1).filter((w) => w.sampleId == null); // numune: fis/virman yok
     const rows = finished.map((w) => {
       const effectiveFrom = w.startedAt == null ? cutoff : Math.max(cutoff, w.startedAt);
-      const events = this.productionEvents(w.machineId, effectiveFrom, w.finishedAt);
+      const events = this.orderEvents(w, effectiveFrom, w.finishedAt, now);
       const qty = events.filter((e) => !e.suspect).reduce((a, e) => a + e.qty, 0);
       const c = consumptionOf(w, qty);
       return {
@@ -1673,7 +1735,8 @@ export class Planning {
         const stockKg = round3(g.stockKg);
         return { materialKey: g.materialKey, name: g.name, stockKg, rezervKg: round3(g.rezervKg), stockCodes: g.stockCodes, freeKg: stockKg };
       })
-      .sort((a, b) => (a.freeKg ?? Infinity) - (b.freeKg ?? Infinity) || a.materialKey.localeCompare(b.materialKey, 'tr'));
+      // en cok stok ustte; Merkez'de kaydi olmayan (null) sonda
+      .sort((a, b) => (b.freeKg ?? -Infinity) - (a.freeKg ?? -Infinity) || a.materialKey.localeCompare(b.materialKey, 'tr'));
     return {
       now, rows,
       totals: {
@@ -1821,16 +1884,21 @@ export class Planning {
     if (rangeTo > rangeFrom) {
       for (const wo of this.db.listOrdersOverlapping(rangeFrom, rangeTo, machineId)) {
         if (wo.sampleId != null) continue; // numune is emri verimlilik / cevrim karsilastirmaya girmez
-        const s = Math.max(wo.startedAt, rangeFrom);
-        const e = Math.min(wo.finishedAt ?? now, rangeTo);
-        if (e <= s) continue;
-        // excludePauses: bu araliktaki (duraklatilmisken tezgahin BASKA bir is emrine urettigi) olaylar bu is
-        // emrinin segmentlerine SAYILMASIN; orderSegments'teki `pauses` da AYNI araliklari allottedSec'ten duser.
-        allSegs.push(...orderSegments({
-          wo, from: s, to: e, events: excludePauses(this.productionEvents(wo.machineId, s, e), wo.pauses, now), spans: this.spans(wo.machineId, s, e),
-          eventAfter: wo.startedAt >= rangeFrom ? wo.startedAt : -Infinity,
-          reasons: this.db.downtimeReasonsFor(wo.machineId, s, e), pauses: wo.pauses, now,
-        }));
+        // Tezgah degistirmis is emri: her donem kendi tezgahinin olay/durum/durus verisiyle ayri segmentlenir.
+        machineStints(wo).forEach((stint, i) => {
+          const id = stint.machineId;
+          if (machineId && id !== machineId) return;
+          const s = Math.max(stint.from, rangeFrom);
+          const e = Math.min(stint.to ?? now, wo.finishedAt ?? now, rangeTo);
+          if (e <= s) return;
+          // excludePauses: bu araliktaki (duraklatilmisken tezgahin BASKA bir is emrine urettigi) olaylar bu is
+          // emrinin segmentlerine SAYILMASIN; orderSegments'teki `pauses` da AYNI araliklari allottedSec'ten duser.
+          allSegs.push(...orderSegments({
+            wo: { ...wo, machineId: id }, from: s, to: e, events: excludePauses(this.productionEvents(id, s, e), wo.pauses, now), spans: this.spans(id, s, e),
+            eventAfter: i === 0 && wo.startedAt >= rangeFrom ? wo.startedAt : -Infinity,
+            reasons: this.db.downtimeReasonsFor(id, s, e), pauses: wo.pauses, now,
+          }));
+        });
       }
     }
     // ek islem isaretli urunlerde "planlanan sure" genelde TUM surec (tezgah + ek islem) icin girilir; verimlilik
@@ -2140,16 +2208,16 @@ export class Planning {
 
   /* ------------------------------------------------------------- kasalar (K) */
 
-  /** (from, to] araliginda o tezgahta sayilan adet (supheli sayac sicramalari haric) ve veri kopuklugundan sonra sayilan (zamani kesin olmayan) kismi. */
-  #countBetween(machineId, from, to) {
-    const evs = this.productionEvents(machineId, from + 1, to).filter((e) => !e.suspect);
+  /** (from, to] araliginda is emrine sayilan adet (supheli sayac sicramalari haric) ve veri kopuklugundan sonra sayilan (zamani kesin olmayan) kismi. */
+  #countBetween(w, from, to, now = Date.now()) {
+    const evs = this.orderEvents(w, from + 1, to, now).filter((e) => !e.suspect);
     return { qty: evs.reduce((a, e) => a + e.qty, 0), approx: evs.reduce((a, e) => a + (e.gapMs > 0 ? e.qty : 0), 0) };
   }
 
   /** Kasa + hesaplananlar: acik kasanin adedi canli sayilir; sayac farki; paketlenen - sayilan fark. */
   #crateView(c, now) {
     const open = c.state === 'acik';
-    const live = open ? this.#countBetween(c.machineId, c.openedAt, now) : null;
+    const live = open ? this.#countBetween(this.db.getWorkOrder(c.woNo), c.openedAt, now, now) : null;
     const countedQty = open ? live.qty : c.countedQty;
     return {
       ...c,
@@ -2182,8 +2250,10 @@ export class Planning {
 
   /** Kasayi kapatir (islem icinde cagrilir): sayilan adet telemetriden, bitis sayaci canliysa tezgahtan. */
   #closeCrateRow(c, { by, person, to, now, auto = false, event = 'kasa-kapandi', extra = '' }) {
-    const { qty, approx } = this.#countBetween(c.machineId, c.openedAt, to);
-    const live = Math.abs(now - to) <= 120_000 ? this.liveMachine(c.machineId) : null;
+    const w = this.db.getWorkOrder(c.woNo);
+    const { qty, approx } = this.#countBetween(w, c.openedAt, to, now);
+    // duraklatilmis is emrinde sayac artik baska isin: kaydedilmez
+    const live = w.status !== 'duraklatildi' && Math.abs(now - to) <= 120_000 ? this.liveMachine(c.machineId) : null;
     const endTotal = live?.connected && Number.isInteger(live.partTotal) ? live.partTotal : null;
     this.db.updateCrate(c.id, { closed_at: to, closed_by: by, closed_person: person, end_total: endTotal, counted_qty: qty, approx_qty: approx });
     const parts = [`${c.cardNo} · ~${qty} adet (sayaç)`];
@@ -2242,8 +2312,8 @@ export class Planning {
    */
   issueCard(woNo, input = {}, { by = null, now = Date.now() } = {}) {
     const w = this.#get(woNo);
-    if (w.status !== 'uretimde' && w.status !== 'bitti') {
-      throw new PlanningError('Ürün tanıtım kartı yalnız üretimdeki ya da bitmiş iş emri için basılır.', 409, 'bad-status');
+    if (w.status !== 'uretimde' && w.status !== 'bitti' && w.status !== 'duraklatildi') {
+      throw new PlanningError('Ürün tanıtım kartı yalnız üretimdeki, duraklatılmış ya da bitmiş iş emri için basılır.', 409, 'bad-status');
     }
     const person = text(input.person, 'Yapan kişi', 60);
     const gkk = input.gkkReportNo === undefined ? undefined : text(input.gkkReportNo, 'GKK rapor no', 40);
@@ -2255,9 +2325,13 @@ export class Planning {
     const items = this.db.cratesOfWo(w.no); // iptal edilmiş değil, kart numarası sırasıyla
     const open = items.find((c) => c.state === 'acik') ?? null;
     const last = [...items].reverse().find((c) => c.closedAt != null) ?? null;
-    const to = Math.max(w.status === 'bitti' ? (w.finishedAt ?? now) : now, open?.openedAt ?? 0);
-    const openedAt = Math.min(last?.closedAt ?? w.startedAt ?? to, to);
-    const startTotal = last ? last.endTotal : (w.startTotal ?? null);
+    const endsAt = w.status === 'bitti' ? (w.finishedAt ?? now) : w.status === 'duraklatildi' ? w.pauses.at(-1).from : now;
+    const to = Math.max(endsAt, open?.openedAt ?? 0);
+    // tezgah degistiyse yeni kart en erken son donemin basindan baslar (eski tezgahin kartsiz adedi karta girmez)
+    const stints = machineStints(w);
+    const stintStart = stints.length > 1 ? stints.at(-1).from : null;
+    const openedAt = Math.min(Math.max(last?.closedAt ?? w.startedAt ?? to, stintStart ?? 0), to);
+    const startTotal = !last || (stintStart != null && last.closedAt < stintStart) ? (w.startTotal ?? null) : last.endTotal;
 
     const id = this.db.tx(() => {
       let cid;

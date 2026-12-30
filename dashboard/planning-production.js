@@ -7,7 +7,7 @@
  */
 import { escapeHtml, stateOf } from './format.js';
 import { api, post } from './lib-common.js';
-import { cellText, fmtNum, dateTimeText, openModal, chip, fmtDec, rememberedPerson, rememberPerson, parseInput, gramToKg, isAdminRole } from './planning-common.js';
+import { cellText, fmtNum, dateTimeText, openModal, chip, fmtDec, rememberedPerson, rememberPerson, parseInput, gramToKg, isAdminRole, machineOptions } from './planning-common.js';
 import { openIssueCard } from './planning-card.js';
 import { openGkkPicker } from './planning-gkk.js';
 import { createFirstApproval } from './planning-approvals.js';
@@ -111,6 +111,10 @@ export function progressHtml(w) {
       : `<p class="hint">${escapeHtml(dateTimeText(p.from))} → ${p.open ? 'şimdi' : escapeHtml(dateTimeText(p.to))} · ${escapeHtml(w.machineId)}</p>`) +
     `<div class="pl-meter" role="img" aria-label="${escapeHtml(meterText)}"><span class="${over ? 'is-over' : ''}" style="width:${Math.min(100, pct)}%"></span></div>` +
     `<p class="pl-meter-t"><b>${escapeHtml(meterText)}</b></p>` +
+    (p.byMachine
+      ? `<p class="hint">Tezgahlara göre: ${p.byMachine.map((x) => `${escapeHtml(x.machineId)}: <b>${fmtNum(x.qty)}</b> adet`).join(' · ')}` +
+        `${p.byMachine.reduce((a, x) => a + x.qty, 0) !== p.produced ? ' (tezgah sayımı; adet elle girildi)' : ''}</p>`
+      : '') +
     '<div class="pl-kpis">' +
     kpi('Planlanan çevrim', sec(p.cycle.plannedSec)) + kpi('Ölçülen çevrim', sec(p.cycle.measuredAvgSec)) + kpi('Parçalar arası', sec(p.cycle.intervalSec)) +
     (p.open ? kpi('Tahmini bitiş', eta) : '') + '</div>' +
@@ -389,12 +393,13 @@ export async function openPauseDialog(no, onDone = () => {}) {
  * pencerede YOK - "Tezgahi duzelt" ayri bir islemdir).
  * @param {string} no @param {(w: object) => void} [onDone]
  */
-export async function openResumeDialog(no, onDone = () => {}) {
+export async function openResumeDialog(no, onDone = () => {}, { machineId = null } = {}) {
   const m = openModal({ title: `Devam ettir · ${no}` });
   m.body.innerHTML = '<p class="empty">Yükleniyor…</p>';
   let w;
+  let meta;
   try {
-    w = await api(`/api/planning/work-orders/${encodeURIComponent(no)}`);
+    [meta, w] = await Promise.all([api('/api/planning/summary'), api(`/api/planning/work-orders/${encodeURIComponent(no)}`)]);
   } catch (err) {
     m.body.innerHTML = `<p class="notice notice-sim">Alınamadı: ${escapeHtml(err.message)}</p>`;
     return;
@@ -405,18 +410,31 @@ export async function openResumeDialog(no, onDone = () => {}) {
   }
   const p = w.progress;
   const last = w.pauses?.at(-1);
+  const oldQty = p?.byMachine?.find((x) => x.machineId === w.machineId)?.qty ?? p?.produced ?? 0;
   m.body.innerHTML =
     `<p class="pl-wohead"><b class="mono">${escapeHtml(w.no)}</b> · ${escapeHtml(w.stockCode)} ${escapeHtml(w.productName ?? '')} · ${escapeHtml(w.machineId)}</p>` +
     `<p class="notice">Şu ana kadar <b>${fmtNum(p?.produced ?? 0)}</b> adet sayıldı (hedef ${fmtNum(w.targetQty)})` +
     `${last?.from ? ` · ${escapeHtml(dateTimeText(last.from))} itibarıyla duraklatılmıştı` : ''}${last?.reason ? ` · ${escapeHtml(last.reason)}` : ''}. ` +
-    `${escapeHtml(w.machineId)} şimdi boşsa (başka iş emri üretimde değilse) aynı tezgahta devam eder, sayım kaldığı yerden sürer.</p>` +
+    'Seçilen tezgah boşsa (başka iş emri üretimde değilse) orada devam eder, sayım kaldığı yerden sürer.</p>' +
+    '<div class="notice" data-role="move" hidden></div>' +
     '<form autocomplete="off"><div class="fld-grid">' +
+    `<label class="fld fld-touch"><span>Tezgah</span><select name="machineId" required>${machineOptions(meta.machines, machineId ?? w.machineId)}</select></label>` +
     '<label class="fld fld-touch"><span>Devam zamanı</span><input name="resumeAt" type="datetime-local"><small class="hint">Boş bırakın: şimdi. Unuttuysanız en fazla 72 saat geriye alabilirsiniz.</small></label>' +
     '<label class="fld fld-touch"><span>Yapan kişi (isteğe bağlı)</span><input name="person" maxlength="60" autocomplete="off"></label></div>' +
     '<p class="notice notice-sim" data-role="err" hidden></p>' +
     '<div class="dt-actions"><button type="button" class="icon-btn" data-act="close">Vazgeç</button><button type="submit" class="icon-btn btn-primary">Devam ettir</button></div></form>';
   const form = m.body.querySelector('form');
   form.elements.person.value = rememberedPerson();
+  const showMove = () => {
+    const box = m.body.querySelector('[data-role="move"]');
+    const target = form.elements.machineId.value;
+    box.hidden = !target || target === w.machineId;
+    if (box.hidden) return;
+    box.innerHTML = `${chip('info', '⇄', 'tezgah değişiyor')} ${escapeHtml(w.machineId)}'de sayılan <b>${fmtNum(oldQty)}</b> adet korunur; bundan sonrası ${escapeHtml(target)}'den sayılır.` +
+      (p?.uncarded > 0 ? `<br>${chip('warn', '▲', 'kartsız adet')} ${escapeHtml(w.machineId)}'de kartı basılmamış <b>${fmtNum(p.uncarded)}</b> adet var: devam ettirmeden önce "Ürün tanıtım kartı bas" ile kartını yazdırın.` : '');
+  };
+  form.elements.machineId.addEventListener('change', showMove);
+  showMove();
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const err = m.body.querySelector('[data-role="err"]');
@@ -426,6 +444,7 @@ export async function openResumeDialog(no, onDone = () => {}) {
     rememberPerson(form.elements.person.value);
     try {
       const r = await post(`/api/planning/work-orders/${encodeURIComponent(no)}/resume`, {
+        machineId: form.elements.machineId.value,
         ...(form.elements.resumeAt.value ? { resumeAt: form.elements.resumeAt.value } : {}), person: form.elements.person.value,
       });
       m.body.innerHTML =

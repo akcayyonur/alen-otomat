@@ -164,6 +164,10 @@ test('ihtiyac: Merkez + Rezerv toplanir, ayri ayri da doner; yalniz Rezerv\'de k
     [materialKey('HM614.YU23.00'), 600, 400, 600], [materialKey('HM617.YU18.00'), null, 30, null],
   ]);
   assert.deepEqual(s.totals, { materials: 2, freeKg: 600, rezervKg: 430 });
+
+  // siralama: en cok stok once, Merkez'de kaydi olmayan sonda
+  stok(p, { 'HM900.AA10': { [MERKEZ_DEPO_NO]: 900 }, 'HM901.AA10': { [MERKEZ_DEPO_NO]: 5 }, 'HM617.YU18.00': { [REZERV_DEPO_NO]: 30 } });
+  assert.deepEqual(p.materialStock({ now: NOW }).rows.map((r) => r.stockKg), [900, 5, null]);
 });
 
 test('ihtiyac: is emrinin TAMAMI; baslamis ve duraklatilan once pay alir; numune ve biten girmez; hedefi asan uretimde uretilen adet', () => {

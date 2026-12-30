@@ -13,6 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { foldTr, resolveCustomerCode } from './normalize.js';
+import { activeIntervals, machineStints } from './progress.js';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS products (
@@ -1092,8 +1093,10 @@ export class PlanningDb {
   listOrdersOverlapping(fromMs, toMs, machineId = '') {
     return this.db.prepare(
       `SELECT * FROM work_orders WHERE started_at IS NOT NULL AND started_at < ? AND COALESCE(finished_at, 9223372036854775807) > ?
-         AND status IN ('uretimde', 'duraklatildi', 'bitti', 'iptal') ${machineId ? 'AND machine_id = ?' : ''} ORDER BY started_at, no`,
-    ).all(...(machineId ? [toMs, fromMs, machineId] : [toMs, fromMs])).map((r) => this.#woOut(r));
+         AND status IN ('uretimde', 'duraklatildi', 'bitti', 'iptal')
+         ${machineId ? `AND (machine_id = ? OR pauses_json LIKE '%"movedFrom"%')` : ''} ORDER BY started_at, no`,
+    ).all(...(machineId ? [toMs, fromMs, machineId] : [toMs, fromMs])).map((r) => this.#woOut(r))
+      .filter((w) => !machineId || machineStints(w).some((s) => s.machineId === machineId));
   }
 
   /** [fromMs, toMs] ile kesisen, silinmemis durus nedenleri (tum tezgahlar ya da biri). */
@@ -1115,10 +1118,16 @@ export class PlanningDb {
    * @returns {{no: string, status: string, startedAt: number, finishedAt: number|null}[]}
    */
   machineWindows(machineId, excludeNo = '') {
+    // Calisma araligi basina bir pencere (ara verme ve tezgah tasima dusulmus). status: yalniz hala acik aralik 'uretimde'.
     return this.db.prepare(
-      `SELECT no, status, started_at, finished_at FROM work_orders
-        WHERE machine_id = ? AND status IN ('uretimde', 'bitti') AND started_at IS NOT NULL AND no <> ? ORDER BY started_at`,
-    ).all(machineId, excludeNo).map((r) => ({ no: r.no, status: r.status, startedAt: Number(r.started_at), finishedAt: r.finished_at == null ? null : Number(r.finished_at) }));
+      `SELECT * FROM work_orders
+        WHERE (machine_id = ? OR pauses_json LIKE '%"movedFrom"%') AND status IN ('uretimde', 'duraklatildi', 'bitti')
+          AND started_at IS NOT NULL AND no <> ?`,
+    ).all(machineId, excludeNo).map((r) => this.#woOut(r))
+      .flatMap((w) => activeIntervals(w).filter((i) => i.machineId === machineId)
+        .map((i) => ({ no: w.no, status: i.to == null && w.status === 'uretimde' ? 'uretimde' : 'bitti', startedAt: i.from, finishedAt: i.to })))
+      // acik pencere once: cagiranlar "tezgah mesgul" hatasini cakisma hatasindan once verir
+      .sort((a, b) => Number(b.status === 'uretimde') - Number(a.status === 'uretimde') || a.startedAt - b.startedAt);
   }
 
   addWorkOrderEvent(no, kind, detail, { by = null, now = Date.now() } = {}) {

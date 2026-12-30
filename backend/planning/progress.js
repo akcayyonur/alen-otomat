@@ -37,6 +37,54 @@ export function excludePauses(events, pauses, now) {
 }
 
 /**
+ * Is emrinin TEZGAH donemleri: duraklatilip BASKA tezgahta devam ettirildiyse (duraklama kaydinda movedFrom/movedTo)
+ * her tezgah icin ayri bir donem. Tasinmamis is emrinde tek donem. Baslamamissa bos.
+ * @param {{machineId: string, startedAt: number|null, finishedAt?: number|null, pauses?: object[]}} w
+ * @returns {{machineId: string, from: number, to: number|null}[]}
+ */
+export function machineStints(w) {
+  if (w.startedAt == null) return [];
+  const moves = (w.pauses ?? []).filter((p) => p.movedTo);
+  const out = [];
+  let machineId = moves[0]?.movedFrom ?? w.machineId;
+  let from = w.startedAt;
+  for (const p of moves) {
+    out.push({ machineId, from, to: p.from });
+    machineId = p.movedTo;
+    from = p.to;
+  }
+  out.push({ machineId, from, to: w.finishedAt ?? null });
+  return out;
+}
+
+/**
+ * Is emrinin tezgahta GERCEKTEN calistigi araliklar (tezgah donemleri, olagan duraklamalarla bolunmus). Acik
+ * duraklama son araligi duraklatma aninda bitirir; bitis anindan sonraya dusen aralik atilir.
+ * @returns {{machineId: string, from: number, to: number|null}[]}
+ */
+export function activeIntervals(w) {
+  const pauses = (w.pauses ?? []).filter((p) => !p.movedTo);
+  const out = [];
+  for (const stint of machineStints(w)) {
+    let from = stint.from;
+    for (const p of pauses) {
+      if (from == null || p.from < stint.from || (stint.to != null && p.from >= stint.to)) continue;
+      out.push({ machineId: stint.machineId, from, to: p.from });
+      from = p.to;
+    }
+    if (from != null) out.push({ machineId: stint.machineId, from, to: stint.to });
+  }
+  const end = w.finishedAt ?? null;
+  if (end == null) return out;
+  return out.filter((i) => i.from <= end).map((i) => ({ ...i, to: Math.min(i.to ?? end, end) }));
+}
+
+/** Son calisma araliginin basi (ara verilip devam edildiyse devam ani). */
+export function activeFrom(w) {
+  return activeIntervals(w).at(-1)?.from ?? w.startedAt;
+}
+
+/**
  * @param {{
  *   wo: {codeKey: string, targetQty: number, sampleQty?: number|null, plannedSec: number|null, dueDate: number|null},
  *   events: {ts: number, program: string|null, qty: number, cycleSec: number|null, gapMs: number, suspect: boolean}[],
